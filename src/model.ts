@@ -1,7 +1,7 @@
 // Settings and the rules that decide which options can be used together.
 // Pure functions (no Tauri, no DOM) so they can be unit-tested.
 
-import type { CameraCorner, CameraSize, EncoderPref, Quality, RecordOptions, SourceSel } from "./api";
+import type { AreaSel, BubbleOptions, CameraCorner, CameraSize, EncoderPref, RecordOptions, Resolution, SourceSel, Sources } from "./api";
 import { DEFAULT_SHORTCUTS, normalizeShortcut } from "./shortcuts.ts";
 
 /** Screen (video with sound) or audio only. */
@@ -10,7 +10,8 @@ export type Mode = "screen" | "audio";
 export type Prefs = {
   mode: Mode;
   fps: number;
-  quality: Quality;
+  /** Video resolution; "original" records at the source's size. */
+  resolution: Resolution;
   mic: boolean;
   system: boolean;
   cursor: boolean;
@@ -28,7 +29,7 @@ export type Prefs = {
   gpuBad: boolean;
   recordShortcut: string;
   screenshotShortcut: string;
-  /** What the screenshot shortcut captures. */
+  /** What the screenshot shortcut captures: the last kind picked in the screenshot menu. */
   shotShortcut: ShotKind;
   /** Microphone clean-up: noise reduction and level control. */
   micEnhance: boolean;
@@ -42,7 +43,7 @@ export const PREFS_KEY = "rekko.prefs.v1";
 export const DEFAULT_PREFS: Prefs = {
   mode: "screen",
   fps: 30,
-  quality: "high",
+  resolution: "original",
   mic: false,
   system: true,
   cursor: true,
@@ -62,13 +63,22 @@ export const DEFAULT_PREFS: Prefs = {
   micEnhance: true,
 };
 
+/** The resolution presets, largest first. */
+export const RESOLUTIONS: readonly Resolution[] = ["original", "2160", "1440", "1080", "720", "480", "360", "240", "144"];
+
+/** How a resolution is named in Settings. */
+export function resolutionLabel(r: Resolution): string {
+  return r === "original" ? "Original" : `${r}p`;
+}
+
 const oneOf = <T>(v: unknown, allowed: readonly T[], fallback: T): T => (allowed.includes(v as T) ? (v as T) : fallback);
 const bool = (v: unknown, fallback: boolean) => (typeof v === "boolean" ? v : fallback);
 const str = (v: unknown, fallback: string) => (typeof v === "string" ? v : fallback);
 
 /**
  * Reads saved settings, filling gaps with defaults and dropping bad values.
- * Settings saved by 0.2 (one `outputDir`) become the video folder.
+ * Settings saved by 0.2 (one `outputDir`) become the video folder; the old
+ * `quality` setting (before resolution presets) becomes the original resolution.
  */
 export function normalizePrefs(raw: unknown): Prefs {
   const o = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
@@ -77,7 +87,7 @@ export function normalizePrefs(raw: unknown): Prefs {
   const p: Prefs = {
     mode: oneOf(o.mode, ["screen", "audio"] as const, d.mode),
     fps: oneOf(o.fps, [15, 30, 60], d.fps),
-    quality: oneOf(o.quality, ["low", "medium", "high"] as const, d.quality),
+    resolution: oneOf(o.resolution, RESOLUTIONS, d.resolution),
     mic: bool(o.mic, d.mic),
     system: bool(o.system, d.system),
     cursor: bool(o.cursor, d.cursor),
@@ -113,7 +123,7 @@ export type Env = {
   cameras: number | null;
   /** Windows can capture the screen (Windows 10 1903+). */
   captureSupported: boolean;
-  /** A screen or window is picked. */
+  /** A screen, window or area is picked. */
   hasSource: boolean;
 };
 
@@ -158,7 +168,7 @@ export function availability(p: Prefs, env: Env): Availability {
   let record: Gate = yes;
   if (audio && !p.mic && !p.system) record = no("Turn on the microphone or system sound.");
   else if (!audio && !env.captureSupported) record = no("Screen capture needs Windows 10 version 1903 or newer.");
-  else if (!audio && !env.hasSource) record = no("Choose a screen or window to record.");
+  else if (!audio && !env.hasSource) record = no("Choose a screen, window or area to record.");
 
   return {
     source: env.busy ? no(RECORDING) : yes,
@@ -170,14 +180,37 @@ export function availability(p: Prefs, env: Env): Availability {
   };
 }
 
-/** What a screenshot captures: the picked screen or window; null = the primary screen (audio-only mode). */
+/**
+ * What a full screenshot captures: the picked screen or window, the whole
+ * screen of a picked area; null = the primary screen (audio-only mode).
+ */
 export function screenshotSource(p: Prefs, selected: SourceSel | null): SourceSel | null {
-  return p.mode === "audio" ? null : selected;
+  if (p.mode === "audio") return null;
+  return selected?.kind === "area" ? { kind: "monitor", id: selected.monitor } : selected;
+}
+
+/** Whether a picked source still exists (an area needs its screen). */
+export function sourceExists(s: SourceSel, sources: Sources): boolean {
+  if (s.kind === "window") return sources.windows.some((w) => w.id === s.id);
+  const id = s.kind === "area" ? s.monitor : s.id;
+  return sources.monitors.some((m) => m.id === id);
+}
+
+/** How a picked area is shown in the source picker, e.g. "Area 1280 × 720 on Screen 1". */
+export function areaLabel(a: AreaSel, sources: Sources): string {
+  const screen = sources.monitors.find((m) => m.id === a.monitor)?.name;
+  return `Area ${a.width} × ${a.height}${screen ? ` on ${screen}` : ""}`;
 }
 
 /** True when the camera bubble will actually be recorded. */
 export function cameraInUse(p: Prefs, cameras: number | null): boolean {
   return p.mode === "screen" && p.camera && cameras !== 0;
+}
+
+/** The on-screen camera bubble to show, or null to hide it: on whenever the camera is, recording or not. */
+export function bubbleOptions(p: Prefs, cameras: number | null, source: SourceSel | null): BubbleOptions | null {
+  if (!cameraInUse(p, cameras)) return null;
+  return { device: p.cameraId || null, corner: p.cameraCorner, size: p.cameraSize, source };
 }
 
 /** Where a new file of this kind is saved. */
@@ -192,7 +225,7 @@ export function recordOptions(p: Prefs, source: SourceSel | null, cameras: numbe
     mode: p.mode,
     source: audio ? null : source,
     fps: p.fps,
-    quality: p.quality,
+    resolution: p.resolution,
     audio: { mic: p.mic, system: p.system, enhance: p.micEnhance },
     cursor: audio ? false : p.cursor,
     camera: cameraInUse(p, cameras) ? { device: p.cameraId || null, corner: p.cameraCorner, size: p.cameraSize } : null,

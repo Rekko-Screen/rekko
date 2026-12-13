@@ -1,15 +1,19 @@
 #[cfg(windows)]
+mod area_outline;
+#[cfg(windows)]
 mod audio;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod bubble_image;
 #[cfg(windows)]
 mod camera;
-#[cfg_attr(not(windows), allow(dead_code))]
-mod camera_frame;
+#[cfg(windows)]
+mod camera_bubble;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod camera_hub;
-#[cfg(windows)]
-mod camera_preview;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod dsp;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod framing;
 mod hotkey;
 #[cfg(windows)]
 mod library;
@@ -22,6 +26,8 @@ mod nv12;
 mod overlay;
 #[cfg(windows)]
 mod recorder;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod scale;
 #[cfg(windows)]
 mod screenshot;
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -438,11 +444,10 @@ pub fn run() {
         set_shortcuts,
         list_sources,
         list_cameras,
-        camera_preview::camera_preview_start,
-        camera_preview::camera_preview_stop,
-        camera_preview::camera_preview_ack,
+        camera_bubble::set_camera_bubble,
         take_screenshot,
         screenshot::take_screenshot_area,
+        screenshot::select_area,
         screenshot::snip_image,
         screenshot::snip_ready,
         screenshot::snip_done,
@@ -485,7 +490,7 @@ pub fn run() {
                     let _ = session.stop();
                 }
                 #[cfg(windows)]
-                camera_preview::shutdown();
+                camera_bubble::shutdown();
             }
         });
 }

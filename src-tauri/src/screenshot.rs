@@ -3,7 +3,8 @@
 //!
 //! Area screenshots freeze the whole screen first, then show a borderless
 //! overlay window (label `snip`, see `src/Snip.tsx`) over that screen where
-//! the user drags out the area to keep.
+//! the user drags out the area to keep. Picking an area to record
+//! (`select_area`) uses the same overlay and returns the area instead.
 
 use std::path::Path;
 use std::sync::mpsc;
@@ -97,16 +98,17 @@ fn check_supported() -> Result<(), String> {
     }
 }
 
-fn primary_monitor() -> Result<Monitor, String> {
+pub(crate) fn primary_monitor() -> Result<Monitor, String> {
     Monitor::primary().map_err(|e| format!("Couldn't find the main screen: {e}"))
 }
 
-/// Grabs one frame of `source` (`None` = the primary screen).
+/// Grabs one frame of `source` (`None` = the primary screen; an area = its
+/// whole screen).
 fn grab(source: Option<&SourceSel>, cursor: bool) -> Result<Image, String> {
     let (tx, rx) = mpsc::sync_channel(1);
     let control = match source {
         None => Grabber::start_free_threaded(capture_settings(primary_monitor()?, cursor, None, tx)),
-        Some(SourceSel::Monitor { id }) => {
+        Some(SourceSel::Monitor { id }) | Some(SourceSel::Area { monitor: id, .. }) => {
             let m = Monitor::from_raw_hmonitor(parse_handle(id)? as *mut _);
             Grabber::start_free_threaded(capture_settings(m, cursor, None, tx))
         }
@@ -156,11 +158,11 @@ pub fn take(source: Option<SourceSel>, cursor: bool, dir: &str) -> Result<Shot, 
 
 /// Physical bounds of a monitor on the virtual desktop.
 #[derive(Clone, Copy, Debug)]
-struct Bounds {
-    x: i32,
-    y: i32,
-    width: u32,
-    height: u32,
+pub(crate) struct Bounds {
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
 }
 
 /// The area screenshot in progress. `Some` while one runs.
@@ -184,7 +186,7 @@ impl SnipSlot {
     fn claim() -> Result<Self, String> {
         let mut snip = SNIP.lock();
         if snip.is_some() {
-            return Err("A screenshot is already being taken.".into());
+            return Err("An area is already being selected.".into());
         }
         *snip = Some(Snip { preview: None, bounds: None, done: None, ready: false });
         Ok(Self)
@@ -204,11 +206,13 @@ fn finish(rect: Option<Rect>) {
     }
 }
 
-/// The monitor to freeze: the chosen screen, the screen the chosen window is
-/// on, or the primary screen.
+/// The monitor to freeze: the chosen screen, the screen the chosen window or
+/// area is on, or the primary screen.
 fn monitor_for(source: Option<&SourceSel>) -> Result<Monitor, String> {
     match source {
-        Some(SourceSel::Monitor { id }) => Ok(Monitor::from_raw_hmonitor(parse_handle(id)? as *mut _)),
+        Some(SourceSel::Monitor { id }) | Some(SourceSel::Area { monitor: id, .. }) => {
+            Ok(Monitor::from_raw_hmonitor(parse_handle(id)? as *mut _))
+        }
         Some(SourceSel::Window { id }) => {
             let w = Window::from_raw_hwnd(parse_handle(id)? as *mut _);
             w.monitor().map_or_else(primary_monitor, Ok)
@@ -217,7 +221,7 @@ fn monitor_for(source: Option<&SourceSel>) -> Result<Monitor, String> {
     }
 }
 
-fn monitor_bounds(m: &Monitor) -> Result<Bounds, String> {
+pub(crate) fn monitor_bounds(m: &Monitor) -> Result<Bounds, String> {
     let mut info = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
     let ok = unsafe { GetMonitorInfoW(HMONITOR(m.as_raw_hmonitor()), &mut info) }.as_bool();
     if !ok {
@@ -232,16 +236,23 @@ fn monitor_bounds(m: &Monitor) -> Result<Bounds, String> {
     })
 }
 
-/// Freezes the screen: one frame of the whole monitor, its bounds and a BMP
-/// preview for the overlay.
-fn freeze(source: Option<SourceSel>, cursor: bool) -> Result<(Image, Bounds, Vec<u8>), String> {
+/// A frozen screen: one frame of the whole monitor, the monitor's id and
+/// bounds, and a BMP preview for the overlay.
+struct Frozen {
+    image: Image,
+    monitor: String,
+    bounds: Bounds,
+    preview: Vec<u8>,
+}
+
+fn freeze(source: Option<SourceSel>, cursor: bool) -> Result<Frozen, String> {
     check_supported()?;
     let monitor = monitor_for(source.as_ref())?;
     let bounds = monitor_bounds(&monitor)?;
     let id = (monitor.as_raw_hmonitor() as usize).to_string();
-    let image = grab(Some(&SourceSel::Monitor { id }), cursor)?;
+    let image = grab(Some(&SourceSel::Monitor { id: id.clone() }), cursor)?;
     let preview = snip::bmp_from_bgra(&image.bgra, image.width, image.height);
-    Ok((image, bounds, preview))
+    Ok(Frozen { image, monitor: id, bounds, preview })
 }
 
 /// Moves the overlay over the monitor, in physical pixels. Position first
@@ -308,6 +319,27 @@ fn wait_for_selection(rx: mpsc::Receiver<Option<Rect>>) -> Result<Option<Rect>, 
     }
 }
 
+/// Freezes the screen of `source` and lets the user drag out an area on it.
+/// Returns the frozen screen and the selection in its pixels, or `None` when
+/// the user cancels.
+async fn pick_area(app: &AppHandle, source: Option<SourceSel>, cursor: bool) -> Result<Option<(Frozen, Rect)>, String> {
+    let _slot = SnipSlot::claim()?;
+    let mut frozen =
+        tauri::async_runtime::spawn_blocking(move || freeze(source, cursor)).await.map_err(|e| e.to_string())??;
+
+    let (tx, rx) = mpsc::channel();
+    if let Some(s) = SNIP.lock().as_mut() {
+        s.preview = Some(std::mem::take(&mut frozen.preview));
+        s.bounds = Some(frozen.bounds);
+        s.done = Some(tx);
+    }
+    let win = open_overlay(app, frozen.bounds)?;
+    let selection =
+        tauri::async_runtime::spawn_blocking(move || wait_for_selection(rx)).await.map_err(|e| e.to_string());
+    let _ = win.destroy();
+    Ok(selection??.map(|rect| (frozen, rect)))
+}
+
 /// Freezes a screen, lets the user drag out an area and saves it as a PNG
 /// in `dir`. `None` when the user cancels.
 #[tauri::command]
@@ -317,21 +349,7 @@ pub async fn take_screenshot_area(
     cursor: bool,
     dir: String,
 ) -> Result<Option<Shot>, String> {
-    let _slot = SnipSlot::claim()?;
-    let (image, bounds, preview) =
-        tauri::async_runtime::spawn_blocking(move || freeze(source, cursor)).await.map_err(|e| e.to_string())??;
-
-    let (tx, rx) = mpsc::channel();
-    if let Some(s) = SNIP.lock().as_mut() {
-        s.preview = Some(preview);
-        s.bounds = Some(bounds);
-        s.done = Some(tx);
-    }
-    let win = open_overlay(&app, bounds)?;
-    let selection =
-        tauri::async_runtime::spawn_blocking(move || wait_for_selection(rx)).await.map_err(|e| e.to_string());
-    let _ = win.destroy();
-    let Some(rect) = selection?? else {
+    let Some((Frozen { image, .. }, rect)) = pick_area(&app, source, cursor).await? else {
         log::info!("area screenshot cancelled");
         return Ok(None);
     };
@@ -344,6 +362,42 @@ pub async fn take_screenshot_area(
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+/// Smallest area that can be recorded, in pixels per side.
+const MIN_RECORD_AREA: u32 = 64;
+
+/// An area picked for recording: physical pixels relative to the screen
+/// `monitor` (sent back as an area source, see `SourceSel::Area`).
+#[derive(Serialize, Clone, Debug)]
+pub struct AreaPick {
+    pub monitor: String,
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// Freezes the screen of `source` (the chosen screen, the screen of the
+/// chosen window or area, or the primary screen) and lets the user drag out
+/// an area to record. Nothing is saved. `None` when the user cancels.
+#[tauri::command]
+pub async fn select_area(app: AppHandle, source: Option<SourceSel>) -> Result<Option<AreaPick>, String> {
+    let Some((frozen, rect)) = pick_area(&app, source, false).await? else {
+        log::info!("area selection cancelled");
+        return Ok(None);
+    };
+    let (w, h) = (frozen.image.width, frozen.image.height);
+    let (x, y, width, height) = snip::clamp(rect, w, h).ok_or("The selected area is empty.")?;
+    // Video sizes are even.
+    let (width, height) = (width & !1, height & !1);
+    if width < MIN_RECORD_AREA || height < MIN_RECORD_AREA {
+        return Err(format!(
+            "The selected area is too small to record. Select at least {MIN_RECORD_AREA} × {MIN_RECORD_AREA} pixels."
+        ));
+    }
+    log::info!("area selected: {width}x{height} at {x},{y} of a {w}x{h} screen");
+    Ok(Some(AreaPick { monitor: frozen.monitor, x, y, width, height }))
 }
 
 fn check_overlay(win: &WebviewWindow) -> Result<(), String> {

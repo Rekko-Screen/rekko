@@ -1,10 +1,33 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { DEFAULT_PREFS, availability, libraryFolders, normalizePrefs, recordOptions, screenshotSource, type Env, type Prefs } from "./model.ts";
+import {
+  DEFAULT_PREFS,
+  RESOLUTIONS,
+  areaLabel,
+  availability,
+  bubbleOptions,
+  libraryFolders,
+  normalizePrefs,
+  recordOptions,
+  resolutionLabel,
+  screenshotSource,
+  sourceExists,
+  type Env,
+  type Prefs,
+} from "./model.ts";
+import type { AreaSel, Sources } from "./api.ts";
 
 const env: Env = { busy: false, shooting: false, cameras: 1, captureSupported: true, hasSource: true };
 const prefs = (p: Partial<Prefs> = {}): Prefs => ({ ...DEFAULT_PREFS, videoDir: "V", audioDir: "A", screenshotDir: "S", ...p });
 const screen = { kind: "monitor", id: "1" } as const;
+const area: AreaSel = { kind: "area", monitor: "2", x: 100, y: 50, width: 1280, height: 720 };
+const sources: Sources = {
+  monitors: [
+    { id: "1", name: "Screen 1", width: 1920, height: 1080, refresh_rate: 60, primary: true },
+    { id: "2", name: "Screen 2", width: 2560, height: 1440, refresh_rate: 60, primary: false },
+  ],
+  windows: [{ id: "7", title: "Notes", process: "notes.exe", width: 800, height: 600 }],
+};
 
 test("defaults: everything usable", () => {
   const a = availability(prefs(), env);
@@ -60,6 +83,37 @@ test("screenshots use the picked source, or the primary screen in audio-only mod
   assert.equal(screenshotSource(prefs({ mode: "audio" }), win), null);
 });
 
+test("a full screenshot of an area takes its whole screen", () => {
+  assert.deepEqual(screenshotSource(prefs(), area), { kind: "monitor", id: "2" });
+  assert.equal(screenshotSource(prefs({ mode: "audio" }), area), null);
+});
+
+test("areas are recorded as picked and named by their screen", () => {
+  const o = recordOptions(prefs(), area, 1);
+  assert.deepEqual(o.source, area);
+  assert.equal(areaLabel(area, sources), "Area 1280 × 720 on Screen 2");
+  assert.equal(areaLabel(area, { monitors: [], windows: [] }), "Area 1280 × 720");
+});
+
+test("a picked source is gone when its screen or window is", () => {
+  assert.ok(sourceExists(screen, sources));
+  assert.ok(sourceExists({ kind: "window", id: "7" }, sources));
+  assert.ok(sourceExists(area, sources));
+  assert.equal(sourceExists({ kind: "window", id: "8" }, sources), false);
+  assert.equal(sourceExists({ ...area, monitor: "3" }, sources), false);
+  assert.equal(sourceExists({ kind: "monitor", id: "7" }, sources), false);
+});
+
+test("resolution presets", () => {
+  assert.equal(DEFAULT_PREFS.resolution, "original");
+  assert.equal(recordOptions(prefs(), screen, 1).resolution, "original");
+  assert.equal(recordOptions(prefs({ resolution: "720" }), screen, 1).resolution, "720");
+  assert.deepEqual(RESOLUTIONS.map(resolutionLabel), ["Original", "2160p", "1440p", "1080p", "720p", "480p", "360p", "240p", "144p"]);
+  assert.equal(normalizePrefs({ resolution: "1080" }).resolution, "1080");
+  assert.equal(normalizePrefs({ resolution: "1081" }).resolution, "original");
+  assert.equal(normalizePrefs({ resolution: 720 }).resolution, "original");
+});
+
 test("record options only carry what applies", () => {
   const v = recordOptions(prefs({ camera: true, cameraId: "cam1", cameraCorner: "top-left" }), screen, 1);
   assert.equal(v.mode, "screen");
@@ -93,6 +147,10 @@ test("loads old and broken settings", () => {
   assert.equal(old.camera, false);
   assert.equal(old.micEnhance, true);
   assert.equal(old.shotShortcut, "full");
+  // The old quality setting is gone: every value becomes the original resolution.
+  assert.equal(old.resolution, "original");
+  assert.equal("quality" in old, false);
+  for (const quality of ["low", "medium", "high"]) assert.equal(normalizePrefs({ quality }).resolution, "original");
 
   const bad = normalizePrefs({ fps: 25, mode: "video", cameraCorner: "middle", recordShortcut: "Win+X", mic: "yes" });
   assert.equal(bad.fps, 30);
@@ -115,4 +173,17 @@ test("loads old and broken settings", () => {
 test("lists each save folder once", () => {
   assert.deepEqual(libraryFolders(prefs({ videoDir: "C:\\R", audioDir: "c:\\r\\", screenshotDir: "C:\\P" })), ["C:\\R", "C:\\P"]);
   assert.deepEqual(libraryFolders(prefs({ videoDir: "", audioDir: "", screenshotDir: "" })), []);
+});
+
+test("the camera bubble shows whenever the camera is on, recording or not", () => {
+  assert.deepEqual(bubbleOptions(prefs({ camera: true, cameraId: "cam1", cameraSize: "large" }), 1, screen), {
+    device: "cam1",
+    corner: "bottom-right",
+    size: "large",
+    source: screen,
+  });
+  assert.equal(bubbleOptions(prefs({ camera: true }), 1, null)?.device, null);
+  assert.equal(bubbleOptions(prefs({ camera: false }), 1, screen), null);
+  assert.equal(bubbleOptions(prefs({ camera: true }), 0, screen), null);
+  assert.equal(bubbleOptions(prefs({ mode: "audio", camera: true }), 1, screen), null);
 });

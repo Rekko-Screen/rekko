@@ -33,7 +33,9 @@ use windows_capture::settings::{
 use windows_capture::window::Window;
 
 use crate::audio::{AudioDevices, AudioPump, AudioSel, Levels};
+use crate::area_outline::AreaOutline;
 use crate::camera::{self, Camera};
+use crate::framing::{self, Area, Framing};
 use crate::mf_writer::{self, FrameReader, Mp4Writer, VideoFrame, WriterConfig, HNS_PER_SEC};
 use crate::nv12::Matrix;
 use crate::overlay::{self, BubbleSize, Corner, Placement, Tile};
@@ -95,14 +97,61 @@ pub struct Capabilities {
 pub enum SourceSel {
     Monitor { id: String },
     Window { id: String },
+    /// Part of a screen: `monitor` is the screen's id, the rectangle is in
+    /// physical pixels relative to its top-left corner.
+    Area { monitor: String, x: u32, y: u32, width: u32, height: u32 },
 }
 
-#[derive(Deserialize, Clone, Copy, Debug)]
-#[serde(rename_all = "lowercase")]
-pub enum Quality {
-    Low,
-    Medium,
-    High,
+impl SourceSel {
+    /// The rectangle of an area source.
+    pub fn area(&self) -> Option<Area> {
+        match *self {
+            SourceSel::Area { x, y, width, height, .. } => Some(Area { x, y, width, height }),
+            _ => None,
+        }
+    }
+}
+
+/// Video resolution: the source's own, or a preset height (the width
+/// follows the source's shape; never larger than the source).
+#[derive(Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Resolution {
+    #[default]
+    #[serde(rename = "original")]
+    Original,
+    #[serde(rename = "2160")]
+    P2160,
+    #[serde(rename = "1440")]
+    P1440,
+    #[serde(rename = "1080")]
+    P1080,
+    #[serde(rename = "720")]
+    P720,
+    #[serde(rename = "480")]
+    P480,
+    #[serde(rename = "360")]
+    P360,
+    #[serde(rename = "240")]
+    P240,
+    #[serde(rename = "144")]
+    P144,
+}
+
+impl Resolution {
+    /// Video height of the preset; `None` = the source's own size.
+    pub fn height(self) -> Option<u32> {
+        match self {
+            Resolution::Original => None,
+            Resolution::P2160 => Some(2160),
+            Resolution::P1440 => Some(1440),
+            Resolution::P1080 => Some(1080),
+            Resolution::P720 => Some(720),
+            Resolution::P480 => Some(480),
+            Resolution::P360 => Some(360),
+            Resolution::P240 => Some(240),
+            Resolution::P144 => Some(144),
+        }
+    }
 }
 
 #[derive(Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
@@ -150,7 +199,7 @@ pub struct CameraOptions {
 }
 
 impl CameraOptions {
-    fn bubble(&self) -> (Corner, BubbleSize) {
+    pub(crate) fn bubble(&self) -> (Corner, BubbleSize) {
         let corner = match self.corner {
             CameraCorner::TopLeft => Corner::TopLeft,
             CameraCorner::TopRight => Corner::TopRight,
@@ -176,7 +225,9 @@ pub struct RecordOptions {
     #[serde(default)]
     pub camera: Option<CameraOptions>,
     pub fps: u32,
-    pub quality: Quality,
+    /// Video size; the source's own when missing.
+    #[serde(default)]
+    pub resolution: Resolution,
     pub audio: AudioSel,
     pub cursor: bool,
     pub output_dir: String,
@@ -480,7 +531,9 @@ struct Plan {
     dir: PathBuf,
     base: PathBuf,
     fps: u32,
-    quality: Quality,
+    resolution: Resolution,
+    /// Part of the captured screen to record (area sources).
+    area: Option<Area>,
     audio: bool,
     /// False in audio-only mode.
     video: bool,
@@ -512,6 +565,11 @@ pub struct Shared {
     config: Mutex<Option<WriterConfig>>,
     pub frames: AtomicU64,
     pub dropped: AtomicU64,
+    /// Frames the ticker repeated (still screen, or the camera moving).
+    pub repeated: AtomicU64,
+    /// Longest wait for the writer lock in the capture callback since the
+    /// last log line, in microseconds (a busy lock means dropped frames).
+    pub lock_wait_us: AtomicU64,
     pub closed: AtomicBool,
     pub stopping: AtomicBool,
     /// The recording can't continue (no encoder works any more).
@@ -534,18 +592,6 @@ pub struct Shared {
     camera: Mutex<Option<Arc<Camera>>>,
     /// Camera bubble for the newest camera picture: (picture seq, diameter, tile).
     tile: Mutex<Option<(u64, usize, Arc<Tile>)>>,
-}
-
-fn bitrate_for(width: u32, height: u32, fps: u32, q: Quality) -> u32 {
-    // Bits per pixel per frame. Screen content compresses very well, so these
-    // are modest; 1080p30 ≈ 3.7 / 6.2 / 10.5 Mbps.
-    let bpp = match q {
-        Quality::Low => 0.06,
-        Quality::Medium => 0.10,
-        Quality::High => 0.17,
-    };
-    let bps = width as f64 * height as f64 * fps as f64 * bpp;
-    bps.clamp(1_500_000.0, 80_000_000.0) as u32
 }
 
 /// A new file name like `Rekko 2026-12-13 11-23-37.mp4` in `dir`.
@@ -599,6 +645,8 @@ impl Shared {
             config: Mutex::new(None),
             frames: AtomicU64::new(0),
             dropped: AtomicU64::new(0),
+            repeated: AtomicU64::new(0),
+            lock_wait_us: AtomicU64::new(0),
             closed: AtomicBool::new(false),
             stopping: AtomicBool::new(false),
             fatal: AtomicBool::new(false),
@@ -650,7 +698,7 @@ impl Shared {
             width: w,
             height: h,
             fps: self.plan.fps,
-            bitrate: bitrate_for(w, h, self.plan.fps, self.plan.quality),
+            bitrate: framing::bitrate(w, h, self.plan.fps),
             audio: self.plan.audio,
             video: true,
             hardware: self.hardware.load(Ordering::SeqCst),
@@ -849,6 +897,8 @@ impl Shared {
 struct Handler {
     shared: Arc<Shared>,
     reader: FrameReader,
+    /// What is read from each frame and the video size; set by the first frame.
+    framing: Option<Framing>,
     /// Minimum spacing between encoded frames, in 100 ns units.
     min_interval: i64,
     last_ts: Option<i64>,
@@ -864,6 +914,7 @@ impl GraphicsCaptureApiHandler for Handler {
         Ok(Self {
             shared,
             reader: FrameReader::default(),
+            framing: None,
             // 85 % of the nominal interval so a 60 Hz source still yields a
             // steady 30 fps (every other frame) despite timestamp jitter.
             min_interval: (HNS_PER_SEC / fps) * 85 / 100,
@@ -885,36 +936,49 @@ impl GraphicsCaptureApiHandler for Handler {
         }
         ensure_com();
 
-        // Output size is fixed by the first frame; later frames are cropped
-        // or padded (e.g. when a recorded window is resized).
-        let (mut w, mut h) = *shared.size.lock();
-        let first = w == 0;
-        if first {
-            (w, h) = (even(frame.width()), even(frame.height()));
-            if w < 2 || h < 2 {
+        // The recorded region and the video size are fixed by the first
+        // frame; later frames are cropped or padded (e.g. when a recorded
+        // window is resized). An area is cropped out of the screen, and a
+        // resolution preset scales the result (never up).
+        let first = shared.size.lock().0 == 0;
+        if first || self.framing.is_none() {
+            let Some(f) = framing::plan(
+                frame.width(),
+                frame.height(),
+                shared.plan.area,
+                shared.plan.resolution.height(),
+                MAX_H264_DIM,
+            ) else {
+                if shared.plan.area.is_some() && frame.width() >= 2 && frame.height() >= 2 {
+                    let msg = "The selected area is outside the screen. Select the area again.".to_string();
+                    *shared.error.lock() = Some(msg.clone());
+                    return Err(msg.into());
+                }
                 return Ok(()); // minimised window etc.: wait for a real frame
-            }
-            if w > MAX_H264_DIM || h > MAX_H264_DIM {
-                let msg = format!(
-                    "{}×{} is larger than H.264 video supports (max {MAX_H264_DIM} px per side). \
-                     Try recording a window instead.",
+            };
+            if !f.is_unscaled() || shared.plan.area.is_some() {
+                log::info!(
+                    "frame {}x{}: recording {:?} as {}x{}",
                     frame.width(),
-                    frame.height()
+                    frame.height(),
+                    f.region,
+                    f.width,
+                    f.height
                 );
-                *shared.error.lock() = Some(msg.clone());
-                return Err(msg.into());
             }
+            self.framing = Some(f);
         }
+        let Some(framing) = self.framing else { return Ok(()) };
+        let (w, h) = (framing.width, framing.height);
 
-        // GPU → memory + colour conversion, outside the lock.
+        // GPU → memory (crop and scale) + colour conversion, outside the lock.
         let vf = match self.reader.read(
             frame.device(),
             frame.device_context(),
             frame.as_raw_texture(),
             frame.width(),
             frame.height(),
-            w,
-            h,
+            &framing,
         ) {
             Ok(f) => f,
             Err(e) => {
@@ -926,7 +990,9 @@ impl GraphicsCaptureApiHandler for Handler {
         // Camera bubble: drawn on a copy, outside the lock.
         let out = if shared.plan.camera.is_some() { shared.with_camera(&vf) } else { vf.clone() };
 
+        let waited = Instant::now();
         let mut guard = shared.slot.lock();
+        shared.lock_wait_us.fetch_max(waited.elapsed().as_micros() as u64, Ordering::Relaxed);
         let slot = &mut *guard;
         if shared.stopping.load(Ordering::SeqCst) || shared.paused.load(Ordering::SeqCst) {
             return Ok(());
@@ -1003,10 +1069,12 @@ fn ticker(shared: Arc<Shared>, stop: Arc<AtomicBool>) {
         if last_log.elapsed() >= Duration::from_secs(5) {
             last_log = Instant::now();
             log::info!(
-                "t={} captured={} dropped={} encoder={:?} gpu={}",
+                "t={} captured={} repeated={} dropped={} lock_wait_max={}us encoder={:?} gpu={}",
                 mmss(shared.elapsed()),
                 shared.frames.load(Ordering::Relaxed),
+                shared.repeated.load(Ordering::Relaxed),
                 shared.dropped.load(Ordering::Relaxed),
+                shared.lock_wait_us.swap(0, Ordering::Relaxed),
                 stats,
                 shared.hardware.load(Ordering::Relaxed)
             );
@@ -1016,13 +1084,28 @@ fn ticker(shared: Arc<Shared>, stop: Arc<AtomicBool>) {
         }
         let behind = stats.is_some_and(|s| s.backlog() >= shared.max_backlog());
         let idle = slot.last_write.is_none_or(|t| t.elapsed() >= repeat_after);
-        if idle && !behind && !shared.closed.load(Ordering::SeqCst) {
-            let frame = match (camera, slot.last_base.as_ref()) {
-                (true, Some(base)) => Some(shared.with_camera(base)),
-                _ => slot.last_frame.clone(),
-            };
-            if let Some(frame) = frame {
-                let _ = shared.write(slot, &frame, None);
+        if !idle || behind || shared.closed.load(Ordering::SeqCst) {
+            continue;
+        }
+        let generation = slot.generation;
+        let frame = match (camera, slot.last_base.clone()) {
+            (true, Some(base)) => {
+                // Drawing the bubble copies a whole frame: do it without the
+                // lock, so the capture thread never waits behind it.
+                drop(guard);
+                let frame = shared.with_camera(&base);
+                guard = shared.slot.lock();
+                // A real frame (or a new file) arrived meanwhile: skip.
+                if guard.generation != generation || guard.last_write.is_some_and(|t| t.elapsed() < repeat_after) {
+                    continue;
+                }
+                Some(frame)
+            }
+            _ => guard.last_frame.clone(),
+        };
+        if let Some(frame) = frame {
+            if shared.write(&mut guard, &frame, None).is_ok() {
+                shared.repeated.fetch_add(1, Ordering::Relaxed);
             }
         }
     }
@@ -1036,6 +1119,8 @@ pub struct Session {
     control: Option<CaptureControl<Handler, BoxError>>,
     audio: Option<AudioPump>,
     ticker: Option<(Arc<AtomicBool>, JoinHandle<()>)>,
+    /// Outline around a recorded area; removed when recording ends.
+    outline: Option<AreaOutline>,
     shared: Arc<Shared>,
     done: bool,
 }
@@ -1159,7 +1244,7 @@ impl Session {
             if !GraphicsCaptureApi::is_supported().unwrap_or(false) {
                 return Err("Screen capture needs Windows 10 version 1903 or newer. Please update Windows.".into());
             }
-            Some(opts.source.clone().ok_or("Choose a screen or window to record.")?)
+            Some(opts.source.clone().ok_or("Choose a screen, window or area to record.")?)
         } else {
             if !opts.audio.any() {
                 return Err("Turn on the microphone or system sound to record audio.".into());
@@ -1178,7 +1263,8 @@ impl Session {
             dir,
             base: path.clone(),
             fps: opts.fps.clamp(1, 120),
-            quality: opts.quality,
+            resolution: opts.resolution,
+            area: source.as_ref().and_then(SourceSel::area),
             audio: opts.audio.any(),
             video,
             camera: camera_opts.as_ref().map(CameraOptions::bubble),
@@ -1201,7 +1287,7 @@ impl Session {
         let devices = audio.as_ref().map(|a| a.devices.clone()).unwrap_or_default();
 
         let control = match &source {
-            Some(SourceSel::Monitor { id }) => {
+            Some(SourceSel::Monitor { id }) | Some(SourceSel::Area { monitor: id, .. }) => {
                 let m = Monitor::from_raw_hmonitor(parse_handle(id)? as *mut _);
                 Some(Handler::start_free_threaded(capture_settings(m, opts.cursor, Some(opts.fps), shared.clone())))
             }
@@ -1219,6 +1305,13 @@ impl Session {
         if !video {
             shared.begin_audio().map_err(|e| format!("Couldn't start the audio encoder: {e}"))?;
         }
+        // An outline around a recorded area (left out of every capture).
+        let outline = match &source {
+            Some(SourceSel::Area { monitor, x, y, width, height }) => {
+                AreaOutline::show(monitor, Area { x: *x, y: *y, width: *width, height: *height })
+            }
+            _ => None,
+        };
 
         let stop = Arc::new(AtomicBool::new(false));
         let ticker = std::thread::Builder::new()
@@ -1230,8 +1323,8 @@ impl Session {
             .map_err(|e| e.to_string())?;
 
         log::info!(
-            "recording started: mode={:?} {:?} fps={} quality={:?} mic={} system={} camera={:?} gpu={hardware} fallback={allow_fallback}",
-            opts.mode, source, opts.fps, opts.quality, opts.audio.mic, opts.audio.system, camera_name
+            "recording started: mode={:?} {:?} fps={} resolution={:?} mic={} system={} camera={:?} gpu={hardware} fallback={allow_fallback}",
+            opts.mode, source, opts.fps, opts.resolution, opts.audio.mic, opts.audio.system, camera_name
         );
         let info = StartInfo {
             path: path.to_string_lossy().into_owned(),
@@ -1239,7 +1332,7 @@ impl Session {
             camera: camera_name,
             encoder: encoder_label(hardware),
         };
-        Ok((Self { control, audio, ticker: Some((stop, ticker)), shared, done: false }, info))
+        Ok((Self { control, audio, ticker: Some((stop, ticker)), outline, shared, done: false }, info))
     }
 
     pub fn status(&self) -> Status {
@@ -1338,6 +1431,7 @@ impl Session {
         self.done = true;
         ensure_com();
         let shared = self.shared.clone();
+        drop(self.outline.take());
 
         // 1. Stop feeding frames and audio. A pause is closed first so the
         //    paused time isn't added to the end of the video.

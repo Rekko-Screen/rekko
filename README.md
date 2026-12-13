@@ -65,23 +65,29 @@ loses a recording.
 
 ## Features
 
-- **Record any screen or any single window** through the Windows Graphics Capture API.
+- **Record any screen, any single window, or a selected area** of a screen through the Windows
+  Graphics Capture API. While an area is recorded, a thin red outline marks it on screen; the
+  outline is left out of the video.
 - **MP4 output (H.264 video + AAC audio)** that plays everywhere.
 - **Audio:** microphone, system sound (WASAPI loopback), or both mixed together, with
   band-limited resampling, clock-drift correction and a limiter for clean sound.
 - **Microphone enhancement** (on by default): rumble filter, gentle noise reduction between
   words and automatic level control.
-- **Live previews:** level traces for the microphone and system sound, and a live camera preview,
-  appear as soon as they are switched on, before and during recording.
+- **Live previews:** level traces for the microphone and system sound, and the live camera bubble
+  on screen, appear as soon as they are switched on, before and during recording. The on-screen
+  bubble is left out of recordings and screenshots, so the video shows it once.
 - **Audio only:** record just your voice, just the system sound, or both, without video, to an
   M4A file (AAC, 48 kHz stereo, 192 kbps).
 - **Camera bubble:** turn the camera on to show it as a round, mirrored bubble in a corner of the
   video. Pick the camera, the corner and the size (small, medium, large) in Settings.
 - **Screenshots:** the screenshot button offers **Full screen** (or **Whole window**) and
   **Select area**, which freezes the screen so you can drag out the part to keep. `Alt+P` takes
-  either one (Settings → Screenshots). Works while recording and in audio-only mode.
+  either one (the last one picked in the menu). Works while recording and in audio-only mode.
 - **Frame rate:** 15, 30 or 60 FPS.
-- **Quality:** Small file, Balanced or Sharp; the bitrate scales with resolution and frame rate.
+- **Resolution:** Original (the size of the screen, window or area), or a preset of 2160p,
+  1440p, 1080p, 720p, 480p, 360p, 240p or 144p. A preset sets the video height and the width
+  keeps the source's shape; smaller sources are never scaled up. The bitrate follows the video
+  size and frame rate (about 8 Mbps at 1080p30).
 - **Encoder:** Auto, GPU (hardware H.264 via Media Foundation) or CPU. A GPU self-test runs at
   startup, and a failing GPU encoder falls back to the CPU automatically.
 - **Pause and resume**, and **Start over** to throw away the current take and record again.
@@ -150,7 +156,11 @@ and opens Recordings and Settings.
 
 **Record a video**
 
-1. Pick a screen or a window from the list at the top.
+1. Pick a screen or a window from the list at the top, or **Area → Select area…** to drag out a
+   part of a screen (the screen picked at the top, or the main screen; Esc or right-click
+   cancels). The area then shows in the list (for example "Area 1280 × 720 on Screen 1"), and
+   **Select another area…** picks a new one. While recording, a thin red outline marks the area;
+   it is not part of the video. The camera bubble goes in the area's corner.
 2. Turn **Microphone**, **System sound** and **Camera** on or off.
 3. Press the record button, or `Alt+R` from any app. Pause/Resume and Start over appear while
    recording.
@@ -162,10 +172,11 @@ on the microphone, the system sound or both, and press record. The file is an `.
 folder.
 
 **Take a screenshot:** click the screenshot button in the footer and choose **Full screen** (the
-screen or window picked at the top; the primary screen in audio-only mode) or **Select area**
+screen or window picked at the top, the whole screen of a picked area; the primary screen in
+audio-only mode) or **Select area**
 (drag over the frozen screen; release to save, Esc or right-click to cancel). `Alt+P` takes a full
-screenshot, or an area if set in Settings → Screenshots. It works while recording and saves a
-`.png` in the screenshots folder. Rekko's own window is left out.
+screenshot, or an area if **Select area** was the last one picked in the menu. It works while
+recording and saves a `.png` in the screenshots folder. Rekko's own window is left out.
 
 Files are named `Rekko YYYY-MM-DD HH-MM-SS.mp4` / `.m4a` / `.png`.
 
@@ -173,10 +184,9 @@ Files are named `Rekko YYYY-MM-DD HH-MM-SS.mp4` / `.m4a` / `.png`.
 
 | Section | Options |
 | --- | --- |
-| **Recording** | Quality, frame rate, encoder, mouse pointer, hide Rekko in recordings |
+| **Recording** | Resolution (Original or 2160p to 144p), frame rate, encoder, mouse pointer, hide Rekko in recordings |
 | **Audio** | Microphone enhancement |
 | **Camera** | Which camera, corner (↖ ↗ ↙ ↘) and size of the bubble |
-| **Screenshots** | What the screenshot shortcut takes: full screen or select area |
 | **Shortcuts** | Click a box and press new keys; Esc cancels, Reset restores the default |
 | **Save to** | One folder each for videos, audio and screenshots |
 | **About** | Version, license (AGPL-3.0), GitHub link and the log file |
@@ -252,7 +262,7 @@ npm test
 # TypeScript type check
 npm run check
 
-# Rust unit tests: shortcuts, camera bubble and preview frames, NV12, audio DSP, cropping
+# Rust unit tests: shortcuts, camera bubble, NV12, audio DSP, cropping
 cd src-tauri
 cargo test
 ```
@@ -291,7 +301,7 @@ rekko/
 │   ├── shortcuts.ts          # Shortcut parsing, validation and key capture (tested)
 │   ├── selection.ts          # Multi-select in Recordings (tested)
 │   ├── LiveAudio.tsx         # Live level traces (history in levels.ts, tested)
-│   ├── CameraPreview.tsx     # Live camera preview (frames: cameraFrame.ts, tested)
+│   ├── bubbleQueue.ts        # Keeps the on-screen camera bubble in step with Settings (tested)
 │   ├── Snip.tsx              # Select-area overlay (geometry: snipGeometry.ts, tested)
 │   ├── api.ts                # Typed wrappers around the Tauri commands
 │   ├── index.tsx             # Entry point
@@ -303,11 +313,14 @@ rekko/
 │   │   ├── hotkey.rs         # Shortcut parsing and validation (unit-tested)
 │   │   ├── recorder.rs       # Capture → encoder pipeline (video or audio only), watchdogs
 │   │   ├── camera.rs         # Camera capture (Media Foundation source reader)
-│   │   ├── camera_hub.rs     # One shared camera for the preview and the recording (unit-tested)
-│   │   ├── camera_preview.rs # Streams small preview frames to the UI
-│   │   ├── camera_frame.rs   # Preview frame scaling (unit-tested)
+│   │   ├── camera_hub.rs     # One shared camera for the on-screen bubble and the recording (unit-tested)
+│   │   ├── camera_bubble.rs  # Live camera bubble on screen (layered window, left out of capture)
+│   │   ├── bubble_image.rs   # Round, mirrored bubble picture for the screen (unit-tested)
 │   │   ├── overlay.rs        # Round camera bubble: layout and drawing into NV12 (unit-tested)
-│   │   ├── screenshot.rs     # Full-screen and select-area screenshots saved as PNG
+│   │   ├── screenshot.rs     # Full-screen and select-area screenshots, area picking for recording
+│   │   ├── area_outline.rs   # Outline around a recorded area (layered windows, left out of capture)
+│   │   ├── framing.rs        # Area crop, resolution presets and bitrate (unit-tested)
+│   │   ├── scale.rs          # Area-averaging downscaler for the presets (unit-tested)
 │   │   ├── snip.rs           # Area cropping and BMP for the overlay (unit-tested)
 │   │   ├── mf_writer.rs      # Media Foundation MP4 writer (IMFSinkWriter) and remux
 │   │   ├── nv12.rs           # BGRA → NV12 colour conversion (unit-tested)
@@ -329,7 +342,7 @@ rekko/
 ## Architecture
 
 ```text
- Windows Graphics Capture ──► GPU frame (BGRA) ──► copy to CPU ──► NV12 (nv12.rs)
+ Windows Graphics Capture ──► GPU frame (BGRA) ──► copy area to CPU ──► scale ──► NV12 (nv12.rs)
                                                                        │
  Microphone / system sound (WASAPI via cpal) ──► resample + mix ──┐    │
                                                                   ▼    ▼
@@ -354,6 +367,9 @@ rekko/
   follow each device's clock, so there are no gaps or dropped chunks; they are mixed on a
   wall-clock timeline 100 ms behind real time, then a look-ahead limiter (−1 dBFS) and dithered
   16-bit conversion feed the AAC encoder. A silent source contributes silence.
+- **Areas and resolution presets.** An area is cut out on the GPU: only that rectangle is copied
+  to the CPU. A preset then shrinks the picture with an area-averaging filter (`scale.rs`, sharp
+  text without flicker) before the NV12 conversion, so a smaller video also costs less to encode.
 - **Watchdog on save.** Finalising runs under a watchdog so "Saving…" can never hang forever.
 - **Camera bubble.** The newest camera picture is cropped to a circle, scaled and converted to NV12
   once, then blended into every frame. With the camera on, frames are repeated at the full frame
@@ -363,9 +379,9 @@ rekko/
 
 ## Roadmap and known limitations
 
-- [ ] Screens wider or taller than 4096 px (for example 5120×1440) are not supported by the H.264
-      path yet; record a window instead.
-- [ ] Region (area) selection.
+- [x] Screens wider or taller than 4096 px (for example 5120×1440) are scaled down to fit H.264
+      (0.4.0).
+- [x] Region (area) selection (0.4.0).
 - [x] Camera bubble (0.3.0).
 - [x] Published releases with a portable exe (0.3.0).
 - [x] Continuous integration (build and tests on every pull request) (0.3.0).

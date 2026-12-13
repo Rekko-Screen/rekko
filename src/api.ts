@@ -19,8 +19,11 @@ export type WindowInfo = {
 
 export type Sources = { monitors: MonitorInfo[]; windows: WindowInfo[] };
 
-export type SourceSel = { kind: "monitor"; id: string } | { kind: "window"; id: string };
-export type Quality = "low" | "medium" | "high";
+/** Part of a screen: physical pixels relative to the top-left corner of the screen `monitor`. */
+export type AreaSel = { kind: "area"; monitor: string; x: number; y: number; width: number; height: number };
+export type SourceSel = { kind: "monitor"; id: string } | { kind: "window"; id: string } | AreaSel;
+/** Video resolution: the source's own, or a preset height (width follows the source's shape, never upscaled). */
+export type Resolution = "original" | "2160" | "1440" | "1080" | "720" | "480" | "360" | "240" | "144";
 /** `enhance`: microphone clean-up (filtering, noise reduction, level control). */
 export type AudioSel = { mic: boolean; system: boolean; enhance: boolean };
 /** Live input levels (0..1) for the meters. */
@@ -35,13 +38,15 @@ export type CameraCorner = "top-left" | "top-right" | "bottom-left" | "bottom-ri
 export type CameraSize = "small" | "medium" | "large";
 export type CameraInfo = { id: string; name: string };
 export type CameraOptions = { device: string | null; corner: CameraCorner; size: CameraSize };
+/** The on-screen camera bubble: camera settings plus what is being recorded (the bubble sits in its corner). */
+export type BubbleOptions = CameraOptions & { source: SourceSel | null };
 
 export type RecordOptions = {
   mode: "screen" | "audio";
   /** null in audio-only mode. */
   source: SourceSel | null;
   fps: number;
-  quality: Quality;
+  resolution: Resolution;
   audio: AudioSel;
   cursor: boolean;
   /** Camera bubble; null for none. */
@@ -134,6 +139,8 @@ export const api = {
   defaultDirs: () => call<DefaultDirs>("default_dirs"),
   setShortcuts: (record: string | null, screenshot: string | null) => call<ShortcutsResult>("set_shortcuts", { record, screenshot }),
   listCameras: () => call<CameraInfo[]>("list_cameras"),
+  /** Shows the live camera bubble on screen, or hides it (null). */
+  cameraBubble: (options: BubbleOptions | null) => call<void>("set_camera_bubble", { options }),
   /** Whole screen or window; `null` = the primary screen. */
   screenshot: (source: SourceSel | null, cursor: boolean, dir: string) => call<Shot>("take_screenshot", { source, cursor, dir }),
   /**
@@ -141,6 +148,11 @@ export const api = {
    * user drag out an area. Resolves to null when the user cancels.
    */
   screenshotArea: (source: SourceSel | null, cursor: boolean, dir: string) => call<Shot | null>("take_screenshot_area", { source, cursor, dir }),
+  /**
+   * Freezes the screen of `source` (the primary screen when null) and lets the
+   * user drag out an area to record. Saves nothing. Resolves to null when the user cancels.
+   */
+  selectArea: (source: SourceSel | null) => call<Omit<AreaSel, "kind"> | null>("select_area", { source }),
   /** Opens the chosen inputs for the live meters (both false = close them). */
   setAudioPreview: (mic: boolean, system: boolean) => call<void>("set_audio_preview", { mic, system }),
   /** Current live levels: the recording's while recording, else the preview's. */
