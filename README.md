@@ -4,7 +4,7 @@
 
 # Rekko
 
-**A lightweight, open source screen recorder for Windows 10 and 11, built with Rust, Tauri and SolidJS.**
+**A lightweight, open source screen recorder for Windows, built with Rust, Tauri and SolidJS.**
 
 Record a full screen or a single window to MP4 (H.264 + AAC), with system sound and microphone, in a small and fast desktop app.
 
