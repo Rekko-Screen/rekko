@@ -4,6 +4,44 @@ All notable changes to Rekko are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [0.5.0] - 2026-12-13
+
+Download `Rekko_0.5.0_x64.exe` (single file) or `Rekko_0.5.0_x64_portable.zip` (unzip and run
+`Rekko.exe`). No installation needed; Windows 10 1903+ or Windows 11 (64-bit) with WebView2.
+
+### Added
+
+- **Record a selected area.** **Area → Select area…** in the source list freezes the screen so you
+  can drag out the part to record; it then shows as "Area 1280 × 720 on Screen 1" and can be
+  picked again. While recording, a thin red outline marks the area on screen (it is not in the
+  video), and the camera bubble sits in the area's corner. **Full screen** screenshots take the
+  area's whole screen.
+- **Resolution presets** (Settings → Recording): Original, 2160p, 1440p, 1080p, 720p, 480p, 360p,
+  240p or 144p. The width follows the source's shape and smaller sources are never scaled up.
+- **Live camera bubble on screen** as soon as the camera is switched on, before and during
+  recording: the same round bubble as in the video, in the same corner and size, always on top and
+  click-through. It is left out of screen recordings and screenshots, so the video never shows it
+  twice, and it shares one camera with the recording.
+
+### Changed
+
+- **Rekko starts with administrator rights**, so Windows asks for permission (UAC) at every launch.
+- **Settings are shown as tabs:** Recording, Audio, Camera, Shortcuts, Save to and About.
+- The in-window camera preview is gone; the on-screen bubble replaces it.
+- **Reset** next to each shortcut is now a proper button, and **Show log file** is an icon button.
+- The Screenshots section is gone from Settings: `Alt+P` repeats the last kind picked in the
+  screenshot menu (full screen at first).
+- **Quality presets replaced by resolution.** Small file / Balanced / Sharp are gone; the bitrate
+  now follows the video size and frame rate at one fixed quality level (about 8 Mbps at 1080p30).
+  A saved quality setting becomes Original.
+- Screens wider or taller than 4096 px are scaled down to fit H.264 instead of failing to record.
+
+### Fixed
+
+- **Choppy video since 0.4.0.** Sound mixing and the camera bubble drawing no longer hold up the
+  video frames, and the camera preview pipeline that competed with the recording is removed. The
+  log now reports captured, repeated and dropped frames every 5 seconds.
+
 ## [0.4.0] - 2026-12-13
 
 Download `Rekko_0.4.0_x64.exe` (single file) or `Rekko_0.4.0_x64_portable.zip` (unzip and run
@@ -12,13 +50,11 @@ Download `Rekko_0.4.0_x64.exe` (single file) or `Rekko_0.4.0_x64_portable.zip` (
 ### Added
 
 - **Select area screenshots.** The screenshot button now offers **Full screen** (or **Whole
-  window**) and **Select area**: the screen freezes and you drag out the part to save. `Alt+P`
-  repeats the last one picked in the menu (full screen at first). Screenshots also work in
+  window**) and **Select area**: the screen freezes and you drag out the part to save. Settings →
+  Screenshots chooses what `Alt+P` takes (full screen by default). Screenshots also work in
   audio-only mode (primary screen).
-- **Live camera bubble on screen** as soon as the camera is switched on, before and during
-  recording: the same round bubble as in the video, in the same corner and size, always on top and
-  click-through. It is left out of screen recordings and screenshots, so the video never shows it
-  twice, and it shares one camera with the recording.
+- **Live camera preview** as soon as the camera is switched on, before and during recording. The
+  preview and the recording share one camera.
 - **Live sound levels.** The microphone and system sound rows show a scrolling level trace as soon
   as they are switched on, not only while recording.
 - **Microphone enhancement** (Settings → Audio, on by default): rumble filter, gentle noise
@@ -26,24 +62,12 @@ Download `Rekko_0.4.0_x64.exe` (single file) or `Rekko_0.4.0_x64_portable.zip` (
 - **Multi-select in Recordings:** select files one by one or all at once and delete them together
   (one confirmation).
 - **About** in Settings: version, license (AGPL-3.0) and a link to the GitHub repository.
-- **Record a selected area.** **Area → Select area…** in the source list freezes the screen so you
-  can drag out the part to record; it then shows as "Area 1280 × 720 on Screen 1" and can be
-  picked again. While recording, a thin red outline marks the area on screen (it is not in the
-  video), and the camera bubble sits in the area's corner. **Full screen** screenshots take the
-  area's whole screen.
-- **Resolution presets** (Settings → Recording): Original, 2160p, 1440p, 1080p, 720p, 480p, 360p,
-  240p or 144p. The width follows the source's shape and smaller sources are never scaled up.
 
 ### Changed
 
 - **Settings are never locked:** every option can be changed whatever is picked on the main
   screen. The main screen still turns off what can't apply, with a short reason.
-- Settings regrouped into Recording, Audio, Camera, Shortcuts, Save to and About.
-- **Reset** next to each shortcut is now a proper button.
-- **Quality presets replaced by resolution.** Small file / Balanced / Sharp are gone; the bitrate
-  now follows the video size and frame rate at one fixed quality level (about 8 Mbps at 1080p30).
-  A saved quality setting becomes Original.
-- Screens wider or taller than 4096 px are scaled down to fit H.264 instead of failing to record.
+- Settings regrouped into Recording, Audio, Camera, Screenshots, Shortcuts, Save to and About.
 
 ### Fixed
 
@@ -93,5 +117,6 @@ with the WebView2 runtime.
 
 Last version before the changelog was started; built from source only.
 
+[0.5.0]: https://github.com/toscani-tenekeu/rekko/releases/tag/v0.5.0
 [0.4.0]: https://github.com/toscani-tenekeu/rekko/releases/tag/v0.4.0
 [0.3.0]: https://github.com/toscani-tenekeu/rekko/releases/tag/v0.3.0
