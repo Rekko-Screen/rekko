@@ -37,6 +37,7 @@ import {
 } from "./model.ts";
 import { allSelected, prune, selectAll, selectedPaths, toggle as toggleSelected } from "./selection.ts";
 import { DEFAULT_SHORTCUTS, conflict, fromKeyPress } from "./shortcuts.ts";
+import { tabKeyTarget, tabSlug } from "./tabs.ts";
 
 const REPO_URL = "https://github.com/toscani-tenekeu/rekko";
 const LICENSE_URL = `${REPO_URL}/blob/master/LICENSE`;
@@ -184,6 +185,14 @@ const IconGitHub = () => (
   </Icon>
 );
 
+/** A page of lines: the log file. */
+const IconLog = () => (
+  <Icon>
+    <path d="M5.5 2.5h6l3.5 3.5v10a1 1 0 0 1-1 1h-8.5a1 1 0 0 1-1-1v-12.5a1 1 0 0 1 1-1z" />
+    <path d="M11.5 2.5V6H15M7.5 10h5M7.5 13h5" />
+  </Icon>
+);
+
 /* ---------- small controls ---------- */
 
 function Switch(props: { checked: boolean; disabled?: boolean; label: string; onChange: (v: boolean) => void }) {
@@ -314,11 +323,61 @@ function ShortcutField(props: {
   );
 }
 
-/** A titled group of settings. */
-function Section(props: { title: string; children: JSX.Element }) {
+/** The Settings tabs, in order. Each names one Section. */
+const SETTINGS_TABS = ["Recording", "Audio", "Camera", "Shortcuts", "Save to", "About"];
+/** The open Settings tab; kept for the whole session. */
+const [settingsTab, setSettingsTab] = createSignal(SETTINGS_TABS[0]);
+
+/** The tab bar above the settings: one tab per Section. */
+function SettingsTabs() {
+  let list: HTMLDivElement | undefined;
+  const tabs = () => Array.from(list?.querySelectorAll<HTMLButtonElement>("[role=tab]") ?? []);
+  const reveal = (i: number) => tabs()[i]?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  onMount(() => reveal(SETTINGS_TABS.indexOf(settingsTab())));
+  const pick = (i: number) => {
+    setSettingsTab(SETTINGS_TABS[i]);
+    reveal(i);
+  };
+  const onKey = (e: KeyboardEvent) => {
+    const next = tabKeyTarget(e.key, SETTINGS_TABS.indexOf(settingsTab()), SETTINGS_TABS.length);
+    if (next === null) return;
+    e.preventDefault();
+    pick(next);
+    tabs()[next]?.focus();
+  };
   return (
-    <section class="section">
-      <h2 class="section-title">{props.title}</h2>
+    <div class="tabs" role="tablist" aria-label="Settings" ref={list} onKeyDown={onKey}>
+      <For each={SETTINGS_TABS}>
+        {(t, i) => (
+          <button
+            type="button"
+            role="tab"
+            id={`settings-tab-${tabSlug(t)}`}
+            aria-selected={settingsTab() === t}
+            aria-controls={`settings-panel-${tabSlug(t)}`}
+            tabindex={settingsTab() === t ? 0 : -1}
+            classList={{ on: settingsTab() === t }}
+            onClick={() => pick(i())}
+          >
+            {t}
+          </button>
+        )}
+      </For>
+    </div>
+  );
+}
+
+/** A group of settings: the panel of its Settings tab, shown while that tab is open. */
+function Section(props: { title: string; children: JSX.Element }) {
+  const slug = () => tabSlug(props.title);
+  return (
+    <section
+      class="section"
+      role="tabpanel"
+      id={`settings-panel-${slug()}`}
+      aria-labelledby={`settings-tab-${slug()}`}
+      hidden={settingsTab() !== props.title}
+    >
       {props.children}
     </section>
   );
@@ -1234,6 +1293,7 @@ export default function App() {
             </button>
             <h1>Settings</h1>
           </header>
+          <SettingsTabs />
 
           <Section title="Recording">
             <div class="field">
@@ -1415,13 +1475,13 @@ export default function App() {
                   Licensed under AGPL-3.0
                 </button>
               </div>
+              <button type="button" class="icon-btn" title="Show log file" aria-label="Show log file" onClick={() => api.openLogFolder().catch(() => {})}>
+                <IconLog />
+              </button>
               <button type="button" class="icon-btn" title="Rekko on GitHub" aria-label="Open Rekko on GitHub" onClick={() => api.openUrl(REPO_URL).catch((e) => setError(e.message))}>
                 <IconGitHub />
               </button>
             </div>
-            <button type="button" class="link about-log" onClick={() => api.openLogFolder().catch(() => {})}>
-              Show log file
-            </button>
           </Section>
           <Show when={error()}>
             <div class="banner error" role="alert">
