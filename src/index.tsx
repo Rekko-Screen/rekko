@@ -12,4 +12,11 @@ window.addEventListener("keydown", (e) => {
   if (e.key === "F5" || (e.ctrlKey && e.key.toLowerCase() === "r")) e.preventDefault();
 });
 
+// Remember whether the keyboard or the mouse was used last, so focus rings
+// that the browser would also show on a click appear for the keyboard only.
+window.addEventListener("keydown", (e) => {
+  if (e.key === "Tab" || e.key.startsWith("Arrow")) document.documentElement.dataset.keyboard = "";
+}, true);
+window.addEventListener("pointerdown", () => delete document.documentElement.dataset.keyboard, true);
+
 render(() => <App />, document.getElementById("root")!);

@@ -154,8 +154,10 @@ button:disabled {
   cursor: inherit;
   text-overflow: ellipsis;
 }
-.source select:focus-visible {
-  text-decoration: underline;
+/* No mark on a mouse click; a ring around the row when reached with the keyboard. */
+html[data-keyboard] .source:has(select:focus) {
+  outline: 2px solid #7aa7ff;
+  outline-offset: -2px;
 }
 .source select option,
 .source select optgroup {
@@ -776,9 +778,6 @@ button:disabled {
   color: var(--bg);
   box-shadow: none;
 }
-.selecting .item-main:hover .take-name {
-  text-decoration: none;
-}
 .select-bar {
   position: sticky;
   bottom: -14px;
@@ -806,10 +805,6 @@ button:disabled {
   text-overflow: ellipsis;
   font-size: 11px;
   color: var(--ink-3);
-}
-.item-main:hover .take-name {
-  text-decoration: underline;
-  text-underline-offset: 2px;
 }
 .empty {
   flex: 1;

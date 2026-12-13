@@ -23,6 +23,12 @@ Download `Rekko_0.6.0_x64.exe` (single file) or `Rekko_0.6.0_x64_portable.zip` (
   `Pictures\Rekko`; recordings are kept.
 - The recordings list shows WMV, MP3, WAV, FLAC and WMA files too.
 
+### Changed
+
+- No more underline on the screen picker after a click, or on recording names when the pointer
+  is over them. Hover highlights stay; the screen picker shows a focus ring only when reached
+  with the keyboard.
+
 ## [0.5.2] - 2026-12-13
 
 Download `Rekko_0.5.2_x64.exe` (single file) or `Rekko_0.5.2_x64_portable.zip` (unzip and run
