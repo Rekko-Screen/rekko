@@ -28,7 +28,7 @@ export type Prefs = {
   gpuBad: boolean;
   recordShortcut: string;
   screenshotShortcut: string;
-  /** What the screenshot shortcut captures. */
+  /** What the screenshot shortcut captures: the last kind picked in the screenshot menu. */
   shotShortcut: ShotKind;
   /** Microphone clean-up: noise reduction and level control. */
   micEnhance: boolean;

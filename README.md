@@ -80,7 +80,7 @@ loses a recording.
   video. Pick the camera, the corner and the size (small, medium, large) in Settings.
 - **Screenshots:** the screenshot button offers **Full screen** (or **Whole window**) and
   **Select area**, which freezes the screen so you can drag out the part to keep. `Alt+P` takes
-  either one (Settings → Screenshots). Works while recording and in audio-only mode.
+  either one (the last one picked in the menu). Works while recording and in audio-only mode.
 - **Frame rate:** 15, 30 or 60 FPS.
 - **Quality:** Small file, Balanced or Sharp; the bitrate scales with resolution and frame rate.
 - **Encoder:** Auto, GPU (hardware H.264 via Media Foundation) or CPU. A GPU self-test runs at
@@ -165,8 +165,8 @@ folder.
 **Take a screenshot:** click the screenshot button in the footer and choose **Full screen** (the
 screen or window picked at the top; the primary screen in audio-only mode) or **Select area**
 (drag over the frozen screen; release to save, Esc or right-click to cancel). `Alt+P` takes a full
-screenshot, or an area if set in Settings → Screenshots. It works while recording and saves a
-`.png` in the screenshots folder. Rekko's own window is left out.
+screenshot, or an area if **Select area** was the last one picked in the menu. It works while
+recording and saves a `.png` in the screenshots folder. Rekko's own window is left out.
 
 Files are named `Rekko YYYY-MM-DD HH-MM-SS.mp4` / `.m4a` / `.png`.
 
@@ -177,7 +177,6 @@ Files are named `Rekko YYYY-MM-DD HH-MM-SS.mp4` / `.m4a` / `.png`.
 | **Recording** | Quality, frame rate, encoder, mouse pointer, hide Rekko in recordings |
 | **Audio** | Microphone enhancement |
 | **Camera** | Which camera, corner (↖ ↗ ↙ ↘) and size of the bubble |
-| **Screenshots** | What the screenshot shortcut takes: full screen or select area |
 | **Shortcuts** | Click a box and press new keys; Esc cancels, Reset restores the default |
 | **Save to** | One folder each for videos, audio and screenshots |
 | **About** | Version, license (AGPL-3.0), GitHub link and the log file |

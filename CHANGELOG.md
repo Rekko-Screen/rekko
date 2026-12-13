@@ -12,8 +12,8 @@ Download `Rekko_0.4.0_x64.exe` (single file) or `Rekko_0.4.0_x64_portable.zip` (
 ### Added
 
 - **Select area screenshots.** The screenshot button now offers **Full screen** (or **Whole
-  window**) and **Select area**: the screen freezes and you drag out the part to save. Settings →
-  Screenshots chooses what `Alt+P` takes (full screen by default). Screenshots also work in
+  window**) and **Select area**: the screen freezes and you drag out the part to save. `Alt+P`
+  repeats the last one picked in the menu (full screen at first). Screenshots also work in
   audio-only mode (primary screen).
 - **Live camera bubble on screen** as soon as the camera is switched on, before and during
   recording: the same round bubble as in the video, in the same corner and size, always on top and
@@ -31,7 +31,7 @@ Download `Rekko_0.4.0_x64.exe` (single file) or `Rekko_0.4.0_x64_portable.zip` (
 
 - **Settings are never locked:** every option can be changed whatever is picked on the main
   screen. The main screen still turns off what can't apply, with a short reason.
-- Settings regrouped into Recording, Audio, Camera, Screenshots, Shortcuts, Save to and About.
+- Settings regrouped into Recording, Audio, Camera, Shortcuts, Save to and About.
 - **Reset** next to each shortcut is now a proper button.
 
 ### Fixed

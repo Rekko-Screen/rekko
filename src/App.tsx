@@ -1096,7 +1096,11 @@ export default function App() {
                     window={shotIsWindow()}
                     shortcut={prefs.screenshotShortcut}
                     shortcutTakes={prefs.shotShortcut}
-                    onPick={(kind) => void takeScreenshot(kind)}
+                    onPick={(kind) => {
+                      // The shortcut repeats the last kind picked here.
+                      save("shotShortcut", kind);
+                      void takeScreenshot(kind);
+                    }}
                     onClose={() => setShotMenu(false)}
                   />
                 </Show>
@@ -1350,22 +1354,6 @@ export default function App() {
                 onChange={(v) => save("cameraSize", v)}
               />
               <small class="note">Turn on Camera on the main screen to add it to screen recordings.</small>
-            </div>
-          </Section>
-
-          <Section title="Screenshots">
-            <div class="field">
-              <span class="label">Screenshot shortcut takes</span>
-              <Choice
-                label="Screenshot shortcut takes"
-                value={prefs.shotShortcut}
-                options={[
-                  { value: "full", label: "Full screen" },
-                  { value: "area", label: "Select area" },
-                ]}
-                onChange={(v) => save("shotShortcut", v)}
-              />
-              <small class="note">The screenshot button always lets you choose.</small>
             </div>
           </Section>
 
