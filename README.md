@@ -269,10 +269,11 @@ cargo test
 
 Every push and pull request runs these on Windows in GitHub Actions
 ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)), then builds the app and keeps the exe and the
-portable zip as a build artifact. A `vX.Y.Z` tag that matches the app version publishes
-`Rekko_X.Y.Z_x64.exe` and `Rekko_X.Y.Z_x64_portable.zip` as a GitHub release, with the notes from
-[CHANGELOG.md](CHANGELOG.md). Make the tag with `git tag vX.Y.Z && git push origin vX.Y.Z`, or on
-GitHub's **Releases → Draft a new release** page (the build then attaches both files to that release).
+portable zip as a build artifact. When a push to `master` carries a new version (one with no
+`vX.Y.Z` tag yet), the same run creates the tag and publishes `Rekko_X.Y.Z_x64.exe` and
+`Rekko_X.Y.Z_x64_portable.zip` as the latest GitHub release, with the notes from
+[CHANGELOG.md](CHANGELOG.md). How to pick the version number is in
+[CONTRIBUTING.md](CONTRIBUTING.md#versions-and-releases).
 
 New tests are very welcome.
 

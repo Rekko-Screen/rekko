@@ -35,6 +35,8 @@ Download `Rekko_0.5.0_x64.exe` (single file) or `Rekko_0.5.0_x64_portable.zip` (
   now follows the video size and frame rate at one fixed quality level (about 8 Mbps at 1080p30).
   A saved quality setting becomes Original.
 - Screens wider or taller than 4096 px are scaled down to fit H.264 instead of failing to record.
+- **Releases are automatic:** a new version merged into `master` is tagged and published with its
+  files by GitHub Actions.
 
 ### Fixed
 
