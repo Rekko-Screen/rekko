@@ -4,6 +4,25 @@ All notable changes to Rekko are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [0.5.2] - 2026-12-13
+
+Download `Rekko_0.5.2_x64.exe` (single file) or `Rekko_0.5.2_x64_portable.zip` (unzip and run
+`Rekko.exe`). No installation needed; Windows 10 1903+ or Windows 11 (64-bit) with WebView2.
+
+### Fixed
+
+- **Videos recorded with the camera on no longer stutter.** To keep the camera bubble moving on a
+  still screen, Rekko repeated the last picture as soon as one frame interval passed. While the
+  screen was changing, that slipped extra frames in between the captured ones, stamped ahead of
+  them, so playback jerked. Repeats now fill only real gaps (a still screen) and are timed on the
+  captured frames' timeline, never ahead of them. The log's 5-second line now also counts
+  `adjusted` frames, which stays at 0 when timing is right.
+
+### Changed
+
+- The **Recordings** button moved to the left of the footer, before the save folder, so the
+  footer has two buttons on each side.
+
 ## [0.5.1] - 2026-12-13
 
 Download `Rekko_0.5.1_x64.exe` (single file) or `Rekko_0.5.1_x64_portable.zip` (unzip and run
@@ -138,6 +157,7 @@ with the WebView2 runtime.
 
 Last version before the changelog was started; built from source only.
 
+[0.5.2]: https://github.com/toscani-tenekeu/rekko/releases/tag/v0.5.2
 [0.5.1]: https://github.com/toscani-tenekeu/rekko/releases/tag/v0.5.1
 [0.5.0]: https://github.com/toscani-tenekeu/rekko/releases/tag/v0.5.0
 [0.4.0]: https://github.com/toscani-tenekeu/rekko/releases/tag/v0.4.0

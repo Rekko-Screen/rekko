@@ -1226,10 +1226,15 @@ export default function App() {
           </Show>
 
           <footer class="foot">
-            <button type="button" class="link folder" title={currentFolder()} onClick={() => currentFolder() && api.openPath(currentFolder()).catch(() => {})}>
-              <IconFolder />
-              <span>{fileName(currentFolder()) || (audioOnly() ? "Music" : "Videos")}</span>
-            </button>
+            <span class="foot-actions foot-left">
+              <button type="button" class="icon-btn" title="Recordings" aria-label="Recordings" disabled={busy()} onClick={openLibrary}>
+                <IconList />
+              </button>
+              <button type="button" class="link folder" title={currentFolder()} onClick={() => currentFolder() && api.openPath(currentFolder()).catch(() => {})}>
+                <IconFolder />
+                <span>{fileName(currentFolder()) || (audioOnly() ? "Music" : "Videos")}</span>
+              </button>
+            </span>
             <span class="foot-actions">
               <span class="menu-anchor">
                 <button
@@ -1259,9 +1264,6 @@ export default function App() {
                   />
                 </Show>
               </span>
-              <button type="button" class="icon-btn" title="Recordings" disabled={busy()} onClick={openLibrary}>
-                <IconList />
-              </button>
               <button type="button" class="icon-btn" title="Settings" disabled={busy()} onClick={() => setView("settings")}>
                 <IconGear />
               </button>

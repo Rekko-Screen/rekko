@@ -39,6 +39,7 @@ use crate::framing::{self, Area, Framing};
 use crate::mf_writer::{self, FrameReader, Mp4Writer, VideoFrame, WriterConfig, HNS_PER_SEC};
 use crate::nv12::Matrix;
 use crate::overlay::{self, BubbleSize, Corner, Placement, Tile};
+use crate::pacing::Pacer;
 
 /// Largest frame dimension the H.264 Media Foundation encoders accept.
 const MAX_H264_DIM: u32 = 4096;
@@ -511,6 +512,8 @@ pub struct Slot {
     /// screen is still, so the camera keeps moving).
     last_base: Option<VideoFrame>,
     last_write: Option<Instant>,
+    /// Video timestamps: captured frames keep theirs, repeats fill gaps only.
+    pacer: Pacer,
     /// Encoded-frame count and when it last changed (stall detection).
     progress: (u64, Instant),
     restarts: u32,
@@ -567,6 +570,9 @@ pub struct Shared {
     pub dropped: AtomicU64,
     /// Frames the ticker repeated (still screen, or the camera moving).
     pub repeated: AtomicU64,
+    /// Captured frames that had to be moved after the previous frame (should
+    /// stay 0; a rising count means the video stutters).
+    pub adjusted: AtomicU64,
     /// Longest wait for the writer lock in the capture callback since the
     /// last log line, in microseconds (a busy lock means dropped frames).
     pub lock_wait_us: AtomicU64,
@@ -635,6 +641,7 @@ impl Shared {
                 last_frame: None,
                 last_base: None,
                 last_write: None,
+                pacer: Pacer::new(plan.fps),
                 progress: (0, Instant::now()),
                 restarts: 0,
                 generation: 0,
@@ -646,6 +653,7 @@ impl Shared {
             frames: AtomicU64::new(0),
             dropped: AtomicU64::new(0),
             repeated: AtomicU64::new(0),
+            adjusted: AtomicU64::new(0),
             lock_wait_us: AtomicU64::new(0),
             closed: AtomicBool::new(false),
             stopping: AtomicBool::new(false),
@@ -686,6 +694,7 @@ impl Shared {
         slot.writer = Some(writer);
         slot.epoch = Some(Instant::now());
         slot.origin_ts = None;
+        slot.pacer.reset();
         slot.progress = (0, Instant::now());
         slot.generation += 1;
         *self.last_encoder_error.lock() = None;
@@ -828,6 +837,7 @@ impl Shared {
         // Start the new file with the current picture.
         if let (Some(frame), Some(w)) = (slot.last_frame.clone(), slot.writer.as_mut()) {
             let _ = w.write_video(&frame, 0);
+            slot.pacer.started_at(0);
             slot.last_write = Some(Instant::now());
         }
 
@@ -866,15 +876,25 @@ impl Shared {
     }
 
     /// Writes a frame, replacing the writer once if it fails.
-    fn write(&self, slot: &mut Slot, frame: &VideoFrame, ts: Option<i64>) -> Result<(), String> {
-        for _ in 0..2 {
+    fn write(&self, slot: &mut Slot, frame: &VideoFrame, stamp: Stamp) -> Result<(), String> {
+        for attempt in 0..2 {
             let Some(epoch) = slot.epoch else { return Err("no encoder".into()) };
-            let now = hns(epoch.elapsed());
-            let time = match ts {
-                // Real frames use the precise capture time.
-                Some(ts) => ts - *slot.origin_ts.get_or_insert(ts - now),
-                // Repeated frames use the wall clock.
-                None => now,
+            let time = match stamp {
+                // Captured frames use their precise capture time.
+                Stamp::Captured(ts) => {
+                    let now = hns(epoch.elapsed());
+                    let (time, moved) = slot.pacer.captured(ts - *slot.origin_ts.get_or_insert(ts - now));
+                    if moved {
+                        self.adjusted.fetch_add(1, Ordering::Relaxed);
+                    }
+                    time
+                }
+                // A new file already starts with the current picture.
+                Stamp::Repeat(_) if attempt > 0 => return Ok(()),
+                Stamp::Repeat(time) => {
+                    slot.pacer.repeated(time);
+                    time
+                }
             };
             let Some(w) = slot.writer.as_mut() else { return Err("no encoder".into()) };
             match w.write_video(frame, time) {
@@ -888,6 +908,15 @@ impl Shared {
         }
         Err("the video encoder failed twice in a row".into())
     }
+}
+
+/// How a video frame is timed.
+#[derive(Clone, Copy)]
+enum Stamp {
+    /// A captured frame with its capture timestamp (100 ns).
+    Captured(i64),
+    /// A repeated frame at this time on the file's timeline.
+    Repeat(i64),
 }
 
 // ---------------------------------------------------------------------------
@@ -1019,7 +1048,7 @@ impl GraphicsCaptureApiHandler for Handler {
                 return Ok(());
             }
         }
-        shared.write(slot, &out, Some(ts))?;
+        shared.write(slot, &out, Stamp::Captured(ts))?;
         slot.last_base = Some(vf);
         shared.frames.fetch_add(1, Ordering::Relaxed);
         self.last_ts = Some(ts);
@@ -1041,11 +1070,9 @@ fn ticker(shared: Arc<Shared>, stop: Arc<AtomicBool>) {
     ensure_com();
     let camera = shared.plan.camera.is_some();
     let frame_interval = Duration::from_micros(1_000_000 / shared.plan.fps.max(1) as u64);
-    let (tick, repeat_after) = if camera {
-        (frame_interval.min(Duration::from_millis(100)), frame_interval)
-    } else {
-        (Duration::from_millis(100), REPEAT_AFTER)
-    };
+    // With the camera, check often so a still screen is filled on time.
+    let tick = if camera { (frame_interval / 2).min(Duration::from_millis(100)) } else { Duration::from_millis(100) };
+    let repeat_after = shared.slot.lock().pacer.repeat_after(camera, hns(REPEAT_AFTER));
     let mut last_log = Instant::now();
     while !stop.load(Ordering::SeqCst) {
         std::thread::sleep(tick);
@@ -1069,10 +1096,11 @@ fn ticker(shared: Arc<Shared>, stop: Arc<AtomicBool>) {
         if last_log.elapsed() >= Duration::from_secs(5) {
             last_log = Instant::now();
             log::info!(
-                "t={} captured={} repeated={} dropped={} lock_wait_max={}us encoder={:?} gpu={}",
+                "t={} captured={} repeated={} adjusted={} dropped={} lock_wait_max={}us encoder={:?} gpu={}",
                 mmss(shared.elapsed()),
                 shared.frames.load(Ordering::Relaxed),
                 shared.repeated.load(Ordering::Relaxed),
+                shared.adjusted.load(Ordering::Relaxed),
                 shared.dropped.load(Ordering::Relaxed),
                 shared.lock_wait_us.swap(0, Ordering::Relaxed),
                 stats,
@@ -1083,11 +1111,14 @@ fn ticker(shared: Arc<Shared>, stop: Arc<AtomicBool>) {
             continue; // audio only: nothing to repeat
         }
         let behind = stats.is_some_and(|s| s.backlog() >= shared.max_backlog());
-        let idle = slot.last_write.is_none_or(|t| t.elapsed() >= repeat_after);
-        if !idle || behind || shared.closed.load(Ordering::SeqCst) {
+        // Repeat only after a real gap (a still screen), on the captured
+        // frames' timeline, so repeats never land between captured frames.
+        let due = |slot: &Slot| slot.last_write.and_then(|t| slot.pacer.repeat_due(hns(t.elapsed()), repeat_after));
+        if due(slot).is_none() || behind || shared.closed.load(Ordering::SeqCst) {
             continue;
         }
         let generation = slot.generation;
+        let last_write = slot.last_write;
         let frame = match (camera, slot.last_base.clone()) {
             (true, Some(base)) => {
                 // Drawing the bubble copies a whole frame: do it without the
@@ -1096,17 +1127,16 @@ fn ticker(shared: Arc<Shared>, stop: Arc<AtomicBool>) {
                 let frame = shared.with_camera(&base);
                 guard = shared.slot.lock();
                 // A real frame (or a new file) arrived meanwhile: skip.
-                if guard.generation != generation || guard.last_write.is_some_and(|t| t.elapsed() < repeat_after) {
+                if guard.generation != generation || guard.last_write != last_write {
                     continue;
                 }
                 Some(frame)
             }
             _ => guard.last_frame.clone(),
         };
-        if let Some(frame) = frame {
-            if shared.write(&mut guard, &frame, None).is_ok() {
-                shared.repeated.fetch_add(1, Ordering::Relaxed);
-            }
+        let (Some(frame), Some(time)) = (frame, due(&guard)) else { continue };
+        if shared.write(&mut guard, &frame, Stamp::Repeat(time)).is_ok() {
+            shared.repeated.fetch_add(1, Ordering::Relaxed);
         }
     }
 }
