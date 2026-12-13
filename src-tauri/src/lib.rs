@@ -2,6 +2,8 @@
 mod audio;
 #[cfg(windows)]
 mod camera;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod dsp;
 mod hotkey;
 #[cfg(windows)]
 mod library;
@@ -251,6 +253,21 @@ async fn audio_devices() -> audio::AudioDevices {
     .unwrap_or_default()
 }
 
+/// Opens the microphone and/or system sound just for the live meters
+/// (both false closes them).
+#[cfg(windows)]
+#[tauri::command]
+async fn set_audio_preview(mic: bool, system: bool) {
+    let _ = tauri::async_runtime::spawn_blocking(move || audio::set_preview(mic, system)).await;
+}
+
+/// Live input levels: the recording's while recording, else the preview's.
+#[cfg(windows)]
+#[tauri::command]
+fn audio_levels() -> audio::LiveLevels {
+    audio::live_levels()
+}
+
 #[cfg(windows)]
 #[tauri::command]
 fn pause_recording(state: State<'_, AppState>, paused: bool) -> Result<(), String> {
@@ -404,6 +421,8 @@ pub fn run() {
         list_cameras,
         take_screenshot,
         audio_devices,
+        set_audio_preview,
+        audio_levels,
         start_recording,
         stop_recording,
         pause_recording,
