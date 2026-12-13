@@ -21,7 +21,12 @@ export type Sources = { monitors: MonitorInfo[]; windows: WindowInfo[] };
 
 export type SourceSel = { kind: "monitor"; id: string } | { kind: "window"; id: string };
 export type Quality = "low" | "medium" | "high";
-export type AudioSel = { mic: boolean; system: boolean };
+/** `enhance`: microphone clean-up (filtering, noise reduction, level control). */
+export type AudioSel = { mic: boolean; system: boolean; enhance: boolean };
+/** Live input levels (0..1) for the meters. */
+export type Levels = { mic: number; system: number };
+/** A rectangle in physical pixels of a monitor. */
+export type Rect = { x: number; y: number; width: number; height: number };
 export type AudioDevices = { mic: string | null; system: string | null };
 export type EncoderPref = "auto" | "gpu" | "cpu";
 export type GpuProbe = { state: "pending" } | { state: "ok" } | { state: "failed"; reason: string };
@@ -129,7 +134,17 @@ export const api = {
   defaultDirs: () => call<DefaultDirs>("default_dirs"),
   setShortcuts: (record: string | null, screenshot: string | null) => call<ShortcutsResult>("set_shortcuts", { record, screenshot }),
   listCameras: () => call<CameraInfo[]>("list_cameras"),
-  screenshot: (source: SourceSel, cursor: boolean, dir: string) => call<Shot>("take_screenshot", { source, cursor, dir }),
+  /** Whole screen or window; `null` = the primary screen. */
+  screenshot: (source: SourceSel | null, cursor: boolean, dir: string) => call<Shot>("take_screenshot", { source, cursor, dir }),
+  /**
+   * Freezes the screen of `source` (the primary screen when null) and lets the
+   * user drag out an area. Resolves to null when the user cancels.
+   */
+  screenshotArea: (source: SourceSel | null, cursor: boolean, dir: string) => call<Shot | null>("take_screenshot_area", { source, cursor, dir }),
+  /** Opens the chosen inputs for the live meters (both false = close them). */
+  setAudioPreview: (mic: boolean, system: boolean) => call<void>("set_audio_preview", { mic, system }),
+  /** Current live levels: the recording's while recording, else the preview's. */
+  audioLevels: () => call<Levels>("audio_levels"),
   listSources: () => call<Sources>("list_sources"),
   audioDevices: () => call<AudioDevices>("audio_devices"),
   start: (options: RecordOptions) => call<StartInfo>("start_recording", { options }),

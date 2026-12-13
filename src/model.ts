@@ -191,7 +191,7 @@ export function recordOptions(p: Prefs, source: SourceSel | null, cameras: numbe
     source: audio ? null : source,
     fps: p.fps,
     quality: p.quality,
-    audio: { mic: p.mic, system: p.system },
+    audio: { mic: p.mic, system: p.system, enhance: true },
     cursor: audio ? false : p.cursor,
     camera: cameraInUse(p, cameras) ? { device: p.cameraId || null, corner: p.cameraCorner, size: p.cameraSize } : null,
     output_dir: folderFor(p, audio ? "audio" : "video"),
