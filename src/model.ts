@@ -28,7 +28,14 @@ export type Prefs = {
   gpuBad: boolean;
   recordShortcut: string;
   screenshotShortcut: string;
+  /** What the screenshot shortcut captures. */
+  shotShortcut: ShotKind;
+  /** Microphone clean-up: noise reduction and level control. */
+  micEnhance: boolean;
 };
+
+/** A screenshot of the whole screen (or window), or of an area the user drags out. */
+export type ShotKind = "full" | "area";
 
 export const PREFS_KEY = "rekko.prefs.v1";
 
@@ -51,6 +58,8 @@ export const DEFAULT_PREFS: Prefs = {
   gpuBad: false,
   recordShortcut: DEFAULT_SHORTCUTS.record,
   screenshotShortcut: DEFAULT_SHORTCUTS.screenshot,
+  shotShortcut: "full",
+  micEnhance: true,
 };
 
 const oneOf = <T>(v: unknown, allowed: readonly T[], fallback: T): T => (allowed.includes(v as T) ? (v as T) : fallback);
@@ -84,6 +93,8 @@ export function normalizePrefs(raw: unknown): Prefs {
     gpuBad: bool(o.gpuBad, d.gpuBad),
     recordShortcut: shortcut(o.recordShortcut, d.recordShortcut),
     screenshotShortcut: shortcut(o.screenshotShortcut, d.screenshotShortcut),
+    shotShortcut: oneOf(o.shotShortcut, ["full", "area"] as const, d.shotShortcut),
+    micEnhance: bool(o.micEnhance, d.micEnhance),
   };
   if (normalizeShortcut(p.recordShortcut) === normalizeShortcut(p.screenshotShortcut)) {
     p.recordShortcut = d.recordShortcut;
@@ -100,8 +111,6 @@ export type Env = {
   shooting: boolean;
   /** Number of cameras, or null while unknown. */
   cameras: number | null;
-  /** Windows can hide the mouse pointer (Windows 10 2004+). */
-  cursorToggle: boolean;
   /** Windows can capture the screen (Windows 10 1903+). */
   captureSupported: boolean;
   /** A screen or window is picked. */
@@ -114,6 +123,11 @@ export type Gate = { on: boolean; why?: string };
 const yes: Gate = { on: true };
 const no = (why: string): Gate => ({ on: false, why });
 
+/**
+ * What can be used on the main screen. Settings are never locked by these
+ * rules: every option there can be changed at any time (except while
+ * recording, when Settings can't be opened).
+ */
 export type Availability = {
   /** Screen/window/audio-only picker. */
   source: Gate;
@@ -121,38 +135,24 @@ export type Availability = {
   system: Gate;
   /** The camera switch. */
   camera: Gate;
-  /** Camera device, position and size (Settings). */
-  cameraSetup: Gate;
-  /** Mouse pointer switch (Settings). */
-  cursor: Gate;
-  /** Quality, frame rate and encoder (Settings). */
-  video: Gate;
   screenshot: Gate;
   /** The record button (when not recording). */
   record: Gate;
 };
 
 const RECORDING = "Can't change this while recording.";
-const AUDIO_ONLY = "Audio-only recordings have no video.";
 
 /** The single place that decides which options can be used together. */
 export function availability(p: Prefs, env: Env): Availability {
   const audio = p.mode === "audio";
-  const noCamera = env.cameras === 0;
 
-  const camera = audio ? no(AUDIO_ONLY) : env.busy ? no(RECORDING) : noCamera ? no("No camera found.") : yes;
-  let cameraSetup = camera;
-  if (camera.on && !p.camera) cameraSetup = no("Turn on Camera to set it up.");
-
-  let cursor: Gate = yes;
-  if (audio) cursor = no(AUDIO_ONLY);
-  else if (!env.cursorToggle) cursor = no("Hiding the pointer needs Windows 10 version 2004 or newer.");
-  else if (env.busy) cursor = no(RECORDING);
+  let camera: Gate = yes;
+  if (audio) camera = no("Audio-only recordings have no video.");
+  else if (env.busy) camera = no(RECORDING);
+  else if (env.cameras === 0) camera = no("No camera found.");
 
   let screenshot: Gate = yes;
   if (!env.captureSupported) screenshot = no("Screenshots need Windows 10 version 1903 or newer.");
-  else if (audio) screenshot = no("Pick a screen or window to take a screenshot.");
-  else if (!env.hasSource) screenshot = no("Pick a screen or window first.");
   else if (env.shooting) screenshot = no("Taking a screenshot…");
 
   let record: Gate = yes;
@@ -165,12 +165,14 @@ export function availability(p: Prefs, env: Env): Availability {
     mic: env.busy ? no(RECORDING) : yes,
     system: env.busy ? no(RECORDING) : yes,
     camera,
-    cameraSetup,
-    cursor,
-    video: audio ? no(AUDIO_ONLY) : env.busy ? no(RECORDING) : yes,
     screenshot,
     record,
   };
+}
+
+/** What a screenshot captures: the picked screen or window; null = the primary screen (audio-only mode). */
+export function screenshotSource(p: Prefs, selected: SourceSel | null): SourceSel | null {
+  return p.mode === "audio" ? null : selected;
 }
 
 /** True when the camera bubble will actually be recorded. */
@@ -191,7 +193,7 @@ export function recordOptions(p: Prefs, source: SourceSel | null, cameras: numbe
     source: audio ? null : source,
     fps: p.fps,
     quality: p.quality,
-    audio: { mic: p.mic, system: p.system, enhance: true },
+    audio: { mic: p.mic, system: p.system, enhance: p.micEnhance },
     cursor: audio ? false : p.cursor,
     camera: cameraInUse(p, cameras) ? { device: p.cameraId || null, corner: p.cameraCorner, size: p.cameraSize } : null,
     output_dir: folderFor(p, audio ? "audio" : "video"),
