@@ -32,6 +32,8 @@ mod scale;
 mod screenshot;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod snip;
+#[cfg(windows)]
+mod snip_overlay;
 
 use parking_lot::Mutex;
 use serde::Serialize;
@@ -448,9 +450,6 @@ pub fn run() {
         take_screenshot,
         screenshot::take_screenshot_area,
         screenshot::select_area,
-        screenshot::snip_image,
-        screenshot::snip_ready,
-        screenshot::snip_done,
         audio_devices,
         set_audio_preview,
         audio_levels,

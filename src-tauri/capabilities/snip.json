@@ -1,7 +1,0 @@
-{
-  "$schema": "../gen/schemas/desktop-schema.json",
-  "identifier": "snip",
-  "description": "Permissions for the area screenshot overlay",
-  "windows": ["snip"],
-  "permissions": ["core:default"]
-}

@@ -1,5 +1,6 @@
 import { For, Show, createEffect, createMemo, createSignal, onCleanup, onMount, type JSX } from "solid-js";
 import { createStore } from "solid-js/store";
+import { Dynamic } from "solid-js/web";
 import { listen } from "@tauri-apps/api/event";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import {
@@ -191,6 +192,21 @@ const IconGitHub = () => (
   </Icon>
 );
 
+/** A keyboard: the Shortcuts tab. */
+const IconKeys = () => (
+  <Icon>
+    <rect x="2.5" y="5" width="15" height="10" rx="1.5" />
+    <path d="M5.5 8h1M9.5 8h1M13.5 8h1M7 12h6" />
+  </Icon>
+);
+/** An "i" in a circle: the About tab. */
+const IconInfo = () => (
+  <Icon>
+    <circle cx="10" cy="10" r="7.5" />
+    <path d="M10 9v5M10 6.2v.1" />
+  </Icon>
+);
+
 /** A page of lines: the log file. */
 const IconLog = () => (
   <Icon>
@@ -319,8 +335,15 @@ function ShortcutField(props: {
       >
         {active() ? preview() || "Press keys…" : props.value}
       </button>
-      <button type="button" class="btn key-reset" disabled={props.isDefault} title="Back to the default shortcut" onClick={props.onReset}>
-        Reset
+      <button
+        type="button"
+        class="icon-btn key-reset"
+        disabled={props.isDefault}
+        title="Reset to the default shortcut"
+        aria-label={`Reset the ${props.label} shortcut to the default`}
+        onClick={props.onReset}
+      >
+        <IconRestart />
       </button>
       <Show when={err() ?? props.error}>
         <small class="note bad key-error">{err() ?? props.error}</small>
@@ -331,6 +354,15 @@ function ShortcutField(props: {
 
 /** The Settings tabs, in order. Each names one Section. */
 const SETTINGS_TABS = ["Recording", "Audio", "Camera", "Shortcuts", "Save to", "About"];
+/** Each tab shows only its icon; the title is its tooltip and accessible name. */
+const TAB_ICONS: Record<string, () => JSX.Element> = {
+  Recording: IconScreen,
+  Audio: IconMic,
+  Camera: IconCamera,
+  Shortcuts: IconKeys,
+  "Save to": IconFolder,
+  About: IconInfo,
+};
 /** The open Settings tab; kept for the whole session. */
 const [settingsTab, setSettingsTab] = createSignal(SETTINGS_TABS[0]);
 
@@ -338,12 +370,7 @@ const [settingsTab, setSettingsTab] = createSignal(SETTINGS_TABS[0]);
 function SettingsTabs() {
   let list: HTMLDivElement | undefined;
   const tabs = () => Array.from(list?.querySelectorAll<HTMLButtonElement>("[role=tab]") ?? []);
-  const reveal = (i: number) => tabs()[i]?.scrollIntoView({ block: "nearest", inline: "nearest" });
-  onMount(() => reveal(SETTINGS_TABS.indexOf(settingsTab())));
-  const pick = (i: number) => {
-    setSettingsTab(SETTINGS_TABS[i]);
-    reveal(i);
-  };
+  const pick = (i: number) => setSettingsTab(SETTINGS_TABS[i]);
   const onKey = (e: KeyboardEvent) => {
     const next = tabKeyTarget(e.key, SETTINGS_TABS.indexOf(settingsTab()), SETTINGS_TABS.length);
     if (next === null) return;
@@ -363,9 +390,11 @@ function SettingsTabs() {
             aria-controls={`settings-panel-${tabSlug(t)}`}
             tabindex={settingsTab() === t ? 0 : -1}
             classList={{ on: settingsTab() === t }}
+            title={t}
+            aria-label={t}
             onClick={() => pick(i())}
           >
-            {t}
+            <Dynamic component={TAB_ICONS[t]} />
           </button>
         )}
       </For>
@@ -648,7 +677,7 @@ export default function App() {
     const hide = !prefs.hideSelf;
     try {
       if (hide) await api.setExcludeFromCapture(true).catch(() => false);
-      const picked = await api.selectArea(audioOnly() ? null : selected());
+      const picked = await api.selectArea();
       if (picked) {
         const a: AreaSel = { kind: "area", ...picked };
         setArea(a);
@@ -841,7 +870,7 @@ export default function App() {
       if (hide) await api.setExcludeFromCapture(true).catch(() => false);
       const shot =
         kind === "area"
-          ? await api.screenshotArea(source, prefs.cursor, prefs.screenshotDir)
+          ? await api.screenshotArea(prefs.cursor, prefs.screenshotDir)
           : await api.screenshot(source, prefs.cursor, prefs.screenshotDir);
       if (!shot) return; // area selection cancelled
       if (busy()) flash(`Screenshot saved: ${fileName(shot.path)}`);

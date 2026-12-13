@@ -144,15 +144,15 @@ export const api = {
   /** Whole screen or window; `null` = the primary screen. */
   screenshot: (source: SourceSel | null, cursor: boolean, dir: string) => call<Shot>("take_screenshot", { source, cursor, dir }),
   /**
-   * Freezes the screen of `source` (the primary screen when null) and lets the
-   * user drag out an area. Resolves to null when the user cancels.
+   * Dims every screen and lets the user drag out an area with the mouse, then
+   * saves it. Resolves to null when the user cancels.
    */
-  screenshotArea: (source: SourceSel | null, cursor: boolean, dir: string) => call<Shot | null>("take_screenshot_area", { source, cursor, dir }),
+  screenshotArea: (cursor: boolean, dir: string) => call<Shot | null>("take_screenshot_area", { cursor, dir }),
   /**
-   * Freezes the screen of `source` (the primary screen when null) and lets the
-   * user drag out an area to record. Saves nothing. Resolves to null when the user cancels.
+   * Dims every screen and lets the user drag out an area to record. Saves
+   * nothing. Resolves to null when the user cancels.
    */
-  selectArea: (source: SourceSel | null) => call<Omit<AreaSel, "kind"> | null>("select_area", { source }),
+  selectArea: () => call<Omit<AreaSel, "kind"> | null>("select_area"),
   /** Opens the chosen inputs for the live meters (both false = close them). */
   setAudioPreview: (mic: boolean, system: boolean) => call<void>("set_audio_preview", { mic, system }),
   /** Current live levels: the recording's while recording, else the preview's. */
