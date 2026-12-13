@@ -19,8 +19,11 @@ export type WindowInfo = {
 
 export type Sources = { monitors: MonitorInfo[]; windows: WindowInfo[] };
 
-export type SourceSel = { kind: "monitor"; id: string } | { kind: "window"; id: string };
-export type Quality = "low" | "medium" | "high";
+/** Part of a screen: physical pixels relative to the top-left corner of the screen `monitor`. */
+export type AreaSel = { kind: "area"; monitor: string; x: number; y: number; width: number; height: number };
+export type SourceSel = { kind: "monitor"; id: string } | { kind: "window"; id: string } | AreaSel;
+/** Video resolution: the source's own, or a preset height (width follows the source's shape, never upscaled). */
+export type Resolution = "original" | "2160" | "1440" | "1080" | "720" | "480" | "360" | "240" | "144";
 /** `enhance`: microphone clean-up (filtering, noise reduction, level control). */
 export type AudioSel = { mic: boolean; system: boolean; enhance: boolean };
 /** Live input levels (0..1) for the meters. */
@@ -43,7 +46,7 @@ export type RecordOptions = {
   /** null in audio-only mode. */
   source: SourceSel | null;
   fps: number;
-  quality: Quality;
+  resolution: Resolution;
   audio: AudioSel;
   cursor: boolean;
   /** Camera bubble; null for none. */
@@ -145,6 +148,11 @@ export const api = {
    * user drag out an area. Resolves to null when the user cancels.
    */
   screenshotArea: (source: SourceSel | null, cursor: boolean, dir: string) => call<Shot | null>("take_screenshot_area", { source, cursor, dir }),
+  /**
+   * Freezes the screen of `source` (the primary screen when null) and lets the
+   * user drag out an area to record. Saves nothing. Resolves to null when the user cancels.
+   */
+  selectArea: (source: SourceSel | null) => call<Omit<AreaSel, "kind"> | null>("select_area", { source }),
   /** Opens the chosen inputs for the live meters (both false = close them). */
   setAudioPreview: (mic: boolean, system: boolean) => call<void>("set_audio_preview", { mic, system }),
   /** Current live levels: the recording's while recording, else the preview's. */

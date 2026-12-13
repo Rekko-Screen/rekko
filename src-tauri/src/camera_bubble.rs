@@ -268,13 +268,18 @@ impl Drop for Canvas {
 }
 
 /// The on-screen rectangle being recorded: the chosen screen, the chosen
-/// window, or the main screen. `None` when there is nothing visible to sit on
+/// window, the chosen area, or the main screen. `None` when there is nothing visible to sit on
 /// (a closed or minimised window).
 fn target(source: Option<&SourceSel>) -> Option<Bounds> {
     match source {
         Some(SourceSel::Monitor { id }) => {
             let m = Monitor::from_raw_hmonitor(parse_handle(id).ok()? as *mut _);
             monitor_bounds(&m).ok()
+        }
+        Some(SourceSel::Area { monitor, x, y, width, height }) => {
+            let m = Monitor::from_raw_hmonitor(parse_handle(monitor).ok()? as *mut _);
+            let b = monitor_bounds(&m).ok()?;
+            Some(Bounds { x: b.x + *x as i32, y: b.y + *y as i32, width: *width, height: *height })
         }
         Some(SourceSel::Window { id }) => {
             let hwnd = HWND(parse_handle(id).ok()? as *mut _);

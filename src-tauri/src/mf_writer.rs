@@ -28,7 +28,9 @@ use windows::Win32::Graphics::Direct3D11::{
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC};
 use windows::Win32::Media::MediaFoundation::*;
 
+use crate::framing::{self, Framing};
 use crate::nv12::{bgra_to_nv12, Matrix};
+use crate::scale::Scaler;
 
 pub const HNS_PER_SEC: i64 = 10_000_000;
 pub const AUDIO_RATE: u32 = 48_000;
@@ -113,35 +115,59 @@ pub fn pattern_frame(w: u32, h: u32, i: u32) -> Result<VideoFrame, String> {
     .map_err(|e| e.to_string())
 }
 
-/// Reads captured GPU textures back into NV12 memory frames.
+/// Reads captured GPU textures back into NV12 memory frames, cropped to the
+/// recorded region and scaled to the video size on the way.
+///
+/// Cropping happens on the GPU: only the region is copied into the staging
+/// texture that the CPU reads (`CopySubresourceRegion`), so an area costs
+/// less than the whole screen. Scaling (resolution presets) happens on the
+/// CPU right after the readback, with an area-averaging filter
+/// (`scale::Scaler`, built once per size), followed by the usual NV12
+/// conversion at the (smaller) video size.
 #[derive(Default)]
 pub struct FrameReader {
     staging: Option<(ID3D11Texture2D, u32, u32)>,
+    scaler: Option<Scaler>,
+    /// The scaled picture (BGRA, video size), reused between frames.
+    scaled: Vec<u8>,
 }
 
 unsafe impl Send for FrameReader {}
 
 impl FrameReader {
-    /// Copies `texture` (BGRA, `src_w × src_h`) into a new `w × h` NV12 frame.
-    #[allow(clippy::too_many_arguments)]
+    /// Reads `framing.region` of `texture` (BGRA, `frame_w × frame_h`) into a
+    /// new NV12 frame of the video size. Parts of the region the frame
+    /// doesn't cover are black.
     pub fn read(
         &mut self,
         device: &ID3D11Device,
         context: &ID3D11DeviceContext,
         texture: &ID3D11Texture2D,
-        src_w: u32,
-        src_h: u32,
-        w: u32,
-        h: u32,
+        frame_w: u32,
+        frame_h: u32,
+        framing: &Framing,
     ) -> Result<VideoFrame, String> {
-        if src_w == 0 || src_h == 0 {
+        let (w, h) = (framing.width, framing.height);
+        let region = framing.region;
+        if frame_w == 0 || frame_h == 0 || region.width == 0 || region.height == 0 {
             return Err("empty frame".into());
         }
+        let m = Matrix::for_height(h);
+        let Some((left, top, right, bottom)) = framing::copy_box(region, frame_w, frame_h) else {
+            // The recorded part is off the frame (e.g. the window shrank).
+            return new_frame(w, h, |d| {
+                let (y, uv) = d.split_at_mut((w * h) as usize);
+                y.fill(16);
+                uv.fill(128);
+            })
+            .map_err(|e| format!("Couldn't prepare the frame: {e}"));
+        };
+        let (valid_w, valid_h) = ((right - left) as usize, (bottom - top) as usize);
         unsafe {
-            if self.staging.as_ref().is_none_or(|s| s.1 != src_w || s.2 != src_h) {
+            if self.staging.as_ref().is_none_or(|s| s.1 != region.width || s.2 != region.height) {
                 let desc = D3D11_TEXTURE2D_DESC {
-                    Width: src_w,
-                    Height: src_h,
+                    Width: region.width,
+                    Height: region.height,
                     MipLevels: 1,
                     ArraySize: 1,
                     Format: DXGI_FORMAT_B8G8R8A8_UNORM,
@@ -155,26 +181,43 @@ impl FrameReader {
                 device
                     .CreateTexture2D(&desc, None, Some(&mut tex))
                     .map_err(|e| format!("Couldn't allocate a frame buffer: {e}"))?;
-                self.staging = Some((tex.ok_or("Couldn't allocate a frame buffer")?, src_w, src_h));
+                self.staging = Some((tex.ok_or("Couldn't allocate a frame buffer")?, region.width, region.height));
             }
             let staging = &self.staging.as_ref().expect("staging").0;
-            let region = D3D11_BOX { left: 0, top: 0, front: 0, right: src_w, bottom: src_h, back: 1 };
-            context.CopySubresourceRegion(staging, 0, 0, 0, 0, texture, 0, Some(&region));
+            let copy = D3D11_BOX { left, top, front: 0, right, bottom, back: 1 };
+            context.CopySubresourceRegion(staging, 0, 0, 0, 0, texture, 0, Some(&copy));
 
             let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
             context
                 .Map(staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))
                 .map_err(|e| format!("Couldn't read the captured frame: {e}"))?;
             let pitch = mapped.RowPitch as usize;
-            let len = pitch * (src_h as usize - 1) + src_w as usize * 4;
+            let len = pitch * (valid_h - 1) + valid_w * 4;
             let src = std::slice::from_raw_parts(mapped.pData as *const u8, len);
-            let m = Matrix::for_height(h);
-            let frame = new_frame(w, h, |dst| {
-                bgra_to_nv12(src, pitch, src_w as usize, src_h as usize, w as usize, h as usize, dst, m)
-            });
+
+            if framing.is_unscaled() {
+                let frame = new_frame(w, h, |dst| {
+                    bgra_to_nv12(src, pitch, valid_w, valid_h, w as usize, h as usize, dst, m)
+                });
+                context.Unmap(staging, 0);
+                return frame.map_err(|e| format!("Couldn't prepare the frame: {e}"));
+            }
+
+            let sizes = (region.width as usize, region.height as usize, w as usize, h as usize);
+            if self.scaler.as_ref().is_none_or(|s| s.sizes() != sizes) {
+                self.scaler = Scaler::new(sizes.0, sizes.1, sizes.2, sizes.3);
+            }
+            let Some(scaler) = self.scaler.as_ref() else {
+                context.Unmap(staging, 0);
+                return Err("empty frame".into());
+            };
+            self.scaled.resize(w as usize * h as usize * 4, 0);
+            scaler.run(src, pitch, valid_w, valid_h, &mut self.scaled);
             context.Unmap(staging, 0);
-            frame.map_err(|e| format!("Couldn't prepare the frame: {e}"))
         }
+        let scaled = &self.scaled;
+        new_frame(w, h, |dst| bgra_to_nv12(scaled, w as usize * 4, w as usize, h as usize, w as usize, h as usize, dst, m))
+            .map_err(|e| format!("Couldn't prepare the frame: {e}"))
     }
 }
 
