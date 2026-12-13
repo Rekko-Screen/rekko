@@ -91,4 +91,18 @@ jobs:
             $notes += $line
           }
           ($notes -join "`n").Trim() | Set-Content -Encoding utf8 notes.md
-          gh release create "${{ github.ref_name }}" "release/${{ steps.exe.outputs.name }}" --title "Rekko $version" --notes-file notes.md --verify-tag
+          $tag = "${{ github.ref_name }}"
+          $exe = "release/${{ steps.exe.outputs.name }}"
+          # The release may already exist when the tag was made from GitHub's
+          # "Draft a new release" page: then attach the exe to it, and fill in
+          # the title and notes only if they were left empty.
+          $existing = gh release view $tag --json body,name 2>$null | ConvertFrom-Json
+          if ($LASTEXITCODE -eq 0 -and $existing) {
+            gh release upload $tag $exe --clobber
+            if ($LASTEXITCODE -ne 0) { throw "Couldn't attach the exe to release $tag." }
+            if (-not $existing.body) { gh release edit $tag --notes-file notes.md }
+            if (-not $existing.name) { gh release edit $tag --title "Rekko $version" }
+          } else {
+            gh release create $tag $exe --title "Rekko $version" --notes-file notes.md --verify-tag
+          }
+          if ($LASTEXITCODE -ne 0) { throw "Publishing release $tag failed." }

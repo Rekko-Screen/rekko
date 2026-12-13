@@ -246,9 +246,10 @@ cargo test
 
 Every push and pull request runs these on Windows in GitHub Actions
 ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)), then builds the portable exe and keeps it
-as a build artifact. Pushing a `vX.Y.Z` tag that matches the app version publishes
+as a build artifact. A `vX.Y.Z` tag that matches the app version publishes
 `Rekko_X.Y.Z_x64_portable.exe` as a GitHub release, with the notes from
-[CHANGELOG.md](CHANGELOG.md).
+[CHANGELOG.md](CHANGELOG.md). Make the tag with `git tag vX.Y.Z && git push origin vX.Y.Z`, or on
+GitHub's **Releases → Draft a new release** page (the build then attaches the exe to that release).
 
 New tests are very welcome.
 
