@@ -1,0 +1,264 @@
+//! Camera bubble: scales a webcam picture into a round NV12 tile and blends
+//! it into a corner of each recorded frame.
+//!
+//! Platform independent so it can be unit-tested anywhere; `camera.rs`
+//! delivers the webcam pictures and `recorder.rs` decides when to blend.
+
+use crate::nv12::{bgra_to_nv12, Matrix};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Corner {
+    TopLeft,
+    TopRight,
+    BottomLeft,
+    BottomRight,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BubbleSize {
+    Small,
+    Medium,
+    Large,
+}
+
+impl BubbleSize {
+    /// Diameter as a share of the frame's shorter side.
+    fn fraction(self) -> f64 {
+        match self {
+            BubbleSize::Small => 0.18,
+            BubbleSize::Medium => 0.25,
+            BubbleSize::Large => 0.33,
+        }
+    }
+}
+
+/// Smallest bubble worth drawing, in pixels.
+const MIN_DIAMETER: usize = 48;
+
+/// Where the bubble goes in a frame. All values are even (NV12 needs that).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Placement {
+    pub x: usize,
+    pub y: usize,
+    pub d: usize,
+}
+
+/// Bubble position and diameter for a `w × h` frame, or `None` if the frame
+/// is too small for a camera bubble.
+pub fn placement(w: usize, h: usize, corner: Corner, size: BubbleSize) -> Option<Placement> {
+    let short = w.min(h);
+    let d = ((short as f64 * size.fraction()) as usize) & !1;
+    let margin = (((short as f64 * 0.03) as usize).max(8)) & !1;
+    if d < MIN_DIAMETER || d + 2 * margin > short {
+        return None;
+    }
+    let (left, top) = match corner {
+        Corner::TopLeft => (true, true),
+        Corner::TopRight => (false, true),
+        Corner::BottomLeft => (true, false),
+        Corner::BottomRight => (false, false),
+    };
+    let x = if left { margin } else { (w - margin - d) & !1 };
+    let y = if top { margin } else { (h - margin - d) & !1 };
+    Some(Placement { x, y, d })
+}
+
+/// A round camera picture, ready to blend: `d × d` NV12 plus coverage.
+pub struct Tile {
+    pub d: usize,
+    nv12: Vec<u8>,
+    /// Coverage per luma pixel (255 inside the circle, 0 outside).
+    alpha: Vec<u8>,
+}
+
+/// Builds a tile from a BGRA picture (`src` rows of `pitch` bytes). The
+/// centre square is used, scaled with a box filter; `mirror` flips it like a
+/// mirror, which is how people expect to see themselves.
+pub fn build_tile(src: &[u8], pitch: usize, w: usize, h: usize, d: usize, m: Matrix, mirror: bool) -> Option<Tile> {
+    if w == 0 || h == 0 || d < 2 || d % 2 != 0 || pitch < w * 4 || src.len() < pitch * (h - 1) + w * 4 {
+        return None;
+    }
+    let side = w.min(h);
+    let (ox, oy) = ((w - side) / 2, (h - side) / 2);
+    // Source span [a, b) of output index i along the square's side.
+    let span = |i: usize| {
+        let a = i * side / d;
+        let b = ((i + 1) * side / d).max(a + 1).min(side);
+        (a, b)
+    };
+
+    let mut scaled = vec![0u8; d * d * 4];
+    for ty in 0..d {
+        let (y0, y1) = span(ty);
+        for tx in 0..d {
+            let (x0, x1) = span(if mirror { d - 1 - tx } else { tx });
+            let mut sum = [0u32; 3];
+            for sy in y0..y1 {
+                let row = (oy + sy) * pitch;
+                for sx in x0..x1 {
+                    let o = row + (ox + sx) * 4;
+                    sum[0] += src[o] as u32;
+                    sum[1] += src[o + 1] as u32;
+                    sum[2] += src[o + 2] as u32;
+                }
+            }
+            let n = ((y1 - y0) * (x1 - x0)) as u32;
+            let o = (ty * d + tx) * 4;
+            scaled[o] = ((sum[0] + n / 2) / n) as u8;
+            scaled[o + 1] = ((sum[1] + n / 2) / n) as u8;
+            scaled[o + 2] = ((sum[2] + n / 2) / n) as u8;
+            scaled[o + 3] = 255;
+        }
+    }
+
+    let mut nv12 = vec![0u8; d * d * 3 / 2];
+    bgra_to_nv12(&scaled, d * 4, d, d, d, d, &mut nv12, m);
+
+    // Anti-aliased circle: about one pixel of soft edge.
+    let r = d as f64 / 2.0;
+    let mut alpha = vec![0u8; d * d];
+    for y in 0..d {
+        for x in 0..d {
+            let (dx, dy) = (x as f64 + 0.5 - r, y as f64 + 0.5 - r);
+            let cover = (r - (dx * dx + dy * dy).sqrt() + 0.5).clamp(0.0, 1.0);
+            alpha[y * d + x] = (cover * 255.0).round() as u8;
+        }
+    }
+    Some(Tile { d, nv12, alpha })
+}
+
+fn blend(base: u8, over: u8, a: u32) -> u8 {
+    ((base as u32 * (255 - a) + over as u32 * a + 127) / 255) as u8
+}
+
+/// Blends `tile` into an NV12 frame (`fw × fh`) with its top-left corner at
+/// `(x, y)`. Parts outside the frame are skipped. `x` and `y` must be even.
+pub fn composite(dst: &mut [u8], fw: usize, fh: usize, tile: &Tile, x: usize, y: usize) {
+    let d = tile.d;
+    if dst.len() < fw * fh * 3 / 2 || x % 2 != 0 || y % 2 != 0 {
+        return;
+    }
+    let (yp, uvp) = dst.split_at_mut(fw * fh);
+    let w = d.min(fw.saturating_sub(x));
+    let h = d.min(fh.saturating_sub(y));
+
+    for ty in 0..h {
+        let row = &mut yp[(y + ty) * fw + x..][..w];
+        for (tx, px) in row.iter_mut().enumerate() {
+            let a = tile.alpha[ty * d + tx] as u32;
+            if a > 0 {
+                *px = blend(*px, tile.nv12[ty * d + tx], a);
+            }
+        }
+    }
+
+    let tile_uv = &tile.nv12[d * d..];
+    for cy in 0..h / 2 {
+        let row = &mut uvp[(y / 2 + cy) * fw + x..][..w / 2 * 2];
+        for cx in 0..w / 2 {
+            let (i, j) = (cy * 2 * d + cx * 2, (cy * 2 + 1) * d + cx * 2);
+            let a = (tile.alpha[i] as u32 + tile.alpha[i + 1] as u32 + tile.alpha[j] as u32 + tile.alpha[j + 1] as u32 + 2) / 4;
+            if a > 0 {
+                let t = cy * d + cx * 2;
+                row[cx * 2] = blend(row[cx * 2], tile_uv[t], a);
+                row[cx * 2 + 1] = blend(row[cx * 2 + 1], tile_uv[t + 1], a);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn solid(w: usize, h: usize, bgr: [u8; 3]) -> Vec<u8> {
+        (0..w * h).flat_map(|_| [bgr[0], bgr[1], bgr[2], 255]).collect()
+    }
+
+    #[test]
+    fn placement_corners_are_even_and_inside() {
+        for corner in [Corner::TopLeft, Corner::TopRight, Corner::BottomLeft, Corner::BottomRight] {
+            for size in [BubbleSize::Small, BubbleSize::Medium, BubbleSize::Large] {
+                for (w, h) in [(1920, 1080), (1366, 768), (640, 480), (802, 1202)] {
+                    let p = placement(w, h, corner, size).unwrap();
+                    assert!(p.x % 2 == 0 && p.y % 2 == 0 && p.d % 2 == 0, "{p:?}");
+                    assert!(p.x + p.d <= w && p.y + p.d <= h, "{p:?} in {w}x{h}");
+                }
+            }
+        }
+        let p = placement(1920, 1080, Corner::BottomRight, BubbleSize::Medium).unwrap();
+        assert_eq!(p.d, 270);
+        assert!(p.x > 1500 && p.y > 700);
+        let p = placement(1920, 1080, Corner::TopLeft, BubbleSize::Medium).unwrap();
+        assert_eq!((p.x, p.y), (32, 32));
+        // Too small for a bubble.
+        assert!(placement(200, 150, Corner::TopLeft, BubbleSize::Small).is_none());
+    }
+
+    #[test]
+    fn tile_colour_and_circle() {
+        let src = solid(64, 48, [0, 0, 255]); // red
+        let t = build_tile(&src, 64 * 4, 64, 48, 32, Matrix::Bt709, true).unwrap();
+        assert_eq!(t.d, 32);
+        // Red in BT.709 limited range: Y≈63.
+        assert!((t.nv12[16 * 32 + 16] as i32 - 63).abs() <= 1);
+        assert_eq!(t.alpha[16 * 32 + 16], 255);
+        assert_eq!(t.alpha[0], 0);
+        assert_eq!(t.alpha[31 * 32 + 31], 0);
+        // Soft edge somewhere on the rim.
+        assert!(t.alpha[16 * 32..17 * 32].iter().any(|&a| a > 0 && a < 255));
+    }
+
+    #[test]
+    fn tile_mirrors_and_crops_centre() {
+        // 80×40: left 20 px green (cropped away), centre square half white /
+        // half black, right 20 px green.
+        let (w, h) = (80, 40);
+        let mut src = solid(w, h, [0, 255, 0]);
+        for y in 0..h {
+            for x in 20..60 {
+                let v = if x < 40 { 255 } else { 0 };
+                src[(y * w + x) * 4..][..3].copy_from_slice(&[v, v, v]);
+            }
+        }
+        let plain = build_tile(&src, w * 4, w, h, 20, Matrix::Bt601, false).unwrap();
+        let mirrored = build_tile(&src, w * 4, w, h, 20, Matrix::Bt601, true).unwrap();
+        let y = |t: &Tile, x: usize| t.nv12[10 * 20 + x];
+        assert_eq!((y(&plain, 4), y(&plain, 15)), (235, 16));
+        assert_eq!((y(&mirrored, 4), y(&mirrored, 15)), (16, 235));
+    }
+
+    #[test]
+    fn rejects_bad_input() {
+        let src = solid(4, 4, [1, 2, 3]);
+        assert!(build_tile(&src, 16, 4, 4, 3, Matrix::Bt601, false).is_none()); // odd size
+        assert!(build_tile(&src, 16, 0, 4, 2, Matrix::Bt601, false).is_none());
+        assert!(build_tile(&src[..20], 16, 4, 4, 2, Matrix::Bt601, false).is_none()); // short buffer
+    }
+
+    #[test]
+    fn composite_blends_inside_circle_only() {
+        let (fw, fh) = (64, 48);
+        let mut frame = vec![16u8; fw * fh];
+        frame.extend(std::iter::repeat_n(128u8, fw * fh / 2));
+        let src = solid(32, 32, [255, 255, 255]);
+        let tile = build_tile(&src, 32 * 4, 32, 32, 16, Matrix::Bt601, false).unwrap();
+        composite(&mut frame, fw, fh, &tile, 10, 8);
+        assert_eq!(frame[(8 + 8) * fw + 10 + 8], 235); // centre of the bubble
+        assert_eq!(frame[8 * fw + 10], 16); // bubble's corner stays untouched
+        assert_eq!(frame[0], 16);
+        assert!(frame[fw * fh..].iter().all(|&c| c == 128)); // white has neutral chroma
+    }
+
+    #[test]
+    fn composite_clips_at_frame_edge() {
+        let (fw, fh) = (20, 20);
+        let mut frame = vec![0u8; fw * fh * 3 / 2];
+        let src = solid(8, 8, [255, 255, 255]);
+        let tile = build_tile(&src, 32, 8, 8, 16, Matrix::Bt601, false).unwrap();
+        composite(&mut frame, fw, fh, &tile, 12, 12); // mostly outside: must not panic
+        assert!(frame[..fw * fh].iter().any(|&p| p > 0));
+        composite(&mut frame, fw, fh, &tile, 30, 30); // fully outside
+        composite(&mut frame, fw, fh, &tile, 3, 4); // odd x: ignored
+    }
+}

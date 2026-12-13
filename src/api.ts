@@ -26,18 +26,32 @@ export type AudioDevices = { mic: string | null; system: string | null };
 export type EncoderPref = "auto" | "gpu" | "cpu";
 export type GpuProbe = { state: "pending" } | { state: "ok" } | { state: "failed"; reason: string };
 
+export type CameraCorner = "top-left" | "top-right" | "bottom-left" | "bottom-right";
+export type CameraSize = "small" | "medium" | "large";
+export type CameraInfo = { id: string; name: string };
+export type CameraOptions = { device: string | null; corner: CameraCorner; size: CameraSize };
+
 export type RecordOptions = {
-  source: SourceSel;
+  mode: "screen" | "audio";
+  /** null in audio-only mode. */
+  source: SourceSel | null;
   fps: number;
   quality: Quality;
   audio: AudioSel;
   cursor: boolean;
+  /** Camera bubble; null for none. */
+  camera: CameraOptions | null;
   output_dir: string;
   encoder: EncoderPref;
   gpu_known_bad: boolean;
 };
 
-export type StartInfo = { path: string; devices: AudioDevices; encoder: "gpu" | "cpu" };
+export type StartInfo = { path: string; devices: AudioDevices; camera: string | null; encoder: "gpu" | "cpu" };
+
+export type Shot = { path: string; width: number; height: number; size_bytes: number };
+export type DefaultDirs = { video: string; audio: string; screenshot: string };
+export type ShortcutResult = { ok: boolean; error: string | null };
+export type ShortcutsResult = { record: ShortcutResult; screenshot: ShortcutResult };
 
 export type Finished = {
   path: string;
@@ -71,6 +85,7 @@ export type Status = {
 export type Recording = {
   path: string;
   name: string;
+  kind: "video" | "audio" | "screenshot";
   size_bytes: number;
   /** Seconds since the Unix epoch. */
   modified: number;
@@ -79,8 +94,6 @@ export type Recording = {
 
 export type AppInfo = {
   version: string;
-  hotkey: string;
-  hotkey_registered: boolean;
   capabilities?: { capture_supported: boolean; cursor_toggle: boolean; border_toggle: boolean };
   gpu_encoder?: GpuProbe;
 };
@@ -113,7 +126,10 @@ async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> 
 
 export const api = {
   appInfo: () => call<AppInfo>("app_info"),
-  defaultOutputDir: () => call<string>("default_output_dir"),
+  defaultDirs: () => call<DefaultDirs>("default_dirs"),
+  setShortcuts: (record: string | null, screenshot: string | null) => call<ShortcutsResult>("set_shortcuts", { record, screenshot }),
+  listCameras: () => call<CameraInfo[]>("list_cameras"),
+  screenshot: (source: SourceSel, cursor: boolean, dir: string) => call<Shot>("take_screenshot", { source, cursor, dir }),
   listSources: () => call<Sources>("list_sources"),
   audioDevices: () => call<AudioDevices>("audio_devices"),
   start: (options: RecordOptions) => call<StartInfo>("start_recording", { options }),
@@ -121,7 +137,7 @@ export const api = {
   status: () => call<Status>("recording_status"),
   pause: (paused: boolean) => call<void>("pause_recording", { paused }),
   discard: () => call<void>("discard_recording"),
-  listRecordings: (dir: string) => call<Recording[]>("list_recordings", { dir }),
+  listRecordings: (dirs: string[]) => call<Recording[]>("list_recordings", { dirs }),
   deleteRecordings: (paths: string[]) => call<void>("delete_recordings", { paths }),
   openPath: (path: string) => call<void>("open_path", { path }),
   revealPath: (path: string) => call<void>("reveal_path", { path }),

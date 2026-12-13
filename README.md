@@ -6,15 +6,16 @@
 
 **A lightweight, open source screen recorder for Windows, built with Rust, Tauri and SolidJS.**
 
-Record a full screen or a single window to MP4 (H.264 + AAC), with system sound and microphone, in a small and fast desktop app.
+Record a full screen or a single window to MP4 (H.264 + AAC) with an optional camera bubble, record sound only to M4A, or take a quick PNG screenshot, in a small and fast desktop app.
 
 [![License: AGPL-3.0](https://img.shields.io/github/license/toscani-tenekeu/rekko?color=blue)](LICENSE)
-[![Version](https://img.shields.io/badge/version-0.2.4-informational)](https://github.com/toscani-tenekeu/rekko)
+[![Version](https://img.shields.io/badge/version-0.3.0-informational)](https://github.com/toscani-tenekeu/rekko)
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-0078D6?logo=windows&logoColor=white)](#requirements)
 [![Rust](https://img.shields.io/badge/Rust-1.85%2B-000000?logo=rust&logoColor=white)](https://www.rust-lang.org/)
 [![Tauri](https://img.shields.io/badge/Tauri-v2-24C8DB?logo=tauri&logoColor=white)](https://v2.tauri.app/)
 [![SolidJS](https://img.shields.io/badge/SolidJS-1.9-2C4F7C?logo=solid&logoColor=white)](https://www.solidjs.com/)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.9-3178C6?logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
+[![CI](https://github.com/toscani-tenekeu/rekko/actions/workflows/ci.yml/badge.svg)](https://github.com/toscani-tenekeu/rekko/actions/workflows/ci.yml)
 [![PRs welcome](https://img.shields.io/badge/PRs-welcome-brightgreen)](CONTRIBUTING.md)
 
 [Features](#features) ·
@@ -43,7 +44,7 @@ Record a full screen or a single window to MP4 (H.264 + AAC), with system sound 
   - [Prerequisites](#prerequisites)
   - [Get the code](#get-the-code)
   - [Run in development mode](#run-in-development-mode)
-  - [Build the installer](#build-the-installer)
+  - [Build the installer or portable exe](#build-the-installer-or-portable-exe)
   - [Tests and checks](#tests-and-checks)
   - [Cross-compile from Linux (advanced)](#cross-compile-from-linux-advanced)
 - [Project structure](#project-structure)
@@ -67,17 +68,28 @@ loses a recording.
 - **Record any screen or any single window** through the Windows Graphics Capture API.
 - **MP4 output (H.264 video + AAC audio)** that plays everywhere.
 - **Audio:** microphone, system sound (WASAPI loopback), or both mixed together.
+- **Audio only:** record just your voice, just the system sound, or both, without video, to an
+  M4A file (AAC, 48 kHz stereo, 192 kbps).
+- **Camera bubble:** turn the camera on to show it as a round, mirrored bubble in a corner of the
+  video. Pick the camera, the corner and the size (small, medium, large) in Settings.
+- **Quick screenshots:** one click (or `Alt+P`) saves a PNG of the selected screen or window, even
+  while recording.
 - **Frame rate:** 15, 30 or 60 FPS.
 - **Quality:** Small file, Balanced or Sharp; the bitrate scales with resolution and frame rate.
 - **Encoder:** Auto, GPU (hardware H.264 via Media Foundation) or CPU. A GPU self-test runs at
   startup, and a failing GPU encoder falls back to the CPU automatically.
 - **Pause and resume**, and **Start over** to throw away the current take and record again.
-- **Global hotkey `Ctrl+Shift+F9`** to start and stop from anywhere.
+- **Global shortcuts** to start/stop recording (`Alt+R`) and take a screenshot (`Alt+P`) from
+  anywhere. Both can be changed in Settings.
+- **Separate save folders** for videos (`Videos\Rekko`), audio (`Music\Rekko`) and screenshots
+  (`Pictures\Rekko`).
+- **Options that can't apply are turned off with a short reason**, for example camera and mouse
+  pointer in audio-only mode.
 - **Mouse pointer** shown or hidden (Windows 10 2004+). The yellow capture border is hidden on
   Windows 11.
 - **Hide Rekko from recordings** keeps the recorder window out of your videos (Windows 10 2004+).
-- **Recordings library:** browse recent videos, play them, show them in Explorer, or delete them
-  (deleted files go to the Recycle Bin).
+- **Recordings library:** browse recent videos, audio recordings and screenshots from all three
+  folders, open them, show them in Explorer, or delete them (deleted files go to the Recycle Bin).
 - **Crash-safe recording:** video is written as fragmented MP4 while recording, then converted to a
   regular MP4 when you stop. If the encoder stalls, it is replaced on the fly and recording
   continues in a `(part N)` file.
@@ -92,12 +104,17 @@ loses a recording.
 
 ## Installation
 
-> [!NOTE]
-> There is no published release yet. Prebuilt installers will be available on the
-> [Releases page](https://github.com/toscani-tenekeu/rekko/releases) once the first release is
-> tagged. Until then, build Rekko from source as described below.
+### Portable exe (recommended)
 
-To build the installer yourself:
+1. Download `Rekko_<version>_x64_portable.exe` from the
+   [Releases page](https://github.com/toscani-tenekeu/rekko/releases).
+2. Run it. Nothing is installed: keep the file wherever you like. Your settings stay with your
+   Windows user account.
+
+Windows SmartScreen may warn about an unknown publisher because the exe isn't code-signed yet;
+choose **More info → Run anyway** if you trust the download.
+
+### Build it yourself
 
 1. Install the [prerequisites](#prerequisites).
 2. Clone the repository and install dependencies:
@@ -108,29 +125,71 @@ To build the installer yourself:
    npm install
    ```
 
-3. Build:
+3. Build the installer (`src-tauri/target/release/bundle/nsis/`, per-user, no administrator
+   rights) or just the portable exe (`src-tauri/target/release/rekko.exe`):
 
    ```powershell
-   npm run tauri build
+   npm run tauri build                # installer
+   npm run tauri build -- --no-bundle # portable exe only
    ```
-
-4. Run the NSIS installer created in `src-tauri/target/release/bundle/nsis/`.
-   It installs for the current user only and needs no administrator rights.
 
 ## Usage
 
-1. Open Rekko and pick what to record from the list (**Screens** or **Windows**).
-2. Turn **Microphone** and **System sound** on or off, and choose whether to show the **Mouse pointer**.
-3. Press the record button, or `Ctrl+Shift+F9` from any app.
-4. While recording you can **Pause/Resume** or **Start over**.
-5. Press stop (or `Ctrl+Shift+F9` again). The last take appears with buttons to play it, show it
-   in its folder, or delete it.
+The main window has three parts: **what to record** (top), **what goes in** (Microphone, System
+sound, Camera) and the **record button**. The footer opens the save folder, takes a screenshot,
+and opens Recordings and Settings.
 
-Recordings are saved as `Rekko YYYY-MM-DD HH-MM-SS.mp4` in `Videos\Rekko` by default.
+**Record a video**
 
-**Settings** let you change the quality, frame rate, encoder, save folder and whether Rekko hides
-its own window from recordings. The **Recordings** view lists the 40 most recent videos in the save
+1. Pick a screen or a window from the list at the top.
+2. Turn **Microphone**, **System sound** and **Camera** on or off.
+3. Press the record button, or `Alt+R` from any app. Pause/Resume and Start over appear while
+   recording.
+4. Press stop (or `Alt+R` again). The last take appears with buttons to play it, show it in its
+   folder, or delete it.
+
+**Record sound only:** choose **Audio only → Sound only, no video** at the bottom of the list, turn
+on the microphone, the system sound or both, and press record. The file is an `.m4a` in the audio
 folder.
+
+**Take a screenshot:** click the screenshot button in the footer, or press `Alt+P`. It captures the
+screen or window picked at the top, also while recording, and saves a `.png` in the screenshots
+folder. Rekko's own window is left out.
+
+Files are named `Rekko YYYY-MM-DD HH-MM-SS.mp4` / `.m4a` / `.png`.
+
+### Settings
+
+| Section | Options |
+| --- | --- |
+| **Video** | Quality, frame rate, encoder, mouse pointer (shown in videos and screenshots) |
+| **Camera** | Which camera, corner (↖ ↗ ↙ ↘) and size of the bubble |
+| **Shortcuts** | Click a box and press new keys; Esc cancels, Reset restores the default |
+| **Save to** | One folder each for videos, audio and screenshots |
+
+Plus **Hide this window in recordings** (Windows 10 2004+).
+
+### What turns off what
+
+| When… | …these are turned off |
+| --- | --- |
+| Audio only is picked | Camera, mouse pointer, video settings, camera settings, screenshots |
+| Audio only with microphone and system sound both off | The record button (nothing to record) |
+| Camera is off | Camera settings |
+| No camera is connected | Camera switch and camera settings |
+| Windows is older than 10 2004 | Hiding the mouse pointer |
+| A recording is running | Everything except Pause, Start over, Stop and Screenshot |
+
+Each turned-off option shows a short reason. All rules live in one place, `src/model.ts`, and are
+unit-tested.
+
+### Shortcuts
+
+Defaults are `Alt+R` (start/stop) and `Alt+P` (screenshot). A shortcut is Ctrl, Alt and/or Shift
+plus one key (A–Z, 0–9, F1–F24, Space, Print Screen, Insert, Delete, Home, End, Page Up/Down or
+an arrow). Letters, digits and other keys need Ctrl or Alt; F-keys and Print Screen may be used
+alone. The Windows key, F12, Alt+F4 and Ctrl+A/C/S/V/X/Y/Z are not allowed. If another app already
+uses a shortcut, Settings says so.
 
 ## Development
 
@@ -164,31 +223,34 @@ npm run tauri dev
 This starts the Vite dev server on port 1420 and launches the app with hot reload for the UI.
 Changes to Rust code rebuild the backend automatically.
 
-### Build the installer
+### Build the installer or portable exe
 
 ```powershell
-npm run tauri build
+npm run tauri build                # NSIS installer in src-tauri/target/release/bundle/nsis/
+npm run tauri build -- --no-bundle # portable exe: src-tauri/target/release/rekko.exe
 ```
-
-The installer is written to `src-tauri/target/release/bundle/nsis/`.
 
 ### Tests and checks
 
 ```powershell
-# Rust unit tests (run on Windows: the tested modules are Windows-only)
+# UI logic: option rules, settings loading, shortcut parsing (Node 22.6+)
+npm test
+
+# TypeScript type check
+npm run check
+
+# Rust unit tests: shortcut parsing, camera bubble layout and drawing, NV12 conversion
 cd src-tauri
 cargo test
-
-# Rust formatting and lints
-cargo fmt --check
-cargo clippy
-
-# TypeScript type check (from the repository root)
-npx tsc --noEmit
 ```
 
-Unit tests currently cover the BGRA to NV12 conversion (`src-tauri/src/nv12.rs`). New tests are
-very welcome.
+Every push and pull request runs these on Windows in GitHub Actions
+([`.github/workflows/ci.yml`](.github/workflows/ci.yml)), then builds the portable exe and keeps it
+as a build artifact. Pushing a `vX.Y.Z` tag that matches the app version publishes
+`Rekko_X.Y.Z_x64_portable.exe` as a GitHub release, with the notes from
+[CHANGELOG.md](CHANGELOG.md).
+
+New tests are very welcome.
 
 ### Cross-compile from Linux (advanced)
 
@@ -211,24 +273,31 @@ copy must keep it next to `Rekko.exe`.
 rekko/
 ├── src/                      # SolidJS + TypeScript UI
 │   ├── App.tsx               # Main, Settings and Recordings views
+│   ├── model.ts              # Settings and the rules for which options apply (tested)
+│   ├── shortcuts.ts          # Shortcut parsing, validation and key capture (tested)
 │   ├── api.ts                # Typed wrappers around the Tauri commands
 │   ├── index.tsx             # Entry point
 │   └── styles.css
 ├── src-tauri/                # Rust backend (Tauri v2)
 │   ├── src/
 │   │   ├── main.rs           # Binary entry point
-│   │   ├── lib.rs            # Tauri commands, global hotkey, app state
-│   │   ├── recorder.rs       # Capture → encoder pipeline, source listing, watchdogs
+│   │   ├── lib.rs            # Tauri commands, global shortcuts, app state
+│   │   ├── hotkey.rs         # Shortcut parsing and validation (unit-tested)
+│   │   ├── recorder.rs       # Capture → encoder pipeline (video or audio only), watchdogs
+│   │   ├── camera.rs         # Camera capture (Media Foundation source reader)
+│   │   ├── overlay.rs        # Round camera bubble: layout and drawing into NV12 (unit-tested)
+│   │   ├── screenshot.rs     # One-frame capture saved as PNG
 │   │   ├── mf_writer.rs      # Media Foundation MP4 writer (IMFSinkWriter) and remux
 │   │   ├── nv12.rs           # BGRA → NV12 colour conversion (unit-tested)
 │   │   ├── audio.rs          # Microphone and system sound capture, resampling, mixing
-│   │   ├── library.rs        # Recordings list, delete to Recycle Bin
+│   │   ├── library.rs        # Recordings and screenshots list, delete to Recycle Bin
 │   │   └── logger.rs         # File logger in %LOCALAPPDATA%\Rekko
 │   ├── vendor/windows-capture/  # Patched copy of windows-capture 2.0.1 (MIT)
 │   ├── capabilities/         # Tauri permissions
 │   ├── icons/
 │   ├── Cargo.toml
 │   └── tauri.conf.json
+├── .github/workflows/ci.yml  # Windows build, tests and releases
 ├── index.html
 ├── package.json
 └── vite.config.ts
@@ -244,6 +313,8 @@ rekko/
                                           IMFSinkWriter: H.264 + AAC, fragmented MP4
                                                                   │
                                          on stop: remux to a regular MP4 (no re-encode)
+
+ Camera (Media Foundation, ≤720p) ──► round bubble (overlay.rs) ──► drawn into each NV12 frame
 ```
 
 - **Push pipeline.** Frames are pushed into a Media Foundation `IMFSinkWriter` (`mf_writer.rs`)
@@ -259,16 +330,22 @@ rekko/
   wall-clock timeline 100 ms behind real time; a silent source contributes silence so the audio
   track stays continuous.
 - **Watchdog on save.** Finalising runs under a watchdog so "Saving…" can never hang forever.
+- **Camera bubble.** The newest camera picture is cropped to a circle, scaled and converted to NV12
+  once, then blended into every frame. With the camera on, frames are repeated at the full frame
+  rate so the camera keeps moving over a still screen.
+- **Audio only.** The same writer runs with just the AAC stream, so audio-only recordings get the
+  same crash safety and encoder recovery as videos.
 
 ## Roadmap and known limitations
 
 - [ ] Screens wider or taller than 4096 px (for example 5120×1440) are not supported by the H.264
       path yet; record a window instead.
 - [ ] Region (area) selection.
-- [ ] Webcam overlay.
-- [ ] Published releases with prebuilt installers.
-- [ ] Continuous integration (build and tests on every pull request).
-- [ ] More unit tests beyond the NV12 conversion.
+- [x] Camera bubble (0.3.0).
+- [x] Published releases with a portable exe (0.3.0).
+- [x] Continuous integration (build and tests on every pull request) (0.3.0).
+- [ ] Code-signed builds.
+- [ ] Camera bubble that can be dragged anywhere in the video.
 
 Ideas and pull requests for any of these are welcome. Please open an issue first for larger changes.
 
