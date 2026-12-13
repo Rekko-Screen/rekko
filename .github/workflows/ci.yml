@@ -53,22 +53,27 @@ jobs:
       - name: Build the app
         run: npx tauri build --no-bundle
 
-      - name: Name the portable exe
+      - name: Package the exe and the portable zip
         id: exe
         shell: pwsh
         run: |
           $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
-          $name = "Rekko_${version}_x64_portable.exe"
-          New-Item -ItemType Directory -Force release | Out-Null
-          Copy-Item src-tauri/target/release/rekko.exe "release/$name"
+          $exe = "Rekko_${version}_x64.exe"
+          $zip = "Rekko_${version}_x64_portable.zip"
+          New-Item -ItemType Directory -Force release, portable | Out-Null
+          Copy-Item src-tauri/target/release/rekko.exe "release/$exe"
+          Copy-Item src-tauri/target/release/rekko.exe portable/Rekko.exe
+          Copy-Item LICENSE portable/LICENSE.txt
+          Compress-Archive -Path portable/* -DestinationPath "release/$zip" -Force
           "version=$version" >> $env:GITHUB_OUTPUT
-          "name=$name" >> $env:GITHUB_OUTPUT
-          Get-Item "release/$name" | Format-List Name, Length
+          "exe=$exe" >> $env:GITHUB_OUTPUT
+          "zip=$zip" >> $env:GITHUB_OUTPUT
+          Get-ChildItem release | Format-Table Name, Length
 
       - uses: actions/upload-artifact@v4
         with:
-          name: ${{ steps.exe.outputs.name }}
-          path: release/${{ steps.exe.outputs.name }}
+          name: Rekko_${{ steps.exe.outputs.version }}_x64
+          path: release/*
           if-no-files-found: error
 
       - name: Publish the release
@@ -92,17 +97,17 @@ jobs:
           }
           ($notes -join "`n").Trim() | Set-Content -Encoding utf8 notes.md
           $tag = "${{ github.ref_name }}"
-          $exe = "release/${{ steps.exe.outputs.name }}"
+          $files = @("release/${{ steps.exe.outputs.exe }}", "release/${{ steps.exe.outputs.zip }}")
           # The release may already exist when the tag was made from GitHub's
-          # "Draft a new release" page: then attach the exe to it, and fill in
+          # "Draft a new release" page: then attach the files to it, and fill in
           # the title and notes only if they were left empty.
           $existing = gh release view $tag --json body,name 2>$null | ConvertFrom-Json
           if ($LASTEXITCODE -eq 0 -and $existing) {
-            gh release upload $tag $exe --clobber
-            if ($LASTEXITCODE -ne 0) { throw "Couldn't attach the exe to release $tag." }
+            gh release upload $tag @files --clobber
+            if ($LASTEXITCODE -ne 0) { throw "Couldn't attach the files to release $tag." }
             if (-not $existing.body) { gh release edit $tag --notes-file notes.md }
             if (-not $existing.name) { gh release edit $tag --title "Rekko $version" }
           } else {
-            gh release create $tag $exe --title "Rekko $version" --notes-file notes.md --verify-tag
+            gh release create $tag @files --title "Rekko $version" --notes-file notes.md --verify-tag
           }
           if ($LASTEXITCODE -ne 0) { throw "Publishing release $tag failed." }

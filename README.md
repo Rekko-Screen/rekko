@@ -104,12 +104,14 @@ loses a recording.
 
 ## Installation
 
-### Portable exe (recommended)
+### Download (no installation)
 
-1. Download `Rekko_<version>_x64_portable.exe` from the
-   [Releases page](https://github.com/toscani-tenekeu/rekko/releases).
-2. Run it. Nothing is installed: keep the file wherever you like. Your settings stay with your
-   Windows user account.
+From the [Releases page](https://github.com/toscani-tenekeu/rekko/releases), download either:
+
+- `Rekko_<version>_x64_portable.zip`: unzip it anywhere and run `Rekko.exe`, or
+- `Rekko_<version>_x64.exe`: the same app as a single file.
+
+Nothing is installed. Your settings stay with your Windows user account.
 
 Windows SmartScreen may warn about an unknown publisher because the exe isn't code-signed yet;
 choose **More info → Run anyway** if you trust the download.
@@ -245,11 +247,11 @@ cargo test
 ```
 
 Every push and pull request runs these on Windows in GitHub Actions
-([`.github/workflows/ci.yml`](.github/workflows/ci.yml)), then builds the portable exe and keeps it
-as a build artifact. A `vX.Y.Z` tag that matches the app version publishes
-`Rekko_X.Y.Z_x64_portable.exe` as a GitHub release, with the notes from
+([`.github/workflows/ci.yml`](.github/workflows/ci.yml)), then builds the app and keeps the exe and the
+portable zip as a build artifact. A `vX.Y.Z` tag that matches the app version publishes
+`Rekko_X.Y.Z_x64.exe` and `Rekko_X.Y.Z_x64_portable.zip` as a GitHub release, with the notes from
 [CHANGELOG.md](CHANGELOG.md). Make the tag with `git tag vX.Y.Z && git push origin vX.Y.Z`, or on
-GitHub's **Releases → Draft a new release** page (the build then attaches the exe to that release).
+GitHub's **Releases → Draft a new release** page (the build then attaches both files to that release).
 
 New tests are very welcome.
 
