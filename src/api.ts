@@ -1,0 +1,167 @@
+import { invoke } from "@tauri-apps/api/core";
+
+export type MonitorInfo = {
+  id: string;
+  name: string;
+  width: number;
+  height: number;
+  refresh_rate: number;
+  primary: boolean;
+};
+
+export type WindowInfo = {
+  id: string;
+  title: string;
+  process: string;
+  width: number;
+  height: number;
+};
+
+export type Sources = { monitors: MonitorInfo[]; windows: WindowInfo[] };
+
+export type SourceSel = { kind: "monitor"; id: string } | { kind: "window"; id: string };
+export type Quality = "low" | "medium" | "high";
+export type AudioSel = { mic: boolean; system: boolean };
+export type AudioDevices = { mic: string | null; system: string | null };
+export type EncoderPref = "auto" | "gpu" | "cpu";
+export type GpuProbe = { state: "pending" } | { state: "ok" } | { state: "failed"; reason: string };
+
+export type RecordOptions = {
+  source: SourceSel;
+  fps: number;
+  quality: Quality;
+  audio: AudioSel;
+  cursor: boolean;
+  output_dir: string;
+  encoder: EncoderPref;
+  gpu_known_bad: boolean;
+};
+
+export type StartInfo = { path: string; devices: AudioDevices; encoder: "gpu" | "cpu" };
+
+export type Finished = {
+  path: string;
+  parts: string[];
+  warning: string | null;
+  duration_ms: number;
+  size_bytes: number;
+  width: number;
+  height: number;
+  encoder: "gpu" | "cpu";
+  gpu_failed: boolean;
+};
+
+export type Status = {
+  state: "idle" | "starting" | "recording" | "ended";
+  elapsed_ms: number;
+  frames: number;
+  dropped: number;
+  size_bytes: number;
+  width: number;
+  height: number;
+  path: string | null;
+  error: string | null;
+  notice: string | null;
+  encoder: "gpu" | "cpu";
+  mic_level: number;
+  system_level: number;
+  paused: boolean;
+};
+
+export type Recording = {
+  path: string;
+  name: string;
+  size_bytes: number;
+  /** Seconds since the Unix epoch. */
+  modified: number;
+  duration_ms: number | null;
+};
+
+export type AppInfo = {
+  version: string;
+  hotkey: string;
+  hotkey_registered: boolean;
+  capabilities?: { capture_supported: boolean; cursor_toggle: boolean; border_toggle: boolean };
+  gpu_encoder?: GpuProbe;
+};
+
+/** Error thrown by backend commands. `gpuFailed` is set when the GPU encoder was at fault. */
+export class ApiError extends Error {
+  gpuFailed: boolean;
+  constructor(message: string, gpuFailed = false) {
+    super(message);
+    this.gpuFailed = gpuFailed;
+  }
+}
+
+function toApiError(e: unknown): ApiError {
+  if (typeof e === "string") return new ApiError(e);
+  if (e && typeof e === "object" && "message" in e) {
+    const o = e as { message: unknown; gpu_failed?: unknown };
+    return new ApiError(String(o.message), o.gpu_failed === true);
+  }
+  return new ApiError(JSON.stringify(e));
+}
+
+async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
+  try {
+    return await invoke<T>(cmd, args);
+  } catch (e) {
+    throw toApiError(e);
+  }
+}
+
+export const api = {
+  appInfo: () => call<AppInfo>("app_info"),
+  defaultOutputDir: () => call<string>("default_output_dir"),
+  listSources: () => call<Sources>("list_sources"),
+  audioDevices: () => call<AudioDevices>("audio_devices"),
+  start: (options: RecordOptions) => call<StartInfo>("start_recording", { options }),
+  stop: () => call<Finished>("stop_recording"),
+  status: () => call<Status>("recording_status"),
+  pause: (paused: boolean) => call<void>("pause_recording", { paused }),
+  discard: () => call<void>("discard_recording"),
+  listRecordings: (dir: string) => call<Recording[]>("list_recordings", { dir }),
+  deleteRecordings: (paths: string[]) => call<void>("delete_recordings", { paths }),
+  openPath: (path: string) => call<void>("open_path", { path }),
+  revealPath: (path: string) => call<void>("reveal_path", { path }),
+  openLogFolder: () => call<void>("open_log_folder"),
+  setExcludeFromCapture: (exclude: boolean) => call<boolean>("set_exclude_from_capture", { exclude }),
+};
+
+export function formatTimecode(ms: number) {
+  const total = Math.floor(ms / 1000);
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  const cs = Math.floor((ms % 1000) / 10);
+  const p = (n: number) => n.toString().padStart(2, "0");
+  return { main: h > 0 ? `${h}:${p(m)}:${p(s)}` : `${p(m)}:${p(s)}`, frac: p(cs) };
+}
+
+export function formatBytes(b: number) {
+  if (b < 1024) return `${b} B`;
+  const u = ["KB", "MB", "GB"];
+  let v = b / 1024;
+  let i = 0;
+  while (v >= 1024 && i < u.length - 1) {
+    v /= 1024;
+    i++;
+  }
+  return `${v.toFixed(v < 10 ? 1 : 0)} ${u[i]}`;
+}
+
+export function fileName(path: string) {
+  return path.split(/[\\/]/).pop() ?? path;
+}
+
+export function formatDate(secs: number) {
+  const d = new Date(secs * 1000);
+  const now = new Date();
+  const time = d.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
+  if (d.toDateString() === now.toDateString()) return `Today ${time}`;
+  const y = new Date(now);
+  y.setDate(now.getDate() - 1);
+  if (d.toDateString() === y.toDateString()) return `Yesterday ${time}`;
+  return d.toLocaleDateString(undefined, { day: "numeric", month: "short", year: d.getFullYear() === now.getFullYear() ? undefined : "numeric" });
+}

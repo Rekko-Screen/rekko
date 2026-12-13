@@ -1,0 +1,512 @@
+//! MP4 writer built directly on Media Foundation's `IMFSinkWriter`.
+//!
+//! Why not the `windows-capture` encoder: it drives a `MediaStreamSource` +
+//! `MediaTranscoder` pipeline that *pulls* frames through thread-pool
+//! callbacks. On some machines that pipeline simply stops requesting frames
+//! (with either the GPU or the CPU encoder), which ended recordings early.
+//!
+//! This writer is push-based and simple:
+//! * frames are copied from the GPU and converted to NV12 (the native input
+//!   of every H.264 encoder) in plain memory buffers, so no extra colour
+//!   converter or GPU texture sharing sits in the pipeline;
+//! * audio is 48 kHz stereo PCM encoded to AAC;
+//! * output is **fragmented MP4** when available, so a file stays playable up
+//!   to the last fragment even if finalising fails or the app crashes;
+//! * throttling is disabled so `WriteSample` never blocks the capture thread;
+//!   the caller watches `video_stats()` to detect a stalled encoder.
+
+use std::path::Path;
+use std::sync::OnceLock;
+
+use windows::core::{GUID, HSTRING};
+use windows::Win32::Graphics::Direct3D11::{
+    ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D, D3D11_BOX, D3D11_CPU_ACCESS_READ,
+    D3D11_MAPPED_SUBRESOURCE, D3D11_MAP_READ, D3D11_TEXTURE2D_DESC, D3D11_USAGE_STAGING,
+};
+use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC};
+use windows::Win32::Media::MediaFoundation::*;
+
+use crate::nv12::{bgra_to_nv12, Matrix};
+
+pub const HNS_PER_SEC: i64 = 10_000_000;
+pub const AUDIO_RATE: u32 = 48_000;
+pub const AUDIO_CHANNELS: u32 = 2;
+const AUDIO_BLOCK_ALIGN: u32 = AUDIO_CHANNELS * 2; // 16-bit
+
+fn pack(hi: u32, lo: u32) -> u64 {
+    ((hi as u64) << 32) | lo as u64
+}
+
+fn mf_startup() -> Result<(), String> {
+    static RESULT: OnceLock<Result<(), String>> = OnceLock::new();
+    RESULT
+        .get_or_init(|| unsafe {
+            MFStartup(MF_VERSION, MFSTARTUP_FULL).map_err(|e| format!("Media Foundation is unavailable: {e}"))
+        })
+        .clone()
+}
+
+// ---------------------------------------------------------------------------
+// Frames
+// ---------------------------------------------------------------------------
+
+/// One NV12 frame in a Media Foundation memory buffer.
+#[derive(Clone)]
+pub struct VideoFrame {
+    buffer: IMFMediaBuffer,
+}
+
+// Memory buffers are free-threaded.
+unsafe impl Send for VideoFrame {}
+
+fn new_frame(w: u32, h: u32, fill: impl FnOnce(&mut [u8])) -> windows::core::Result<VideoFrame> {
+    let len = w * h * 3 / 2;
+    unsafe {
+        let buffer = MFCreateMemoryBuffer(len)?;
+        let mut ptr: *mut u8 = std::ptr::null_mut();
+        buffer.Lock(&mut ptr, None, None)?;
+        fill(std::slice::from_raw_parts_mut(ptr, len as usize));
+        buffer.Unlock()?;
+        buffer.SetCurrentLength(len)?;
+        Ok(VideoFrame { buffer })
+    }
+}
+
+/// A test-pattern frame (used by the encoder self-test).
+pub fn pattern_frame(w: u32, h: u32, i: u32) -> Result<VideoFrame, String> {
+    new_frame(w, h, |d| {
+        let (yp, uvp) = d.split_at_mut((w * h) as usize);
+        for (n, v) in yp.iter_mut().enumerate() {
+            *v = (16 + ((n as u32 % w + i * 4) % 220)) as u8;
+        }
+        for (n, v) in uvp.iter_mut().enumerate() {
+            *v = if n % 2 == 0 { 90 } else { (128 + i % 64) as u8 };
+        }
+    })
+    .map_err(|e| e.to_string())
+}
+
+/// Reads captured GPU textures back into NV12 memory frames.
+#[derive(Default)]
+pub struct FrameReader {
+    staging: Option<(ID3D11Texture2D, u32, u32)>,
+}
+
+unsafe impl Send for FrameReader {}
+
+impl FrameReader {
+    /// Copies `texture` (BGRA, `src_w × src_h`) into a new `w × h` NV12 frame.
+    #[allow(clippy::too_many_arguments)]
+    pub fn read(
+        &mut self,
+        device: &ID3D11Device,
+        context: &ID3D11DeviceContext,
+        texture: &ID3D11Texture2D,
+        src_w: u32,
+        src_h: u32,
+        w: u32,
+        h: u32,
+    ) -> Result<VideoFrame, String> {
+        if src_w == 0 || src_h == 0 {
+            return Err("empty frame".into());
+        }
+        unsafe {
+            if self.staging.as_ref().is_none_or(|s| s.1 != src_w || s.2 != src_h) {
+                let desc = D3D11_TEXTURE2D_DESC {
+                    Width: src_w,
+                    Height: src_h,
+                    MipLevels: 1,
+                    ArraySize: 1,
+                    Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                    SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                    Usage: D3D11_USAGE_STAGING,
+                    BindFlags: 0,
+                    CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
+                    MiscFlags: 0,
+                };
+                let mut tex = None;
+                device
+                    .CreateTexture2D(&desc, None, Some(&mut tex))
+                    .map_err(|e| format!("Couldn't allocate a frame buffer: {e}"))?;
+                self.staging = Some((tex.ok_or("Couldn't allocate a frame buffer")?, src_w, src_h));
+            }
+            let staging = &self.staging.as_ref().expect("staging").0;
+            let region = D3D11_BOX { left: 0, top: 0, front: 0, right: src_w, bottom: src_h, back: 1 };
+            context.CopySubresourceRegion(staging, 0, 0, 0, 0, texture, 0, Some(&region));
+
+            let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+            context
+                .Map(staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))
+                .map_err(|e| format!("Couldn't read the captured frame: {e}"))?;
+            let pitch = mapped.RowPitch as usize;
+            let len = pitch * (src_h as usize - 1) + src_w as usize * 4;
+            let src = std::slice::from_raw_parts(mapped.pData as *const u8, len);
+            let m = Matrix::for_height(h);
+            let frame = new_frame(w, h, |dst| {
+                bgra_to_nv12(src, pitch, src_w as usize, src_h as usize, w as usize, h as usize, dst, m)
+            });
+            context.Unmap(staging, 0);
+            frame.map_err(|e| format!("Couldn't prepare the frame: {e}"))
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Writer
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy, Debug)]
+pub struct WriterConfig {
+    pub width: u32,
+    pub height: u32,
+    pub fps: u32,
+    pub bitrate: u32,
+    pub audio: bool,
+    pub hardware: bool,
+}
+
+/// Snapshot of the video stream's progress inside the sink writer.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct VideoStats {
+    pub received: u64,
+    pub encoded: u64,
+}
+
+impl VideoStats {
+    pub fn backlog(&self) -> u64 {
+        self.received.saturating_sub(self.encoded)
+    }
+}
+
+pub struct Mp4Writer {
+    writer: IMFSinkWriter,
+    video: u32,
+    audio: Option<u32>,
+    frame_duration: i64,
+    last_video_time: Option<i64>,
+    /// Each frame is held until the next one arrives so it can be written
+    /// with its real duration (the gap to the next frame). Fixed durations
+    /// make players squeeze the video track when frames are irregular (a
+    /// still screen sends few frames), freezing the picture against audio.
+    pending: Option<(VideoFrame, i64)>,
+    audio_frames_written: u64,
+    pub frames_written: u64,
+    pub fragmented: bool,
+}
+
+// The sink writer is free-threaded; every call is serialised by the caller.
+unsafe impl Send for Mp4Writer {}
+
+fn video_type(subtype: &GUID, cfg: &WriterConfig) -> windows::core::Result<IMFMediaType> {
+    unsafe {
+        let t = MFCreateMediaType()?;
+        t.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
+        t.SetGUID(&MF_MT_SUBTYPE, subtype)?;
+        t.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)?;
+        t.SetUINT64(&MF_MT_FRAME_SIZE, pack(cfg.width, cfg.height))?;
+        t.SetUINT64(&MF_MT_FRAME_RATE, pack(cfg.fps, 1))?;
+        t.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, pack(1, 1))?;
+        let bt709 = Matrix::for_height(cfg.height) == Matrix::Bt709;
+        let _ = t.SetUINT32(&MF_MT_VIDEO_NOMINAL_RANGE, MFNominalRange_16_235.0 as u32);
+        let _ = t.SetUINT32(
+            &MF_MT_YUV_MATRIX,
+            if bt709 { MFVideoTransferMatrix_BT709.0 as u32 } else { MFVideoTransferMatrix_BT601.0 as u32 },
+        );
+        let _ = t.SetUINT32(
+            &MF_MT_VIDEO_PRIMARIES,
+            if bt709 { MFVideoPrimaries_BT709.0 as u32 } else { MFVideoPrimaries_SMPTE170M.0 as u32 },
+        );
+        Ok(t)
+    }
+}
+
+fn audio_type(subtype: &GUID) -> windows::core::Result<IMFMediaType> {
+    unsafe {
+        let t = MFCreateMediaType()?;
+        t.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio)?;
+        t.SetGUID(&MF_MT_SUBTYPE, subtype)?;
+        t.SetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE, 16)?;
+        t.SetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND, AUDIO_RATE)?;
+        t.SetUINT32(&MF_MT_AUDIO_NUM_CHANNELS, AUDIO_CHANNELS)?;
+        Ok(t)
+    }
+}
+
+impl Mp4Writer {
+    /// Creates the file and starts writing. Tries fragmented MP4 first and
+    /// falls back to regular MP4 if this Windows build can't write it.
+    pub fn create(path: &Path, cfg: &WriterConfig) -> Result<Self, String> {
+        mf_startup()?;
+        match Self::create_inner(path, cfg, true) {
+            Ok(w) => Ok(w),
+            Err(frag_err) => {
+                log::warn!("fragmented MP4 unavailable ({frag_err}); using regular MP4");
+                let _ = std::fs::remove_file(path);
+                Self::create_inner(path, cfg, false).map_err(|e| {
+                    let _ = std::fs::remove_file(path);
+                    format!("couldn't start the video encoder: {e}")
+                })
+            }
+        }
+    }
+
+    fn create_inner(path: &Path, cfg: &WriterConfig, fragmented: bool) -> windows::core::Result<Self> {
+        unsafe {
+            let mut attrs: Option<IMFAttributes> = None;
+            MFCreateAttributes(&mut attrs, 4)?;
+            let attrs = attrs.ok_or_else(windows::core::Error::empty)?;
+            attrs.SetUINT32(&MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, cfg.hardware as u32)?;
+            attrs.SetUINT32(&MF_SINK_WRITER_DISABLE_THROTTLING, 1)?;
+            let container = if fragmented { MFTranscodeContainerType_FMPEG4 } else { MFTranscodeContainerType_MPEG4 };
+            attrs.SetGUID(&MF_TRANSCODE_CONTAINERTYPE, &container)?;
+
+            let url = HSTRING::from(path.as_os_str());
+            let writer = MFCreateSinkWriterFromURL(&url, None, &attrs)?;
+
+            // Video: NV12 in memory -> H.264 Main, keyframe every 2 s
+            // (also the fragment cadence of the fragmented MP4).
+            let out = video_type(&MFVideoFormat_H264, cfg)?;
+            out.SetUINT32(&MF_MT_AVG_BITRATE, cfg.bitrate)?;
+            out.SetUINT32(&MF_MT_MPEG2_PROFILE, eAVEncH264VProfile_Main.0 as u32)?;
+            let _ = out.SetUINT32(&MF_MT_MAX_KEYFRAME_SPACING, cfg.fps * 2);
+            let video = writer.AddStream(&out)?;
+
+            let input = video_type(&MFVideoFormat_NV12, cfg)?;
+            input.SetUINT32(&MF_MT_DEFAULT_STRIDE, cfg.width)?;
+            input.SetUINT32(&MF_MT_ALL_SAMPLES_INDEPENDENT, 1)?;
+            writer.SetInputMediaType(video, &input, None)?;
+
+            // Audio: 48 kHz stereo 16-bit PCM -> AAC 192 kbps.
+            let audio = if cfg.audio {
+                let out = audio_type(&MFAudioFormat_AAC)?;
+                out.SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, 24_000)?;
+                out.SetUINT32(&MF_MT_AAC_PAYLOAD_TYPE, 0)?;
+                let idx = writer.AddStream(&out)?;
+                let input = audio_type(&MFAudioFormat_PCM)?;
+                input.SetUINT32(&MF_MT_AUDIO_BLOCK_ALIGNMENT, AUDIO_BLOCK_ALIGN)?;
+                input.SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, AUDIO_RATE * AUDIO_BLOCK_ALIGN)?;
+                input.SetUINT32(&MF_MT_ALL_SAMPLES_INDEPENDENT, 1)?;
+                writer.SetInputMediaType(idx, &input, None)?;
+                Some(idx)
+            } else {
+                None
+            };
+
+            writer.BeginWriting()?;
+
+            Ok(Self {
+                writer,
+                video,
+                audio,
+                frame_duration: HNS_PER_SEC / cfg.fps.max(1) as i64,
+                last_video_time: None,
+                pending: None,
+                audio_frames_written: 0,
+                frames_written: 0,
+                fragmented,
+            })
+        }
+    }
+
+    /// Queues a frame shown from `time` (100 ns units from the start of the
+    /// file) and writes the previous one. Times are forced to increase.
+    pub fn write_video(&mut self, frame: &VideoFrame, time: i64) -> Result<(), String> {
+        let time = match self.last_video_time {
+            Some(last) => time.max(last + 1),
+            None => time.max(0),
+        };
+        if let Some((prev, prev_time)) = self.pending.take() {
+            if let Err(e) = self.write_sample(&prev, prev_time, time - prev_time) {
+                self.pending = Some((prev, prev_time));
+                return Err(e);
+            }
+        }
+        self.pending = Some((frame.clone(), time));
+        self.last_video_time = Some(time);
+        self.frames_written += 1;
+        Ok(())
+    }
+
+    fn write_sample(&mut self, frame: &VideoFrame, time: i64, duration: i64) -> Result<(), String> {
+        unsafe {
+            let r = (|| -> windows::core::Result<()> {
+                let sample = MFCreateSample()?;
+                sample.AddBuffer(&frame.buffer)?;
+                sample.SetSampleTime(time)?;
+                sample.SetSampleDuration(duration.max(1))?;
+                self.writer.WriteSample(self.video, &sample)
+            })();
+            r.map_err(|e| format!("video encoder error: {e}"))
+        }
+    }
+
+    /// Writes interleaved 16-bit stereo 48 kHz PCM. The audio timeline is the
+    /// running sample count from the start of the file.
+    pub fn write_audio(&mut self, pcm: &[u8]) -> Result<(), String> {
+        let Some(stream) = self.audio else { return Ok(()) };
+        let frames = (pcm.len() as u32 / AUDIO_BLOCK_ALIGN) as u64;
+        if frames == 0 {
+            return Ok(());
+        }
+        let len = (frames as u32) * AUDIO_BLOCK_ALIGN;
+        let to_hns = |f: u64| (f as i128 * HNS_PER_SEC as i128 / AUDIO_RATE as i128) as i64;
+        let time = to_hns(self.audio_frames_written);
+        let duration = to_hns(self.audio_frames_written + frames) - time;
+        unsafe {
+            let r = (|| -> windows::core::Result<()> {
+                let buffer = MFCreateMemoryBuffer(len)?;
+                let mut dst: *mut u8 = std::ptr::null_mut();
+                buffer.Lock(&mut dst, None, None)?;
+                std::ptr::copy_nonoverlapping(pcm.as_ptr(), dst, len as usize);
+                buffer.Unlock()?;
+                buffer.SetCurrentLength(len)?;
+                let sample = MFCreateSample()?;
+                sample.AddBuffer(&buffer)?;
+                sample.SetSampleTime(time)?;
+                sample.SetSampleDuration(duration)?;
+                self.writer.WriteSample(stream, &sample)
+            })();
+            r.map_err(|e| format!("audio encoder error: {e}"))?;
+        }
+        self.audio_frames_written += frames;
+        Ok(())
+    }
+
+    pub fn video_stats(&self) -> Option<VideoStats> {
+        let mut s = MF_SINK_WRITER_STATISTICS {
+            cb: std::mem::size_of::<MF_SINK_WRITER_STATISTICS>() as u32,
+            ..Default::default()
+        };
+        unsafe { self.writer.GetStatistics(self.video, &mut s) }
+            .ok()
+            .map(|_| VideoStats { received: s.qwNumSamplesReceived, encoded: s.qwNumSamplesEncoded })
+    }
+
+    /// Writes the last frame so it lasts until `end_time` (the moment
+    /// recording stopped, even if the screen was still), then finalises the
+    /// file. Blocking: run it on a helper thread with a watchdog.
+    pub fn finish(mut self, end_time: Option<i64>) -> Result<(), String> {
+        if let Some((frame, time)) = self.pending.take() {
+            let duration = end_time.map(|e| e - time).unwrap_or(0).max(self.frame_duration);
+            let _ = self.write_sample(&frame, time, duration);
+        }
+        unsafe { self.writer.Finalize() }.map_err(|e| format!("couldn't finalise the video: {e}"))
+    }
+}
+
+/// Length of a video file, if Media Foundation can read it.
+pub fn duration_ms(path: &Path) -> Option<u64> {
+    mf_startup().ok()?;
+    unsafe {
+        let reader = MFCreateSourceReaderFromURL(&HSTRING::from(path.as_os_str()), None).ok()?;
+        let v = reader
+            .GetPresentationAttribute(MF_SOURCE_READER_MEDIASOURCE.0 as u32, &MF_PD_DURATION)
+            .ok()?;
+        let hns = v.Anonymous.Anonymous.Anonymous.uhVal;
+        Some(hns / 10_000)
+    }
+}
+
+/// Copies a recording into a regular (non-fragmented) MP4 without
+/// re-encoding. Fragmented MP4 keeps a recording safe while it is being
+/// written, but Media Foundation's fragments lack timing boxes some players
+/// need (they show a frozen picture), so the finished file is converted to
+/// the classic layout every player understands.
+pub fn remux_to_mp4(src: &Path, dst: &Path) -> Result<(), String> {
+    mf_startup()?;
+    let err = |what: &str, e: windows::core::Error| format!("{what}: {e}");
+    unsafe {
+        let reader = MFCreateSourceReaderFromURL(&HSTRING::from(src.as_os_str()), None)
+            .map_err(|e| err("couldn't open the recording", e))?;
+
+        let mut attrs: Option<IMFAttributes> = None;
+        MFCreateAttributes(&mut attrs, 2).map_err(|e| err("attributes", e))?;
+        let attrs = attrs.ok_or("attributes")?;
+        attrs.SetGUID(&MF_TRANSCODE_CONTAINERTYPE, &MFTranscodeContainerType_MPEG4).map_err(|e| err("attributes", e))?;
+        attrs.SetUINT32(&MF_SINK_WRITER_DISABLE_THROTTLING, 1).map_err(|e| err("attributes", e))?;
+        let writer = MFCreateSinkWriterFromURL(&HSTRING::from(dst.as_os_str()), None, &attrs)
+            .map_err(|e| err("couldn't create the output", e))?;
+
+        // Map every stream of the recording to a pass-through output stream.
+        let mut map: Vec<Option<u32>> = Vec::new();
+        for i in 0..16u32 {
+            let t = match reader.GetNativeMediaType(i, 0) {
+                Ok(t) => t,
+                Err(e) if e.code() == MF_E_INVALIDSTREAMNUMBER => break,
+                Err(e) => return Err(err("couldn't read a stream", e)),
+            };
+            reader.SetStreamSelection(i, true).map_err(|e| err("stream", e))?;
+            let out = writer.AddStream(&t).map_err(|e| err("couldn't add a stream", e))?;
+            writer.SetInputMediaType(out, &t, None).map_err(|e| err("couldn't set a stream", e))?;
+            map.push(Some(out));
+        }
+        if map.is_empty() {
+            return Err("the recording has no streams".into());
+        }
+        writer.BeginWriting().map_err(|e| err("couldn't start writing", e))?;
+
+        let mut open = map.len();
+        let mut samples = 0u64;
+        while open > 0 {
+            let (mut idx, mut flags, mut ts) = (0u32, 0u32, 0i64);
+            let mut sample: Option<IMFSample> = None;
+            reader
+                .ReadSample(
+                    MF_SOURCE_READER_ANY_STREAM.0 as u32,
+                    0,
+                    Some(&mut idx),
+                    Some(&mut flags),
+                    Some(&mut ts),
+                    Some(&mut sample),
+                )
+                .map_err(|e| err("couldn't read the recording", e))?;
+            if flags & MF_SOURCE_READERF_ERROR.0 as u32 != 0 {
+                return Err("the recording couldn't be read".into());
+            }
+            if let (Some(s), Some(Some(out))) = (sample, map.get(idx as usize)) {
+                writer.WriteSample(*out, &s).map_err(|e| err("couldn't write", e))?;
+                samples += 1;
+            }
+            if flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 {
+                if let Some(slot) = map.get_mut(idx as usize) {
+                    if slot.take().is_some() {
+                        open -= 1;
+                    }
+                }
+            }
+        }
+        if samples == 0 {
+            return Err("the recording is empty".into());
+        }
+        writer.Finalize().map_err(|e| err("couldn't finish the file", e))
+    }
+}
+
+/// Encoder self-test: pushes `frames` test frames (plus silent audio) through
+/// exactly the same path as a recording and finalises the file. Fails if the
+/// encoder doesn't keep up.
+pub fn self_test(width: u32, height: u32, frames: u32, hardware: bool, path: &Path) -> Result<(), String> {
+    let fps = 30;
+    let cfg = WriterConfig { width, height, fps, bitrate: 4_000_000, audio: true, hardware };
+    let mut w = Mp4Writer::create(path, &cfg)?;
+    let silence = vec![0u8; (AUDIO_RATE / fps * AUDIO_BLOCK_ALIGN) as usize];
+    for i in 0..frames {
+        let f = pattern_frame(width, height, i)?;
+        w.write_video(&f, i as i64 * HNS_PER_SEC / fps as i64)?;
+        w.write_audio(&silence)?;
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    // The encoder must actually produce output (and report it).
+    let start = std::time::Instant::now();
+    loop {
+        let s = w.video_stats().unwrap_or_default();
+        if s.encoded > 0 && s.backlog() <= 8 {
+            break;
+        }
+        if start.elapsed() > std::time::Duration::from_secs(8) {
+            return Err(format!("the encoder didn't keep up ({} of {} frames encoded)", s.encoded, s.received));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    w.finish(None)
+}

@@ -1,0 +1,1258 @@
+//! Screen/window recording: Windows Graphics Capture for frames, our own
+//! Media Foundation sink-writer pipeline (`mf_writer`) for H.264 + AAC.
+//!
+//! Requires Windows 10 version 1903 (build 18362) or newer.
+//!
+//! How a recording is protected from being lost:
+//! 1. Files are fragmented MP4: everything written so far stays playable,
+//!    even if the encoder or the app dies.
+//! 2. The encoder is pushed frames (it never "asks" for them), and its
+//!    progress is watched. If it fails or stalls, it is replaced on the fly
+//!    (GPU → CPU, or a fresh CPU encoder) and recording continues in a new
+//!    part file. Nothing stops the recording except the user.
+//! 3. Saving runs under a watchdog, so "Saving…" can never hang forever.
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{mpsc, Arc};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use parking_lot::{Condvar, Mutex};
+use serde::{Deserialize, Serialize};
+use windows_capture::capture::{CaptureControl, Context, GraphicsCaptureApiHandler};
+use windows_capture::frame::Frame;
+use windows_capture::graphics_capture_api::{GraphicsCaptureApi, InternalCaptureControl};
+use windows_capture::monitor::Monitor;
+use windows_capture::settings::{
+    ColorFormat, CursorCaptureSettings, DirtyRegionSettings, DrawBorderSettings,
+    MinimumUpdateIntervalSettings, SecondaryWindowSettings, Settings,
+};
+use windows_capture::window::Window;
+
+use crate::audio::{AudioDevices, AudioPump, AudioSel, Levels};
+use crate::mf_writer::{self, FrameReader, Mp4Writer, VideoFrame, WriterConfig, HNS_PER_SEC};
+
+/// Largest frame dimension the H.264 Media Foundation encoders accept.
+const MAX_H264_DIM: u32 = 4096;
+/// Encoder made no progress for this long while frames were waiting = stalled.
+const STALL_TIMEOUT: Duration = Duration::from_secs(6);
+/// While saving: give up if the file stops growing for this long.
+const FINISH_IDLE_TIMEOUT: Duration = Duration::from_secs(20);
+/// Repeat the last frame when the screen hasn't changed for this long, so
+/// the video track stays continuous (and in step with audio).
+const REPEAT_AFTER: Duration = Duration::from_millis(500);
+/// How many times a stalled CPU encoder may be replaced in one recording.
+const MAX_RESTARTS: u32 = 3;
+/// Smallest part file worth keeping when it couldn't be closed cleanly.
+const MIN_KEEP_BYTES: u64 = 16 * 1024;
+
+type BoxError = Box<dyn std::error::Error + Send + Sync>;
+
+// ---------------------------------------------------------------------------
+// Public data types (shared with the frontend)
+// ---------------------------------------------------------------------------
+
+#[derive(Serialize)]
+pub struct MonitorInfo {
+    pub id: String,
+    pub name: String,
+    pub width: u32,
+    pub height: u32,
+    pub refresh_rate: u32,
+    pub primary: bool,
+}
+
+#[derive(Serialize)]
+pub struct WindowInfo {
+    pub id: String,
+    pub title: String,
+    pub process: String,
+    pub width: i32,
+    pub height: i32,
+}
+
+#[derive(Serialize)]
+pub struct Sources {
+    pub monitors: Vec<MonitorInfo>,
+    pub windows: Vec<WindowInfo>,
+}
+
+#[derive(Serialize)]
+pub struct Capabilities {
+    pub capture_supported: bool,
+    pub cursor_toggle: bool,
+    pub border_toggle: bool,
+}
+
+#[derive(Deserialize, Clone, Debug)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum SourceSel {
+    Monitor { id: String },
+    Window { id: String },
+}
+
+#[derive(Deserialize, Clone, Copy, Debug)]
+#[serde(rename_all = "lowercase")]
+pub enum Quality {
+    Low,
+    Medium,
+    High,
+}
+
+#[derive(Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum EncoderPref {
+    Auto,
+    Gpu,
+    Cpu,
+}
+
+#[derive(Deserialize, Clone, Debug)]
+pub struct RecordOptions {
+    pub source: SourceSel,
+    pub fps: u32,
+    pub quality: Quality,
+    pub audio: AudioSel,
+    pub cursor: bool,
+    pub output_dir: String,
+    pub encoder: EncoderPref,
+    /// The GPU encoder failed on this PC before (remembered by the UI).
+    #[serde(default)]
+    pub gpu_known_bad: bool,
+}
+
+#[derive(Serialize, Clone)]
+pub struct StartInfo {
+    pub path: String,
+    pub devices: AudioDevices,
+    pub encoder: &'static str,
+}
+
+#[derive(Serialize, Clone)]
+pub struct Finished {
+    /// The (last) saved file.
+    pub path: String,
+    /// Every saved file, in order. More than one if the encoder had to be
+    /// replaced during the recording.
+    pub parts: Vec<String>,
+    pub duration_ms: u64,
+    pub size_bytes: u64,
+    pub width: u32,
+    pub height: u32,
+    pub encoder: &'static str,
+    /// The GPU encoder failed during this recording (CPU was used instead).
+    pub gpu_failed: bool,
+    /// Saved, but with a caveat worth telling the user.
+    pub warning: Option<String>,
+}
+
+#[derive(Serialize, Debug)]
+pub struct StopError {
+    pub message: String,
+    /// The failure involved the GPU encoder; the UI switches to CPU next time.
+    pub gpu_failed: bool,
+}
+
+#[derive(Serialize)]
+pub struct Status {
+    /// "idle" | "starting" | "recording" | "ended"
+    pub state: &'static str,
+    pub elapsed_ms: u64,
+    pub frames: u64,
+    pub dropped: u64,
+    pub size_bytes: u64,
+    pub width: u32,
+    pub height: u32,
+    pub path: Option<String>,
+    pub error: Option<String>,
+    pub notice: Option<String>,
+    pub encoder: &'static str,
+    pub mic_level: f32,
+    pub system_level: f32,
+    pub paused: bool,
+}
+
+impl Status {
+    pub fn idle() -> Self {
+        Status {
+            state: "idle",
+            elapsed_ms: 0,
+            frames: 0,
+            dropped: 0,
+            size_bytes: 0,
+            width: 0,
+            height: 0,
+            path: None,
+            error: None,
+            notice: None,
+            encoder: "gpu",
+            mic_level: 0.0,
+            system_level: 0.0,
+            paused: false,
+        }
+    }
+}
+
+fn encoder_label(hardware: bool) -> &'static str {
+    if hardware {
+        "gpu"
+    } else {
+        "cpu"
+    }
+}
+
+// ---------------------------------------------------------------------------
+// COM / WinRT
+// ---------------------------------------------------------------------------
+
+/// WinRT and Media Foundation calls need COM initialised on the calling
+/// thread. Tauri runs our blocking work on pool threads that never do that,
+/// so initialise the multithreaded apartment once per thread. On a thread
+/// that is already STA (e.g. the UI thread) this is a harmless no-op.
+pub fn ensure_com() {
+    use std::cell::Cell;
+    use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
+    thread_local!(static INIT: Cell<bool> = const { Cell::new(false) });
+    INIT.with(|done| {
+        if !done.get() {
+            // S_OK / S_FALSE / RPC_E_CHANGED_MODE are all fine for our use.
+            let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+            done.set(true);
+        }
+    });
+}
+
+// ---------------------------------------------------------------------------
+// GPU encoder self-test
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Serialize, PartialEq, Eq, Debug)]
+#[serde(tag = "state", rename_all = "lowercase")]
+pub enum GpuProbe {
+    Pending,
+    Ok,
+    Failed { reason: String },
+}
+
+pub struct ProbeCell {
+    state: Mutex<GpuProbe>,
+    cv: Condvar,
+}
+
+impl ProbeCell {
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self { state: Mutex::new(GpuProbe::Pending), cv: Condvar::new() })
+    }
+
+    pub fn get(&self) -> GpuProbe {
+        self.state.lock().clone()
+    }
+
+    /// Waits for the self-test (it normally finishes within a few seconds of
+    /// launch, long before the first recording).
+    pub fn wait(&self, timeout: Duration) -> GpuProbe {
+        let mut s = self.state.lock();
+        if *s == GpuProbe::Pending {
+            let _ = self.cv.wait_for(&mut s, timeout);
+        }
+        s.clone()
+    }
+
+    fn set(&self, v: GpuProbe) {
+        *self.state.lock() = v;
+        self.cv.notify_all();
+    }
+}
+
+fn even(v: u32) -> u32 {
+    v & !1
+}
+
+/// Runs the GPU encoder self-test on a background thread.
+pub fn spawn_gpu_probe(cell: Arc<ProbeCell>) {
+    std::thread::Builder::new()
+        .name("rekko-gpu-probe".into())
+        .spawn(move || {
+            let result = run_gpu_probe();
+            if let Err(e) = &result {
+                log::warn!("GPU encoder self-test failed: {e}");
+            }
+            cell.set(match result {
+                Ok(()) => GpuProbe::Ok,
+                Err(reason) => GpuProbe::Failed { reason },
+            });
+        })
+        .ok();
+}
+
+fn run_gpu_probe() -> Result<(), String> {
+    ensure_com();
+    // Test at the main display's resolution: encoder limits depend on size.
+    let (w, h) = Monitor::primary()
+        .ok()
+        .and_then(|m| Some((even(m.width().ok()?), even(m.height().ok()?))))
+        .filter(|&(w, h)| (64..=MAX_H264_DIM).contains(&w) && (64..=MAX_H264_DIM).contains(&h))
+        .unwrap_or((1920, 1080));
+
+    let path = std::env::temp_dir().join(format!("rekko-gpu-selftest-{}.mp4", std::process::id()));
+    let (tx, rx) = mpsc::channel();
+    let test_path = path.clone();
+    std::thread::spawn(move || {
+        ensure_com();
+        let _ = tx.send(mf_writer::self_test(w, h, 60, true, &test_path));
+    });
+
+    // A broken driver can hang forever instead of failing: treat that as a failure.
+    let result = rx
+        .recv_timeout(Duration::from_secs(25))
+        .unwrap_or_else(|_| Err("the GPU encoder stopped responding".into()));
+    let size = file_size(&path);
+    let _ = std::fs::remove_file(&path);
+    result?;
+    if size < 1024 {
+        return Err("the GPU encoder produced an empty file".into());
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Source enumeration
+// ---------------------------------------------------------------------------
+
+pub fn capabilities() -> Capabilities {
+    ensure_com();
+    Capabilities {
+        capture_supported: GraphicsCaptureApi::is_supported().unwrap_or(false),
+        cursor_toggle: GraphicsCaptureApi::is_cursor_settings_supported().unwrap_or(false),
+        border_toggle: GraphicsCaptureApi::is_border_settings_supported().unwrap_or(false),
+    }
+}
+
+pub fn list_sources() -> Result<Sources, String> {
+    ensure_com();
+    let primary = Monitor::primary().ok().map(|m| m.as_raw_hmonitor() as usize);
+
+    let monitors = Monitor::enumerate()
+        .map_err(|e| format!("Can't list displays: {e}"))?
+        .into_iter()
+        .enumerate()
+        .map(|(i, m)| {
+            let raw = m.as_raw_hmonitor() as usize;
+            MonitorInfo {
+                id: raw.to_string(),
+                name: format!("Screen {}", i + 1),
+                width: m.width().unwrap_or(0),
+                height: m.height().unwrap_or(0),
+                refresh_rate: m.refresh_rate().unwrap_or(60),
+                primary: Some(raw) == primary,
+            }
+        })
+        .collect();
+
+    let own_pid = std::process::id();
+    let windows = Window::enumerate()
+        .map_err(|e| format!("Can't list windows: {e}"))?
+        .into_iter()
+        .filter_map(|w| {
+            let title = w.title().ok()?.trim().to_string();
+            if title.is_empty() || w.process_id().ok()? == own_pid {
+                return None;
+            }
+            let (width, height) = (w.width().unwrap_or(0), w.height().unwrap_or(0));
+            if width < 64 || height < 64 {
+                return None;
+            }
+            Some(WindowInfo {
+                id: (w.as_raw_hwnd() as usize).to_string(),
+                title,
+                process: w.process_name().unwrap_or_default(),
+                width,
+                height,
+            })
+        })
+        .collect();
+
+    Ok(Sources { monitors, windows })
+}
+
+// ---------------------------------------------------------------------------
+// Shared state
+// ---------------------------------------------------------------------------
+
+/// The active writer and its timeline. The audio pump reads `epoch` under
+/// the same lock, so it re-syncs whenever the writer is replaced.
+pub struct Slot {
+    pub writer: Option<Mp4Writer>,
+    /// Wall-clock instant of time 0 in the current file.
+    pub epoch: Option<Instant>,
+    /// Capture timestamp (100 ns) that corresponds to time 0.
+    origin_ts: Option<i64>,
+    last_frame: Option<VideoFrame>,
+    last_write: Option<Instant>,
+    /// Encoded-frame count and when it last changed (stall detection).
+    progress: (u64, Instant),
+    restarts: u32,
+    /// Bumped for every new file, so the audio pump restarts its timeline.
+    pub generation: u64,
+}
+
+/// A writer that was replaced mid-recording and is being closed.
+struct Retired {
+    path: PathBuf,
+    fragmented: bool,
+    frames: u64,
+    done: mpsc::Receiver<Result<(), String>>,
+}
+
+/// Fixed per-recording settings.
+struct Plan {
+    dir: PathBuf,
+    base: PathBuf,
+    fps: u32,
+    quality: Quality,
+    audio: bool,
+    allow_fallback: bool,
+}
+
+/// State shared between the capture thread, the audio pump, the ticker and the UI.
+pub struct Shared {
+    pub slot: Mutex<Slot>,
+    plan: Plan,
+    /// All files of this recording in order; the last one is being written.
+    parts: Mutex<Vec<PathBuf>>,
+    retired: Mutex<Vec<Retired>>,
+    config: Mutex<Option<WriterConfig>>,
+    pub frames: AtomicU64,
+    pub dropped: AtomicU64,
+    pub closed: AtomicBool,
+    pub stopping: AtomicBool,
+    /// The recording can't continue (no encoder works any more).
+    pub fatal: AtomicBool,
+    pub error: Mutex<Option<String>>,
+    pub notice: Mutex<Option<String>>,
+    pub last_encoder_error: Mutex<Option<String>>,
+    pub size: Mutex<(u32, u32)>,
+    pub first_frame_at: Mutex<Option<Instant>>,
+    pub hardware: AtomicBool,
+    pub gpu_failed: AtomicBool,
+    pub levels: Levels,
+    pub paused: AtomicBool,
+    /// When the current pause began, and the total of earlier pauses.
+    pause: Mutex<(Option<Instant>, Duration)>,
+    /// Discarding (restart): skip converting files that are about to be deleted.
+    discard: AtomicBool,
+}
+
+fn bitrate_for(width: u32, height: u32, fps: u32, q: Quality) -> u32 {
+    // Bits per pixel per frame. Screen content compresses very well, so these
+    // are modest; 1080p30 ≈ 3.7 / 6.2 / 10.5 Mbps.
+    let bpp = match q {
+        Quality::Low => 0.06,
+        Quality::Medium => 0.10,
+        Quality::High => 0.17,
+    };
+    let bps = width as f64 * height as f64 * fps as f64 * bpp;
+    bps.clamp(1_500_000.0, 80_000_000.0) as u32
+}
+
+fn unique_path(dir: &Path) -> PathBuf {
+    let stamp = chrono::Local::now().format("%Y-%m-%d %H-%M-%S");
+    let mut p = dir.join(format!("Rekko {stamp}.mp4"));
+    let mut n = 2;
+    while p.exists() {
+        p = dir.join(format!("Rekko {stamp} ({n}).mp4"));
+        n += 1;
+    }
+    p
+}
+
+fn file_size(p: &Path) -> u64 {
+    std::fs::metadata(p).map(|m| m.len()).unwrap_or(0)
+}
+
+fn hns(d: Duration) -> i64 {
+    (d.as_nanos() / 100) as i64
+}
+
+fn mmss(d: Duration) -> String {
+    let s = d.as_secs();
+    format!("{}:{:02}", s / 60, s % 60)
+}
+
+impl Shared {
+    fn new(plan: Plan, hardware: bool) -> Self {
+        Self {
+            slot: Mutex::new(Slot {
+                writer: None,
+                epoch: None,
+                origin_ts: None,
+                last_frame: None,
+                last_write: None,
+                progress: (0, Instant::now()),
+                restarts: 0,
+                generation: 0,
+            }),
+            parts: Mutex::new(vec![plan.base.clone()]),
+            plan,
+            retired: Mutex::new(Vec::new()),
+            config: Mutex::new(None),
+            frames: AtomicU64::new(0),
+            dropped: AtomicU64::new(0),
+            closed: AtomicBool::new(false),
+            stopping: AtomicBool::new(false),
+            fatal: AtomicBool::new(false),
+            error: Mutex::new(None),
+            notice: Mutex::new(None),
+            last_encoder_error: Mutex::new(None),
+            size: Mutex::new((0, 0)),
+            first_frame_at: Mutex::new(None),
+            hardware: AtomicBool::new(hardware),
+            gpu_failed: AtomicBool::new(false),
+            levels: Levels::default(),
+            paused: AtomicBool::new(false),
+            pause: Mutex::new((None, Duration::ZERO)),
+            discard: AtomicBool::new(false),
+        }
+    }
+
+    fn current_path(&self) -> PathBuf {
+        self.parts.lock().last().cloned().unwrap_or_else(|| self.plan.base.clone())
+    }
+
+    /// Recorded time, without pauses.
+    fn elapsed(&self) -> Duration {
+        let Some(start) = *self.first_frame_at.lock() else { return Duration::ZERO };
+        let (since, total) = *self.pause.lock();
+        let now = since.unwrap_or_else(Instant::now);
+        now.saturating_duration_since(start).saturating_sub(total)
+    }
+
+    /// Opens a writer for the current part file and resets the timeline.
+    fn open_writer(&self, slot: &mut Slot) -> Result<(), String> {
+        let mut cfg = self.config.lock().ok_or("no frame size yet")?;
+        cfg.hardware = self.hardware.load(Ordering::SeqCst);
+        let writer = Mp4Writer::create(&self.current_path(), &cfg)?;
+        slot.writer = Some(writer);
+        slot.epoch = Some(Instant::now());
+        slot.origin_ts = None;
+        slot.progress = (0, Instant::now());
+        slot.generation += 1;
+        *self.last_encoder_error.lock() = None;
+        Ok(())
+    }
+
+    /// First frame: sizes the video and opens the first writer.
+    fn begin(&self, slot: &mut Slot, w: u32, h: u32) -> Result<(), String> {
+        let cfg = WriterConfig {
+            width: w,
+            height: h,
+            fps: self.plan.fps,
+            bitrate: bitrate_for(w, h, self.plan.fps, self.plan.quality),
+            audio: self.plan.audio,
+            hardware: self.hardware.load(Ordering::SeqCst),
+        };
+        *self.config.lock() = Some(cfg);
+        *self.size.lock() = (w, h);
+        match self.open_writer(slot) {
+            Ok(()) => {}
+            Err(e) if cfg.hardware && self.plan.allow_fallback => {
+                log::warn!("GPU encoder failed to start: {e}");
+                self.hardware.store(false, Ordering::SeqCst);
+                self.gpu_failed.store(true, Ordering::SeqCst);
+                self.open_writer(slot)?;
+                *self.notice.lock() =
+                    Some("The GPU encoder didn't start on this PC, so Rekko is using the CPU encoder.".into());
+            }
+            Err(e) => return Err(e),
+        }
+        self.first_frame_at.lock().get_or_insert_with(Instant::now);
+        Ok(())
+    }
+
+    /// Closes a writer on a helper thread (it may hang if it is broken).
+    fn retire(&self, writer: Mp4Writer, path: PathBuf, end: Option<i64>) {
+        let (tx, rx) = mpsc::channel();
+        let fragmented = writer.fragmented;
+        let frames = writer.frames_written;
+        std::thread::spawn(move || {
+            ensure_com();
+            let _ = tx.send(writer.finish(end));
+        });
+        self.retired.lock().push(Retired { path, fragmented, frames, done: rx });
+    }
+
+    /// Replaces a failed or stalled writer and keeps recording in a new part
+    /// file. Only gives up when no encoder works any more.
+    fn failover(&self, slot: &mut Slot, reason: &str) -> Result<(), String> {
+        let at = mmss(self.elapsed());
+        log::warn!("encoder problem at {at}: {reason}");
+        let old_path = self.current_path();
+        if let Some(old) = slot.writer.take() {
+            let end = slot.epoch.map(|e| hns(e.elapsed()));
+            self.retire(old, old_path.clone(), end);
+        }
+        slot.epoch = None;
+
+        let was_gpu = self.hardware.load(Ordering::SeqCst);
+        if was_gpu && self.plan.allow_fallback {
+            self.hardware.store(false, Ordering::SeqCst);
+            self.gpu_failed.store(true, Ordering::SeqCst);
+        } else if slot.restarts < MAX_RESTARTS {
+            slot.restarts += 1;
+        } else {
+            let msg = format!("The video encoder keeps failing ({reason}). Recording stopped; what was recorded is saved.");
+            *self.error.lock() = Some(msg.clone());
+            self.fatal.store(true, Ordering::SeqCst);
+            return Err(msg);
+        }
+
+        // Next part file next to the first one.
+        let n = self.parts.lock().len() + 1;
+        let stem = self.plan.base.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        let mut next = self.plan.dir.join(format!("{stem} (part {n}).mp4"));
+        let mut k = 2;
+        while next.exists() {
+            next = self.plan.dir.join(format!("{stem} (part {n}-{k}).mp4"));
+            k += 1;
+        }
+        self.parts.lock().push(next);
+
+        if let Err(e) = self.open_writer(slot) {
+            let msg = format!("Couldn't restart the video encoder ({e}). Recording stopped; what was recorded is saved.");
+            *self.error.lock() = Some(msg.clone());
+            self.fatal.store(true, Ordering::SeqCst);
+            return Err(msg);
+        }
+        // Start the new file with the current picture.
+        if let (Some(frame), Some(w)) = (slot.last_frame.clone(), slot.writer.as_mut()) {
+            let _ = w.write_video(&frame, 0);
+            slot.last_write = Some(Instant::now());
+        }
+
+        let parts = self.parts.lock().len();
+        *self.notice.lock() = Some(if was_gpu && self.plan.allow_fallback {
+            format!(
+                "The GPU encoder stopped working at {at}, so Rekko switched to the CPU encoder and kept \
+                 recording. The video will be saved in {parts} parts."
+            )
+        } else {
+            format!("The video encoder stalled at {at} and was restarted. The video will be saved in {parts} parts.")
+        });
+        Ok(())
+    }
+
+    /// Checks the writer's health. Returns a reason if it must be replaced.
+    fn check_health(&self, slot: &mut Slot) -> Option<String> {
+        if let Some(e) = self.last_encoder_error.lock().take() {
+            return Some(e);
+        }
+        let stats = slot.writer.as_ref()?.video_stats()?;
+        if stats.encoded != slot.progress.0 {
+            slot.progress = (stats.encoded, Instant::now());
+        } else if stats.backlog() > 0 && slot.progress.1.elapsed() >= STALL_TIMEOUT {
+            return Some("it stopped encoding frames".into());
+        }
+        None
+    }
+
+    /// Frames allowed to wait inside the encoder before new ones are dropped.
+    fn max_backlog(&self) -> u64 {
+        let (w, h) = *self.size.lock();
+        let frame_bytes = (w as u64 * h as u64 * 3 / 2).max(1);
+        (256 * 1024 * 1024 / frame_bytes).min(self.plan.fps as u64 * 2).max(4)
+    }
+
+    /// Writes a frame, replacing the writer once if it fails.
+    fn write(&self, slot: &mut Slot, frame: &VideoFrame, ts: Option<i64>) -> Result<(), String> {
+        for _ in 0..2 {
+            let Some(epoch) = slot.epoch else { return Err("no encoder".into()) };
+            let now = hns(epoch.elapsed());
+            let time = match ts {
+                // Real frames use the precise capture time.
+                Some(ts) => ts - *slot.origin_ts.get_or_insert(ts - now),
+                // Repeated frames use the wall clock.
+                None => now,
+            };
+            let Some(w) = slot.writer.as_mut() else { return Err("no encoder".into()) };
+            match w.write_video(frame, time) {
+                Ok(()) => {
+                    slot.last_frame = Some(frame.clone());
+                    slot.last_write = Some(Instant::now());
+                    return Ok(());
+                }
+                Err(e) => self.failover(slot, &e)?,
+            }
+        }
+        Err("the video encoder failed twice in a row".into())
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Capture handler
+// ---------------------------------------------------------------------------
+
+struct Handler {
+    shared: Arc<Shared>,
+    reader: FrameReader,
+    /// Minimum spacing between encoded frames, in 100 ns units.
+    min_interval: i64,
+    last_ts: Option<i64>,
+}
+
+impl GraphicsCaptureApiHandler for Handler {
+    type Flags = Arc<Shared>;
+    type Error = BoxError;
+
+    fn new(ctx: Context<Self::Flags>) -> Result<Self, Self::Error> {
+        let shared = ctx.flags;
+        let fps = shared.plan.fps as i64;
+        Ok(Self {
+            shared,
+            reader: FrameReader::default(),
+            // 85 % of the nominal interval so a 60 Hz source still yields a
+            // steady 30 fps (every other frame) despite timestamp jitter.
+            min_interval: (HNS_PER_SEC / fps) * 85 / 100,
+            last_ts: None,
+        })
+    }
+
+    fn on_frame_arrived(&mut self, frame: &mut Frame, _control: InternalCaptureControl) -> Result<(), Self::Error> {
+        let shared = self.shared.clone();
+        if shared.fatal.load(Ordering::SeqCst) {
+            return Err(shared.error.lock().clone().unwrap_or_else(|| "encoder failure".into()).into());
+        }
+        if shared.stopping.load(Ordering::SeqCst) || shared.paused.load(Ordering::SeqCst) {
+            return Ok(());
+        }
+        let ts = frame.timestamp()?.Duration;
+        if self.last_ts.is_some_and(|last| ts - last < self.min_interval) {
+            return Ok(()); // pace to the requested FPS
+        }
+        ensure_com();
+
+        // Output size is fixed by the first frame; later frames are cropped
+        // or padded (e.g. when a recorded window is resized).
+        let (mut w, mut h) = *shared.size.lock();
+        let first = w == 0;
+        if first {
+            (w, h) = (even(frame.width()), even(frame.height()));
+            if w < 2 || h < 2 {
+                return Ok(()); // minimised window etc.: wait for a real frame
+            }
+            if w > MAX_H264_DIM || h > MAX_H264_DIM {
+                let msg = format!(
+                    "{}×{} is larger than H.264 video supports (max {MAX_H264_DIM} px per side). \
+                     Try recording a window instead.",
+                    frame.width(),
+                    frame.height()
+                );
+                *shared.error.lock() = Some(msg.clone());
+                return Err(msg.into());
+            }
+        }
+
+        // GPU → memory + colour conversion, outside the lock.
+        let vf = match self.reader.read(
+            frame.device(),
+            frame.device_context(),
+            frame.as_raw_texture(),
+            frame.width(),
+            frame.height(),
+            w,
+            h,
+        ) {
+            Ok(f) => f,
+            Err(e) => {
+                log::warn!("frame skipped: {e}");
+                shared.dropped.fetch_add(1, Ordering::Relaxed);
+                return Ok(());
+            }
+        };
+
+        let mut guard = shared.slot.lock();
+        let slot = &mut *guard;
+        if shared.stopping.load(Ordering::SeqCst) || shared.paused.load(Ordering::SeqCst) {
+            return Ok(());
+        }
+        if slot.writer.is_none() {
+            if !first {
+                return Ok(()); // being replaced / fatal: handled elsewhere
+            }
+            if let Err(e) = shared.begin(slot, w, h) {
+                let msg = format!("Couldn't start the video encoder: {e}");
+                *shared.error.lock() = Some(msg.clone());
+                shared.fatal.store(true, Ordering::SeqCst);
+                return Err(msg.into());
+            }
+        }
+
+        if let Some(reason) = shared.check_health(slot) {
+            shared.failover(slot, &reason)?;
+        }
+        // Encoder behind: drop this frame rather than pile up memory.
+        if let Some(stats) = slot.writer.as_ref().and_then(|w| w.video_stats()) {
+            if stats.backlog() >= shared.max_backlog() {
+                shared.dropped.fetch_add(1, Ordering::Relaxed);
+                return Ok(());
+            }
+        }
+        shared.write(slot, &vf, Some(ts))?;
+        shared.frames.fetch_add(1, Ordering::Relaxed);
+        self.last_ts = Some(ts);
+        Ok(())
+    }
+
+    fn on_closed(&mut self) -> Result<(), Self::Error> {
+        // The captured window was closed (or the display disconnected).
+        self.shared.closed.store(true, Ordering::SeqCst);
+        Ok(())
+    }
+}
+
+/// Background housekeeping: watches the encoder and keeps the video track
+/// continuous while the screen is still (capture sends no frames then).
+fn ticker(shared: Arc<Shared>, stop: Arc<AtomicBool>) {
+    ensure_com();
+    let mut n = 0u64;
+    while !stop.load(Ordering::SeqCst) {
+        std::thread::sleep(Duration::from_millis(100));
+        if shared.stopping.load(Ordering::SeqCst)
+            || shared.fatal.load(Ordering::SeqCst)
+            || shared.paused.load(Ordering::SeqCst)
+        {
+            continue;
+        }
+        let mut guard = shared.slot.lock();
+        let slot = &mut *guard;
+        if slot.writer.is_none() {
+            continue;
+        }
+        if let Some(reason) = shared.check_health(slot) {
+            if shared.failover(slot, &reason).is_err() {
+                continue;
+            }
+        }
+        let stats = slot.writer.as_ref().and_then(|w| w.video_stats());
+        n += 1;
+        if n % 50 == 0 {
+            log::info!(
+                "t={} captured={} dropped={} encoder={:?} gpu={}",
+                mmss(shared.elapsed()),
+                shared.frames.load(Ordering::Relaxed),
+                shared.dropped.load(Ordering::Relaxed),
+                stats,
+                shared.hardware.load(Ordering::Relaxed)
+            );
+        }
+        let behind = stats.is_some_and(|s| s.backlog() >= shared.max_backlog());
+        let idle = slot.last_write.is_none_or(|t| t.elapsed() >= REPEAT_AFTER);
+        if idle && !behind && !shared.closed.load(Ordering::SeqCst) {
+            if let Some(frame) = slot.last_frame.clone() {
+                let _ = shared.write(slot, &frame, None);
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Recording session
+// ---------------------------------------------------------------------------
+
+pub struct Session {
+    control: Option<CaptureControl<Handler, BoxError>>,
+    audio: Option<AudioPump>,
+    ticker: Option<(Arc<AtomicBool>, JoinHandle<()>)>,
+    shared: Arc<Shared>,
+    done: bool,
+}
+
+fn settings<T>(item: T, opts: &RecordOptions, flags: Arc<Shared>) -> Settings<Arc<Shared>, T>
+where
+    T: TryInto<windows_capture::settings::GraphicsCaptureItemType>,
+{
+    let caps = capabilities();
+    let cursor = match (caps.cursor_toggle, opts.cursor) {
+        (true, true) => CursorCaptureSettings::WithCursor,
+        (true, false) => CursorCaptureSettings::WithoutCursor,
+        (false, _) => CursorCaptureSettings::Default,
+    };
+    // Windows 11 lets us hide the yellow capture border; Windows 10 always
+    // draws it (it is not recorded into the video).
+    let border = if caps.border_toggle { DrawBorderSettings::WithoutBorder } else { DrawBorderSettings::Default };
+    let interval = if GraphicsCaptureApi::is_minimum_update_interval_supported().unwrap_or(false) {
+        MinimumUpdateIntervalSettings::Custom(Duration::from_micros(1_000_000 / opts.fps.clamp(1, 120) as u64 * 9 / 10))
+    } else {
+        MinimumUpdateIntervalSettings::Default
+    };
+
+    Settings::new(
+        item,
+        cursor,
+        border,
+        SecondaryWindowSettings::Default,
+        interval,
+        DirtyRegionSettings::Default,
+        ColorFormat::Bgra8,
+        flags,
+    )
+}
+
+fn parse_handle(id: &str) -> Result<usize, String> {
+    id.parse::<usize>().map_err(|_| "Invalid source id".to_string())
+}
+
+/// Finalises the MP4 on a helper thread. Returns an error instead of hanging
+/// if the encoder makes no progress (file stops growing) for a while.
+fn finish_with_watchdog(writer: Mp4Writer, path: &Path, end: Option<i64>) -> Result<(), String> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        ensure_com();
+        let _ = tx.send(writer.finish(end));
+    });
+    let mut last_size = file_size(path);
+    let mut last_change = Instant::now();
+    loop {
+        match rx.recv_timeout(Duration::from_millis(250)) {
+            Ok(r) => return r,
+            Err(mpsc::RecvTimeoutError::Disconnected) => return Err("the encoder crashed while saving".into()),
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                let s = file_size(path);
+                if s != last_size {
+                    last_size = s;
+                    last_change = Instant::now();
+                } else if last_change.elapsed() >= FINISH_IDLE_TIMEOUT {
+                    return Err("the encoder stopped responding while saving".into());
+                }
+            }
+        }
+    }
+}
+
+/// Rewrites a finished fragmented MP4 as a regular MP4 (no re-encoding),
+/// replacing the original only once the copy is complete.
+fn convert_to_regular(path: &Path) -> Result<(), String> {
+    let tmp = path.with_extension("converting.mp4");
+    let _ = std::fs::remove_file(&tmp);
+    let (tx, rx) = mpsc::channel();
+    let (src, dst) = (path.to_path_buf(), tmp.clone());
+    std::thread::spawn(move || {
+        ensure_com();
+        let _ = tx.send(mf_writer::remux_to_mp4(&src, &dst));
+    });
+    let mut last_size = 0;
+    let mut last_change = Instant::now();
+    let result = loop {
+        match rx.recv_timeout(Duration::from_millis(250)) {
+            Ok(r) => break r,
+            Err(mpsc::RecvTimeoutError::Disconnected) => break Err("converter crashed".into()),
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                let s = file_size(&tmp);
+                if s != last_size {
+                    last_size = s;
+                    last_change = Instant::now();
+                } else if last_change.elapsed() >= FINISH_IDLE_TIMEOUT {
+                    break Err("converter stopped responding".into());
+                }
+            }
+        }
+    };
+    let result = result.and_then(|()| {
+        // Sanity check: the copy must not have lost data.
+        let (a, b) = (file_size(path), file_size(&tmp));
+        if b < a / 2 {
+            return Err(format!("converted file too small ({b} of {a} bytes)"));
+        }
+        std::fs::remove_file(path).map_err(|e| e.to_string())?;
+        std::fs::rename(&tmp, path).map_err(|e| e.to_string())
+    });
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    log::info!("converted {} to regular MP4: {result:?}", path.display());
+    result
+}
+
+impl Session {
+    /// `hardware`: start with the GPU encoder. `allow_fallback`: switch to the
+    /// CPU encoder if the GPU one fails.
+    pub fn start(opts: RecordOptions, hardware: bool, allow_fallback: bool) -> Result<(Self, StartInfo), String> {
+        ensure_com();
+        if !GraphicsCaptureApi::is_supported().unwrap_or(false) {
+            return Err("Screen capture needs Windows 10 version 1903 or newer. Please update Windows.".into());
+        }
+
+        let dir = PathBuf::from(&opts.output_dir);
+        std::fs::create_dir_all(&dir).map_err(|e| format!("Can't create the folder {}: {e}", dir.display()))?;
+        let path = unique_path(&dir);
+
+        let plan = Plan {
+            dir,
+            base: path.clone(),
+            fps: opts.fps.clamp(1, 120),
+            quality: opts.quality,
+            audio: opts.audio.any(),
+            allow_fallback,
+        };
+        let shared = Arc::new(Shared::new(plan, hardware));
+
+        // Open audio first so device errors surface before anything starts.
+        let audio = if opts.audio.any() { Some(AudioPump::start(opts.audio, shared.clone())?) } else { None };
+        let devices = audio.as_ref().map(|a| a.devices.clone()).unwrap_or_default();
+
+        let control = match &opts.source {
+            SourceSel::Monitor { id } => {
+                let m = Monitor::from_raw_hmonitor(parse_handle(id)? as *mut _);
+                Handler::start_free_threaded(settings(m, &opts, shared.clone()))
+            }
+            SourceSel::Window { id } => {
+                let w = Window::from_raw_hwnd(parse_handle(id)? as *mut _);
+                if !w.is_valid() {
+                    return Err("That window is gone. Pick it again from the list.".into());
+                }
+                Handler::start_free_threaded(settings(w, &opts, shared.clone()))
+            }
+        }
+        .map_err(|e| format!("Couldn't start capture: {e}"))?;
+
+        let stop = Arc::new(AtomicBool::new(false));
+        let ticker = std::thread::Builder::new()
+            .name("rekko-ticker".into())
+            .spawn({
+                let (shared, stop) = (shared.clone(), stop.clone());
+                move || ticker(shared, stop)
+            })
+            .map_err(|e| e.to_string())?;
+
+        log::info!(
+            "recording started: {:?} fps={} quality={:?} mic={} system={} gpu={hardware} fallback={allow_fallback}",
+            opts.source, opts.fps, opts.quality, opts.audio.mic, opts.audio.system
+        );
+        let info = StartInfo { path: path.to_string_lossy().into_owned(), devices, encoder: encoder_label(hardware) };
+        Ok((Self { control: Some(control), audio, ticker: Some((stop, ticker)), shared, done: false }, info))
+    }
+
+    pub fn status(&self) -> Status {
+        let finished = self.control.as_ref().is_none_or(|c| c.is_finished()) || self.shared.fatal.load(Ordering::SeqCst);
+        let started = *self.shared.first_frame_at.lock();
+        let (width, height) = *self.shared.size.lock();
+        let parts = self.shared.parts.lock().clone();
+        let mut error = self.shared.error.lock().clone();
+        if finished && error.is_none() && self.shared.closed.load(Ordering::SeqCst) {
+            error = Some("The recorded window was closed.".into());
+        }
+        Status {
+            state: if finished {
+                "ended"
+            } else if started.is_some() {
+                "recording"
+            } else {
+                "starting"
+            },
+            elapsed_ms: started.map(|_| self.shared.elapsed().as_millis() as u64).unwrap_or(0),
+            paused: self.shared.paused.load(Ordering::SeqCst),
+            frames: self.shared.frames.load(Ordering::Relaxed),
+            dropped: self.shared.dropped.load(Ordering::Relaxed),
+            size_bytes: parts.iter().map(|p| file_size(p)).sum(),
+            width,
+            height,
+            path: parts.last().map(|p| p.to_string_lossy().into_owned()),
+            error,
+            notice: self.shared.notice.lock().clone(),
+            encoder: encoder_label(self.shared.hardware.load(Ordering::SeqCst)),
+            mic_level: Levels::get(&self.shared.levels.mic),
+            system_level: Levels::get(&self.shared.levels.system),
+        }
+    }
+
+    /// Pauses: frames and sound are ignored until `resume`, and the paused
+    /// time is cut out of the video.
+    pub fn pause(&self) {
+        let mut slot = self.shared.slot.lock();
+        if self.shared.paused.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        self.shared.pause.lock().0 = Some(Instant::now());
+        slot.last_write = None;
+        log::info!("paused at {}", mmss(self.shared.elapsed()));
+    }
+
+    pub fn resume(&self) {
+        let mut guard = self.shared.slot.lock();
+        let slot = &mut *guard;
+        if !self.shared.paused.load(Ordering::SeqCst) {
+            return;
+        }
+        let gap = {
+            let mut p = self.shared.pause.lock();
+            let gap = p.0.take().map(|t| t.elapsed()).unwrap_or_default();
+            p.1 += gap;
+            gap
+        };
+        // Shift the file's timeline so it continues where it paused.
+        if let Some(e) = slot.epoch.as_mut() {
+            *e += gap;
+        }
+        if let Some(o) = slot.origin_ts.as_mut() {
+            *o += hns(gap);
+        }
+        slot.progress.1 = Instant::now();
+        slot.last_write = Some(Instant::now());
+        self.shared.paused.store(false, Ordering::SeqCst);
+        log::info!("resumed after {:.1} s", gap.as_secs_f32());
+    }
+
+    /// Stops and throws the recording away (used by "Restart").
+    pub fn discard(mut self) {
+        self.shared.discard.store(true, Ordering::SeqCst);
+        let parts = self.shared.parts.lock().clone();
+        let _ = self.shutdown();
+        for p in parts {
+            let _ = std::fs::remove_file(&p);
+            let _ = std::fs::remove_file(p.with_extension("converting.mp4"));
+        }
+        log::info!("recording discarded");
+    }
+
+    /// Stops recording and finalises the MP4. Blocks until the file is written.
+    pub fn stop(mut self) -> Result<Finished, StopError> {
+        self.shutdown()
+    }
+
+    fn shutdown(&mut self) -> Result<Finished, StopError> {
+        self.done = true;
+        ensure_com();
+        let shared = self.shared.clone();
+
+        // 1. Stop feeding frames and audio. A pause is closed first so the
+        //    paused time isn't added to the end of the video.
+        if shared.paused.load(Ordering::SeqCst) {
+            self.resume();
+        }
+        shared.stopping.store(true, Ordering::SeqCst);
+        if let Some((stop, handle)) = self.ticker.take() {
+            stop.store(true, Ordering::SeqCst);
+            let _ = handle.join();
+        }
+        if let Some(a) = self.audio.take() {
+            a.stop();
+        }
+
+        // 2. Close the current file (the last frame is repeated up to "now").
+        let duration_ms = shared.elapsed().as_millis() as u64;
+        let (writer, epoch) = {
+            let mut slot = shared.slot.lock();
+            (slot.writer.take(), slot.epoch.take())
+        };
+        let current = shared.current_path();
+        let mut warning = None;
+        let mut keep: Vec<PathBuf> = Vec::new();
+        let mut current_ok = false;
+        // Files that closed cleanly as fragmented MP4: converted to regular MP4 below.
+        let mut convert: Vec<PathBuf> = Vec::new();
+        if let Some(w) = writer {
+            let fragmented = w.fragmented;
+            let frames = w.frames_written;
+            match finish_with_watchdog(w, &current, epoch.map(|e| hns(e.elapsed()))) {
+                Ok(()) => {
+                    current_ok = frames > 0;
+                    if fragmented && current_ok {
+                        convert.push(current.clone());
+                    }
+                }
+                Err(e) => {
+                    log::warn!("finalise failed: {e}");
+                    if fragmented && frames > 0 && file_size(&current) >= MIN_KEEP_BYTES {
+                        current_ok = true;
+                        warning = Some(
+                            "The video was saved, but the encoder didn't close the file cleanly, so the last \
+                             few seconds may be missing."
+                                .to_string(),
+                        );
+                    } else {
+                        *shared.error.lock() = Some(format!("Couldn't save the video: {e}"));
+                    }
+                }
+            }
+        }
+
+        // 3. Tear down capture.
+        if let Some(e) = self.control.take().and_then(|c| c.stop().err()) {
+            log::warn!("capture stop: {e}");
+        }
+
+        // 4. Earlier parts (encoder replaced mid-recording): wait a little for
+        //    them to close; fragmented files are playable either way.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let retired: Vec<Retired> = shared.retired.lock().drain(..).collect();
+        let mut earlier = std::collections::HashMap::new();
+        for r in retired {
+            let wait = deadline.saturating_duration_since(Instant::now());
+            let ok = matches!(r.done.recv_timeout(wait), Ok(Ok(())));
+            let usable = r.frames > 0 && (ok || (r.fragmented && file_size(&r.path) >= MIN_KEEP_BYTES));
+            if usable && ok && r.fragmented {
+                convert.push(r.path.clone());
+            }
+            earlier.insert(r.path.clone(), usable);
+        }
+        for p in shared.parts.lock().iter() {
+            let usable = earlier.get(p).copied().unwrap_or(*p == current && current_ok);
+            if usable {
+                keep.push(p.clone());
+            } else {
+                let _ = std::fs::remove_file(p);
+            }
+        }
+
+        // 5. Convert to the classic MP4 layout every player understands. If
+        //    that fails, the fragmented file is kept as it is.
+        let discarding = shared.discard.load(Ordering::SeqCst);
+        for p in keep.iter().filter(|p| !discarding && convert.contains(p)) {
+            if let Err(e) = convert_to_regular(p) {
+                log::warn!("conversion of {} failed: {e}", p.display());
+            }
+        }
+
+        let gpu_failed = shared.gpu_failed.load(Ordering::SeqCst);
+        let hardware = shared.hardware.load(Ordering::SeqCst);
+        let Some(last) = keep.last().cloned() else {
+            let message = shared.error.lock().clone().unwrap_or_else(|| {
+                "Nothing was captured. If you picked a window, make sure it isn't minimised.".into()
+            });
+            return Err(StopError { message, gpu_failed: gpu_failed || hardware });
+        };
+        if warning.is_none() {
+            if let Some(e) = shared.error.lock().clone() {
+                warning = Some(e);
+            }
+        }
+        let (width, height) = *shared.size.lock();
+        log::info!(
+            "recording saved: {} part(s), {} ms, captured={} dropped={} warning={warning:?}",
+            keep.len(),
+            duration_ms,
+            shared.frames.load(Ordering::Relaxed),
+            shared.dropped.load(Ordering::Relaxed)
+        );
+        Ok(Finished {
+            path: last.to_string_lossy().into_owned(),
+            parts: keep.iter().map(|p| p.to_string_lossy().into_owned()).collect(),
+            duration_ms,
+            size_bytes: keep.iter().map(|p| file_size(p)).sum(),
+            width,
+            height,
+            encoder: encoder_label(hardware),
+            gpu_failed,
+            warning,
+        })
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        // Safety net (e.g. app exit): finalise so the MP4 stays playable.
+        if !self.done {
+            let _ = self.shutdown();
+        }
+    }
+}
