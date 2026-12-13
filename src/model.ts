@@ -1,7 +1,7 @@
 // Settings and the rules that decide which options can be used together.
 // Pure functions (no Tauri, no DOM) so they can be unit-tested.
 
-import type { CameraCorner, CameraSize, EncoderPref, Quality, RecordOptions, SourceSel } from "./api";
+import type { BubbleOptions, CameraCorner, CameraSize, EncoderPref, Quality, RecordOptions, SourceSel } from "./api";
 import { DEFAULT_SHORTCUTS, normalizeShortcut } from "./shortcuts.ts";
 
 /** Screen (video with sound) or audio only. */
@@ -178,6 +178,12 @@ export function screenshotSource(p: Prefs, selected: SourceSel | null): SourceSe
 /** True when the camera bubble will actually be recorded. */
 export function cameraInUse(p: Prefs, cameras: number | null): boolean {
   return p.mode === "screen" && p.camera && cameras !== 0;
+}
+
+/** The on-screen camera bubble to show, or null to hide it: on whenever the camera is, recording or not. */
+export function bubbleOptions(p: Prefs, cameras: number | null, source: SourceSel | null): BubbleOptions | null {
+  if (!cameraInUse(p, cameras)) return null;
+  return { device: p.cameraId || null, corner: p.cameraCorner, size: p.cameraSize, source };
 }
 
 /** Where a new file of this kind is saved. */

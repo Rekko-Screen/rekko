@@ -1,7 +1,7 @@
 //! Webcam capture for the camera bubble, with Media Foundation's source
 //! reader. A background thread keeps the newest picture (BGRA, top-down);
 //! the recorder scales it into a round tile (`overlay.rs`) and blends it
-//! into each frame. The live preview (`camera_preview.rs`) and the recorder
+//! into each frame. The on-screen bubble (`camera_bubble.rs`) and the recorder
 //! share one running camera through [`shared`].
 
 use std::sync::atomic::{AtomicBool, Ordering};

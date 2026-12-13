@@ -1,13 +1,13 @@
 #[cfg(windows)]
 mod audio;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod bubble_image;
 #[cfg(windows)]
 mod camera;
-#[cfg_attr(not(windows), allow(dead_code))]
-mod camera_frame;
+#[cfg(windows)]
+mod camera_bubble;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod camera_hub;
-#[cfg(windows)]
-mod camera_preview;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod dsp;
 mod hotkey;
@@ -438,9 +438,7 @@ pub fn run() {
         set_shortcuts,
         list_sources,
         list_cameras,
-        camera_preview::camera_preview_start,
-        camera_preview::camera_preview_stop,
-        camera_preview::camera_preview_ack,
+        camera_bubble::set_camera_bubble,
         take_screenshot,
         screenshot::take_screenshot_area,
         screenshot::snip_image,
@@ -485,7 +483,7 @@ pub fn run() {
                     let _ = session.stop();
                 }
                 #[cfg(windows)]
-                camera_preview::shutdown();
+                camera_bubble::shutdown();
             }
         });
 }

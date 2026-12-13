@@ -71,8 +71,9 @@ loses a recording.
   band-limited resampling, clock-drift correction and a limiter for clean sound.
 - **Microphone enhancement** (on by default): rumble filter, gentle noise reduction between
   words and automatic level control.
-- **Live previews:** level traces for the microphone and system sound, and a live camera preview,
-  appear as soon as they are switched on, before and during recording.
+- **Live previews:** level traces for the microphone and system sound, and the live camera bubble
+  on screen, appear as soon as they are switched on, before and during recording. The on-screen
+  bubble is left out of recordings and screenshots, so the video shows it once.
 - **Audio only:** record just your voice, just the system sound, or both, without video, to an
   M4A file (AAC, 48 kHz stereo, 192 kbps).
 - **Camera bubble:** turn the camera on to show it as a round, mirrored bubble in a corner of the
@@ -252,7 +253,7 @@ npm test
 # TypeScript type check
 npm run check
 
-# Rust unit tests: shortcuts, camera bubble and preview frames, NV12, audio DSP, cropping
+# Rust unit tests: shortcuts, camera bubble, NV12, audio DSP, cropping
 cd src-tauri
 cargo test
 ```
@@ -291,7 +292,7 @@ rekko/
 │   ├── shortcuts.ts          # Shortcut parsing, validation and key capture (tested)
 │   ├── selection.ts          # Multi-select in Recordings (tested)
 │   ├── LiveAudio.tsx         # Live level traces (history in levels.ts, tested)
-│   ├── CameraPreview.tsx     # Live camera preview (frames: cameraFrame.ts, tested)
+│   ├── bubbleQueue.ts        # Keeps the on-screen camera bubble in step with Settings (tested)
 │   ├── Snip.tsx              # Select-area overlay (geometry: snipGeometry.ts, tested)
 │   ├── api.ts                # Typed wrappers around the Tauri commands
 │   ├── index.tsx             # Entry point
@@ -303,9 +304,9 @@ rekko/
 │   │   ├── hotkey.rs         # Shortcut parsing and validation (unit-tested)
 │   │   ├── recorder.rs       # Capture → encoder pipeline (video or audio only), watchdogs
 │   │   ├── camera.rs         # Camera capture (Media Foundation source reader)
-│   │   ├── camera_hub.rs     # One shared camera for the preview and the recording (unit-tested)
-│   │   ├── camera_preview.rs # Streams small preview frames to the UI
-│   │   ├── camera_frame.rs   # Preview frame scaling (unit-tested)
+│   │   ├── camera_hub.rs     # One shared camera for the on-screen bubble and the recording (unit-tested)
+│   │   ├── camera_bubble.rs  # Live camera bubble on screen (layered window, left out of capture)
+│   │   ├── bubble_image.rs   # Round, mirrored bubble picture for the screen (unit-tested)
 │   │   ├── overlay.rs        # Round camera bubble: layout and drawing into NV12 (unit-tested)
 │   │   ├── screenshot.rs     # Full-screen and select-area screenshots saved as PNG
 │   │   ├── snip.rs           # Area cropping and BMP for the overlay (unit-tested)

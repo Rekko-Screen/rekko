@@ -97,7 +97,7 @@ fn check_supported() -> Result<(), String> {
     }
 }
 
-fn primary_monitor() -> Result<Monitor, String> {
+pub(crate) fn primary_monitor() -> Result<Monitor, String> {
     Monitor::primary().map_err(|e| format!("Couldn't find the main screen: {e}"))
 }
 
@@ -156,11 +156,11 @@ pub fn take(source: Option<SourceSel>, cursor: bool, dir: &str) -> Result<Shot, 
 
 /// Physical bounds of a monitor on the virtual desktop.
 #[derive(Clone, Copy, Debug)]
-struct Bounds {
-    x: i32,
-    y: i32,
-    width: u32,
-    height: u32,
+pub(crate) struct Bounds {
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
 }
 
 /// The area screenshot in progress. `Some` while one runs.
@@ -217,7 +217,7 @@ fn monitor_for(source: Option<&SourceSel>) -> Result<Monitor, String> {
     }
 }
 
-fn monitor_bounds(m: &Monitor) -> Result<Bounds, String> {
+pub(crate) fn monitor_bounds(m: &Monitor) -> Result<Bounds, String> {
     let mut info = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
     let ok = unsafe { GetMonitorInfoW(HMONITOR(m.as_raw_hmonitor()), &mut info) }.as_bool();
     if !ok {

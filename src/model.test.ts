@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { DEFAULT_PREFS, availability, libraryFolders, normalizePrefs, recordOptions, screenshotSource, type Env, type Prefs } from "./model.ts";
+import { DEFAULT_PREFS, availability, bubbleOptions, libraryFolders, normalizePrefs, recordOptions, screenshotSource, type Env, type Prefs } from "./model.ts";
 
 const env: Env = { busy: false, shooting: false, cameras: 1, captureSupported: true, hasSource: true };
 const prefs = (p: Partial<Prefs> = {}): Prefs => ({ ...DEFAULT_PREFS, videoDir: "V", audioDir: "A", screenshotDir: "S", ...p });
@@ -115,4 +115,17 @@ test("loads old and broken settings", () => {
 test("lists each save folder once", () => {
   assert.deepEqual(libraryFolders(prefs({ videoDir: "C:\\R", audioDir: "c:\\r\\", screenshotDir: "C:\\P" })), ["C:\\R", "C:\\P"]);
   assert.deepEqual(libraryFolders(prefs({ videoDir: "", audioDir: "", screenshotDir: "" })), []);
+});
+
+test("the camera bubble shows whenever the camera is on, recording or not", () => {
+  assert.deepEqual(bubbleOptions(prefs({ camera: true, cameraId: "cam1", cameraSize: "large" }), 1, screen), {
+    device: "cam1",
+    corner: "bottom-right",
+    size: "large",
+    source: screen,
+  });
+  assert.equal(bubbleOptions(prefs({ camera: true }), 1, null)?.device, null);
+  assert.equal(bubbleOptions(prefs({ camera: false }), 1, screen), null);
+  assert.equal(bubbleOptions(prefs({ camera: true }), 0, screen), null);
+  assert.equal(bubbleOptions(prefs({ mode: "audio", camera: true }), 1, screen), null);
 });

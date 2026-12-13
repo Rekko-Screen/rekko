@@ -15,8 +15,10 @@ Download `Rekko_0.4.0_x64.exe` (single file) or `Rekko_0.4.0_x64_portable.zip` (
   window**) and **Select area**: the screen freezes and you drag out the part to save. Settings →
   Screenshots chooses what `Alt+P` takes (full screen by default). Screenshots also work in
   audio-only mode (primary screen).
-- **Live camera preview** as soon as the camera is switched on, before and during recording. The
-  preview and the recording share one camera.
+- **Live camera bubble on screen** as soon as the camera is switched on, before and during
+  recording: the same round bubble as in the video, in the same corner and size, always on top and
+  click-through. It is left out of screen recordings and screenshots, so the video never shows it
+  twice, and it shares one camera with the recording.
 - **Live sound levels.** The microphone and system sound rows show a scrolling level trace as soon
   as they are switched on, not only while recording.
 - **Microphone enhancement** (Settings → Audio, on by default): rumble filter, gentle noise
@@ -30,6 +32,7 @@ Download `Rekko_0.4.0_x64.exe` (single file) or `Rekko_0.4.0_x64_portable.zip` (
 - **Settings are never locked:** every option can be changed whatever is picked on the main
   screen. The main screen still turns off what can't apply, with a short reason.
 - Settings regrouped into Recording, Audio, Camera, Screenshots, Shortcuts, Save to and About.
+- **Reset** next to each shortcut is now a proper button.
 
 ### Fixed
 

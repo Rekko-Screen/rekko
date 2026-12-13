@@ -1,4 +1,4 @@
-import { For, Show, createMemo, createSignal, onCleanup, onMount, type JSX } from "solid-js";
+import { For, Show, createEffect, createMemo, createSignal, onCleanup, onMount, type JSX } from "solid-js";
 import { createStore } from "solid-js/store";
 import { listen } from "@tauri-apps/api/event";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
@@ -11,6 +11,7 @@ import {
   formatTimecode,
   type AppInfo,
   type AudioDevices,
+  type BubbleOptions,
   type CameraInfo,
   type Finished,
   type Recording,
@@ -19,11 +20,12 @@ import {
   type Sources,
   type Status,
 } from "./api";
-import { CameraPreview } from "./CameraPreview";
+import { bubbleQueue } from "./bubbleQueue.ts";
 import { LevelTrace, createLiveLevels } from "./LiveAudio";
 import {
   PREFS_KEY,
   availability,
+  bubbleOptions,
   cameraInUse,
   folderFor,
   libraryFolders,
@@ -302,7 +304,7 @@ function ShortcutField(props: {
       >
         {active() ? preview() || "Press keys…" : props.value}
       </button>
-      <button type="button" class="link key-reset" disabled={props.isDefault} title="Back to the default" onClick={props.onReset}>
+      <button type="button" class="btn key-reset" disabled={props.isDefault} title="Back to the default shortcut" onClick={props.onReset}>
         Reset
       </button>
       <Show when={err() ?? props.error}>
@@ -452,6 +454,11 @@ export default function App() {
   );
   const cursorToggle = () => info()?.capabilities?.cursor_toggle !== false;
   const showCamera = () => cameraInUse(prefs, cameraCount());
+
+  /** The live camera bubble on screen: shown whenever the camera is on, before and during a recording. */
+  const bubble = bubbleQueue<BubbleOptions>(api.cameraBubble, (m) => setError(m));
+  createEffect(() => void bubble.push(bubbleOptions(prefs, cameraCount(), selected())));
+  onCleanup(() => void bubble.push(null));
 
   /** Live input levels for the rows; the inputs stay open only on the main screen. */
   const levels = createLiveLevels(() => ({ mic: prefs.mic && view() === "main", system: prefs.system && view() === "main" }));
@@ -967,7 +974,7 @@ export default function App() {
               </span>
               <Switch label="System sound" checked={prefs.system} disabled={!gates().system.on} onChange={(v) => save("system", v)} />
             </div>
-            <div class="row" classList={{ off: !gates().camera.on && !showCamera(), dim: !showCamera(), tall: showCamera() }}>
+            <div class="row" classList={{ off: !gates().camera.on && !showCamera(), dim: !showCamera() }}>
               <span class="ic">
                 <IconCamera />
               </span>
@@ -981,13 +988,8 @@ export default function App() {
                     </>
                   }
                 >
-                  <span class="title">
-                    Camera
-                    <small>{cameraName()}</small>
-                  </span>
-                  <div class="cam-slot">
-                    <CameraPreview device={prefs.cameraId || null} corner={prefs.cameraCorner} />
-                  </div>
+                  Camera
+                  <small>{cameraName()}</small>
                 </Show>
               </span>
               <Switch label="Camera" checked={showCamera()} disabled={!gates().camera.on} onChange={(v) => save("camera", v)} />

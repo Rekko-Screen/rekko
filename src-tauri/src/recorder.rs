@@ -150,7 +150,7 @@ pub struct CameraOptions {
 }
 
 impl CameraOptions {
-    fn bubble(&self) -> (Corner, BubbleSize) {
+    pub(crate) fn bubble(&self) -> (Corner, BubbleSize) {
         let corner = match self.corner {
             CameraCorner::TopLeft => Corner::TopLeft,
             CameraCorner::TopRight => Corner::TopRight,

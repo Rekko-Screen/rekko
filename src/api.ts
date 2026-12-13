@@ -35,6 +35,8 @@ export type CameraCorner = "top-left" | "top-right" | "bottom-left" | "bottom-ri
 export type CameraSize = "small" | "medium" | "large";
 export type CameraInfo = { id: string; name: string };
 export type CameraOptions = { device: string | null; corner: CameraCorner; size: CameraSize };
+/** The on-screen camera bubble: camera settings plus what is being recorded (the bubble sits in its corner). */
+export type BubbleOptions = CameraOptions & { source: SourceSel | null };
 
 export type RecordOptions = {
   mode: "screen" | "audio";
@@ -134,6 +136,8 @@ export const api = {
   defaultDirs: () => call<DefaultDirs>("default_dirs"),
   setShortcuts: (record: string | null, screenshot: string | null) => call<ShortcutsResult>("set_shortcuts", { record, screenshot }),
   listCameras: () => call<CameraInfo[]>("list_cameras"),
+  /** Shows the live camera bubble on screen, or hides it (null). */
+  cameraBubble: (options: BubbleOptions | null) => call<void>("set_camera_bubble", { options }),
   /** Whole screen or window; `null` = the primary screen. */
   screenshot: (source: SourceSel | null, cursor: boolean, dir: string) => call<Shot>("take_screenshot", { source, cursor, dir }),
   /**
