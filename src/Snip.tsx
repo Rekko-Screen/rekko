@@ -5,7 +5,7 @@
 import { createEffect, createMemo, createSignal, onCleanup, onMount, Show } from "solid-js";
 import { invoke } from "@tauri-apps/api/core";
 import { isUsable, labelPosition, rectFromPoints, sizeLabel, toPhysical, type Point, type Rect, type Size } from "./snipGeometry.ts";
-import "./snip.css";
+import "./snipOverlay.css";
 
 export default function Snip() {
   const [url, setUrl] = createSignal<string>();

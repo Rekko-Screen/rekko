@@ -3,7 +3,7 @@
 
 import { Show, createEffect, createSignal, onCleanup, type JSX } from "solid-js";
 import { cornerAlign, type PreviewFrame } from "./cameraFrame.ts";
-import { openCameraPreview } from "./cameraPreview.ts";
+import { openCameraPreview } from "./cameraStream.ts";
 
 type State = { kind: "starting" } | { kind: "live"; name: string } | { kind: "error"; message: string };
 
