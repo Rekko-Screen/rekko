@@ -47,6 +47,27 @@ npm run tauri dev
 5. Push your branch and open a pull request against `master`. Describe what changed, how you
    tested it (Windows version, GPU or CPU encoder), and link the related issue.
 
+## Versions and releases
+
+Rekko follows [Semantic Versioning](https://semver.org/). Pick the next number by the size of the
+change:
+
+- **Patch** (`0.5.0` → `0.5.1`): bug fixes and small tweaks, nothing new to learn.
+- **Minor** (`0.5.1` → `0.6.0`): new features or options, or a visible change in how something works.
+- **Major** (`0.6.0` → `1.0.0`): changes that break existing use, such as dropped options or file
+  formats that older versions can't open.
+
+A pull request that should ship sets the new version in `package.json`, `package-lock.json`,
+`src-tauri/Cargo.toml`, `src-tauri/Cargo.lock` and `src-tauri/tauri.conf.json`, and adds a
+`## [X.Y.Z] - YYYY-MM-DD` section at the top of `CHANGELOG.md`. A change that doesn't need its own
+release (docs, CI, tests) keeps the version as it is.
+
+Releases are automatic. When a push to `master` carries a version that has no `vX.Y.Z` tag yet,
+GitHub Actions builds the app, creates the tag and the release "Rekko X.Y.Z" with that version's
+changelog section as notes, attaches `Rekko_X.Y.Z_x64.exe` and `Rekko_X.Y.Z_x64_portable.zip`, and
+marks it as the latest release. CI fails when the version numbers differ between files or the
+changelog has no section for the current version.
+
 ## Checks before you open a pull request
 
 ```powershell

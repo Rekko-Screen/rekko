@@ -19,7 +19,7 @@ jobs:
     name: Windows build and tests
     runs-on: windows-latest
     permissions:
-      contents: write # publishes the release on a version tag
+      contents: write # creates the tag and the release for a new version
     steps:
       - uses: actions/checkout@v4
 
@@ -33,6 +33,19 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
+
+      - name: Check the version and the changelog
+        shell: pwsh
+        run: |
+          $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          $tauri = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
+          $cargo = (Select-String -Path src-tauri/Cargo.toml -Pattern '^version = "(.+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
+          if ($tauri -ne $version -or $cargo -ne $version) {
+            throw "Versions differ: package.json $version, tauri.conf.json $tauri, Cargo.toml $cargo."
+          }
+          if (-not (Select-String -Path CHANGELOG.md -Pattern "^## \[$([regex]::Escape($version))\]" -Quiet)) {
+            throw "CHANGELOG.md has no '## [$version]' section. Every version needs one (see CONTRIBUTING.md)."
+          }
 
       - name: Install packages
         run: npm ci
@@ -76,15 +89,29 @@ jobs:
           path: release/*
           if-no-files-found: error
 
+      # A push to master whose version has no tag yet publishes that version:
+      # the tag, the release (notes from CHANGELOG.md, marked Latest) and both
+      # files. A pushed v* tag does the same for that tag. The tag made here
+      # with the workflow's own token starts no second run.
       - name: Publish the release
-        if: startsWith(github.ref, 'refs/tags/v')
+        id: publish
+        if: github.event_name == 'push'
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           $version = "${{ steps.exe.outputs.version }}"
-          if ("${{ github.ref_name }}" -ne "v$version") {
-            throw "Tag ${{ github.ref_name }} doesn't match the app version $version."
+          $tag = "v$version"
+          if ("${{ github.ref_type }}" -eq "tag") {
+            if ("${{ github.ref_name }}" -ne $tag) {
+              throw "Tag ${{ github.ref_name }} doesn't match the app version $version."
+            }
+          } else {
+            gh api "repos/${{ github.repository }}/git/ref/tags/$tag" --silent 2>$null
+            if ($LASTEXITCODE -eq 0) {
+              "$tag already exists, so this push publishes nothing. Raise the version to publish."
+              exit 0
+            }
           }
           # Release notes: this version's section of CHANGELOG.md.
           $lines = Get-Content CHANGELOG.md
@@ -96,7 +123,6 @@ jobs:
             $notes += $line
           }
           ($notes -join "`n").Trim() | Set-Content -Encoding utf8 notes.md
-          $tag = "${{ github.ref_name }}"
           $files = @("release/${{ steps.exe.outputs.exe }}", "release/${{ steps.exe.outputs.zip }}")
           # The release may already exist when the tag was made from GitHub's
           # "Draft a new release" page: then attach the files to it, and fill in
@@ -107,7 +133,9 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw "Couldn't attach the files to release $tag." }
             if (-not $existing.body) { gh release edit $tag --notes-file notes.md }
             if (-not $existing.name) { gh release edit $tag --title "Rekko $version" }
+          } elseif ("${{ github.ref_type }}" -eq "tag") {
+            gh release create $tag @files --title "Rekko $version" --notes-file notes.md --verify-tag --latest
           } else {
-            gh release create $tag @files --title "Rekko $version" --notes-file notes.md --verify-tag
+            gh release create $tag @files --title "Rekko $version" --notes-file notes.md --target "${{ github.sha }}" --latest
           }
           if ($LASTEXITCODE -ne 0) { throw "Publishing release $tag failed." }
