@@ -12,9 +12,6 @@ use crate::recorder::ensure_com;
 /// How many recent items the list shows.
 const MAX_ITEMS: usize = 60;
 
-/// File types Rekko makes (and may list or delete).
-const EXTENSIONS: [&str; 3] = ["mp4", "m4a", "png"];
-
 #[derive(Serialize)]
 pub struct Recording {
     pub path: String,
@@ -33,12 +30,7 @@ pub fn kind_of(path: &Path) -> Option<&'static str> {
     if name.contains(".converting.") {
         return None; // a recording that is still being saved
     }
-    match path.extension()?.to_string_lossy().to_lowercase().as_str() {
-        "mp4" => Some("video"),
-        "m4a" => Some("audio"),
-        "png" => Some("screenshot"),
-        _ => None,
-    }
+    crate::formats::kind_of_ext(&path.extension()?.to_string_lossy())
 }
 
 /// Recordings and screenshots in `dirs`, newest first.
@@ -90,7 +82,8 @@ pub fn delete(paths: &[String]) -> Result<(), String> {
     let mut from: Vec<u16> = Vec::new();
     for p in paths {
         let path = Path::new(p);
-        let ours = path.extension().is_some_and(|e| EXTENSIONS.iter().any(|x| e.eq_ignore_ascii_case(x)));
+        // Only file types Rekko makes may be deleted here.
+        let ours = path.extension().is_some_and(|e| crate::formats::kind_of_ext(&e.to_string_lossy()).is_some());
         if !ours || !path.is_absolute() {
             return Err(format!("Not a recording: {p}"));
         }

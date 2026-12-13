@@ -40,10 +40,11 @@ code-signed yet: if SmartScreen warns, choose **More info → Run anyway**.
 ## Features
 
 - **Record** a whole screen, one window or a **selected area** (every screen dims and you drag
-  with the mouse) to MP4 (H.264 + AAC). A red outline marks a recorded area and stays out of
-  the video.
+  with the mouse). A red outline marks a recorded area and stays out of the video.
+- **Formats:** MP4 (H.264, default), MP4 (HEVC) or WMV for video; M4A (default), MP3, WAV, FLAC
+  or WMA for audio only. Formats this PC can't write are greyed out.
 - **Sound:** microphone, system sound or both, with microphone enhancement (rumble filter, noise
-  reduction, automatic level) and live level traces. **Audio only** records to M4A.
+  reduction, automatic level) and live level traces, or **audio only**.
 - **Camera bubble:** a round, mirrored camera picture in the corner you choose, shown live on
   screen as soon as the camera is on.
 - **Screenshots:** full screen, window or a selected area to PNG, also while recording.
@@ -52,7 +53,8 @@ code-signed yet: if SmartScreen warns, choose **More info → Run anyway**.
 - **Pause, resume and start over** while recording.
 - **Global shortcuts:** `Alt+R` start/stop, `Alt+P` screenshot; both can be changed.
 - **Recordings list:** open, show in folder, or select several and delete them.
-- **Crash-safe:** a recording stays playable even if the app or the encoder stops.
+- **Crash-safe:** an MP4 or M4A recording stays playable even if the app or the encoder stops.
+- **Settings** in icon tabs, with one button to reset them all to default.
 
 Files go to `Videos\Rekko`, `Music\Rekko` and `Pictures\Rekko`; change them in Settings.
 

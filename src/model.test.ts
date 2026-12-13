@@ -1,14 +1,18 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
+  AUDIO_FORMATS,
   DEFAULT_PREFS,
   RESOLUTIONS,
+  VIDEO_FORMATS,
   areaLabel,
   availability,
   bubbleOptions,
+  formatProblem,
   libraryFolders,
   normalizePrefs,
   recordOptions,
+  resetPrefs,
   resolutionLabel,
   screenshotSource,
   sourceExists,
@@ -186,4 +190,41 @@ test("the camera bubble shows whenever the camera is on, recording or not", () =
   assert.equal(bubbleOptions(prefs({ camera: false }), 1, screen), null);
   assert.equal(bubbleOptions(prefs({ camera: true }), 0, screen), null);
   assert.equal(bubbleOptions(prefs({ mode: "audio", camera: true }), 1, screen), null);
+});
+
+test("output formats default to MP4 and M4A and fall back when this PC can't write them", () => {
+  assert.equal(DEFAULT_PREFS.videoFormat, "mp4");
+  assert.equal(DEFAULT_PREFS.audioFormat, "m4a");
+  assert.equal(VIDEO_FORMATS[0].id, "mp4");
+  assert.equal(AUDIO_FORMATS[0].id, "m4a");
+  const o = recordOptions(prefs({ videoFormat: "wmv", audioFormat: "flac" }), screen, 1);
+  assert.equal(o.video_format, "wmv");
+  assert.equal(o.audio_format, "flac");
+  const formats = [
+    { id: "wmv" as const, ok: false, reason: "Needs the Windows Media encoders." },
+    { id: "flac" as const, ok: true, reason: null },
+  ];
+  const f = recordOptions(prefs({ videoFormat: "wmv", audioFormat: "flac" }), screen, 1, formats);
+  assert.equal(f.video_format, "mp4");
+  assert.equal(f.audio_format, "flac");
+  assert.equal(formatProblem("wmv", formats), "Needs the Windows Media encoders.");
+  assert.equal(formatProblem("flac", formats), null);
+  assert.equal(formatProblem("mp3", null), null, "unknown while checking");
+});
+
+test("saved formats are read back, bad ones become the defaults", () => {
+  assert.equal(normalizePrefs({ videoFormat: "mp4-hevc", audioFormat: "wav" }).videoFormat, "mp4-hevc");
+  assert.equal(normalizePrefs({ videoFormat: "mp4-hevc", audioFormat: "wav" }).audioFormat, "wav");
+  assert.equal(normalizePrefs({ videoFormat: "avi", audioFormat: 3 }).videoFormat, "mp4");
+  assert.equal(normalizePrefs({ videoFormat: "avi", audioFormat: 3 }).audioFormat, "m4a");
+  assert.equal(normalizePrefs({}).videoFormat, "mp4");
+});
+
+test("reset all settings keeps the default folders and the GPU finding", () => {
+  const changed = prefs({ fps: 60, mode: "audio", camera: true, videoFormat: "wmv", recordShortcut: "Ctrl+Shift+X", gpuBad: true });
+  const r = resetPrefs(changed, { video: "D:\\V", audio: "D:\\A", screenshot: "D:\\S" });
+  assert.deepEqual(r, { ...DEFAULT_PREFS, videoDir: "D:\\V", audioDir: "D:\\A", screenshotDir: "D:\\S", gpuBad: true });
+  const kept = resetPrefs(changed, null);
+  assert.equal(kept.videoDir, "V");
+  assert.equal(kept.fps, DEFAULT_PREFS.fps);
 });

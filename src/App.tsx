@@ -13,30 +13,39 @@ import {
   type AppInfo,
   type AreaSel,
   type AudioDevices,
+  type AudioFormat,
   type BubbleOptions,
   type CameraInfo,
   type Finished,
+  type FormatStatus,
   type Recording,
   type Resolution,
   type Shot,
   type SourceSel,
   type Sources,
   type Status,
+  type VideoFormat,
 } from "./api";
 import { bubbleQueue } from "./bubbleQueue.ts";
 import { LevelTrace, createLiveLevels } from "./LiveAudio";
 import {
+  AUDIO_FORMATS,
+  DEFAULT_PREFS,
   PREFS_KEY,
   RESOLUTIONS,
+  VIDEO_FORMATS,
   areaLabel,
   availability,
   bubbleOptions,
   cameraInUse,
   folderFor,
+  formatProblem,
   libraryFolders,
   normalizePrefs,
   recordOptions,
+  resetPrefs,
   resolutionLabel,
+  usableFormat,
   screenshotSource,
   sourceExists,
   type Prefs,
@@ -501,6 +510,44 @@ function ConfirmDialog(props: { req: ConfirmReq }) {
   );
 }
 
+/** A file format picker; formats this PC can't write are greyed out with the reason. */
+function FormatField<T extends VideoFormat | AudioFormat>(props: {
+  label: string;
+  formats: readonly { id: T; label: string; note: string }[];
+  value: T;
+  fallback: T;
+  status: FormatStatus[] | null | undefined;
+  onChange: (v: T) => void;
+}) {
+  const problem = () => formatProblem(props.value, props.status);
+  const fallbackLabel = () => props.formats.find((f) => f.id === props.fallback)?.label ?? props.fallback;
+  return (
+    <div class="field">
+      <span class="label">{props.label}</span>
+      <label class="select">
+        <select aria-label={props.label} value={props.value} onChange={(e) => props.onChange(e.currentTarget.value as T)}>
+          <For each={props.formats}>
+            {(f) => {
+              const why = () => formatProblem(f.id, props.status);
+              return (
+                <option value={f.id} disabled={!!why() && f.id !== props.value} title={why() ?? f.note}>
+                  {why() ? `${f.label} (not available)` : f.label}
+                </option>
+              );
+            }}
+          </For>
+        </select>
+      </label>
+      <small class="note">
+        {problem()
+          ? `${problem()} Rekko records ${fallbackLabel()} instead.`
+          : props.formats.find((f) => f.id === props.value)?.note}
+        <Show when={props.status === null}> Checking which formats work on this PC…</Show>
+      </small>
+    </div>
+  );
+}
+
 /* ---------- app ---------- */
 
 export default function App() {
@@ -611,7 +658,8 @@ export default function App() {
   const sourceDetail = createMemo(() => {
     if (audioOnly()) {
       const what = prefs.mic && prefs.system ? "Microphone and system sound" : prefs.mic ? "Microphone" : prefs.system ? "System sound" : "Nothing selected";
-      return `${what} · M4A`;
+      const fmt = AUDIO_FORMATS.find((f) => f.id === usableFormat(prefs.audioFormat, DEFAULT_PREFS.audioFormat, info()?.formats));
+      return `${what} · ${fmt?.label ?? "M4A"}`;
     }
     const s = selected();
     if (!s) return "";
@@ -702,6 +750,24 @@ export default function App() {
     }
   }
 
+  /** Puts every setting back to its default, after asking once. */
+  async function resetAll() {
+    const ok = await ask({
+      title: "Reset all settings?",
+      body: "Every setting goes back to its default, including shortcuts, formats and save folders. Your recordings are kept.",
+      ok: "Reset",
+      danger: true,
+    });
+    if (!ok) return;
+    const dirs = await api.defaultDirs().catch(() => null);
+    const next = resetPrefs({ ...prefs }, dirs);
+    setPrefs(next);
+    localStorage.setItem(PREFS_KEY, JSON.stringify(prefs));
+    setShortcutErr({ record: null, screenshot: null });
+    void applyShortcuts();
+    void api.setExcludeFromCapture(prefs.hideSelf).catch(() => false);
+  }
+
   /** Saves a new shortcut; returns why it can't be used, if so. */
   function changeShortcut(which: "record" | "screenshot", value: string): string | null {
     const other = which === "record" ? prefs.screenshotShortcut : prefs.recordShortcut;
@@ -749,7 +815,7 @@ export default function App() {
     setLast(null);
     setPhase("starting");
     try {
-      const res = await api.start(recordOptions(prefs, selected(), cameraCount()));
+      const res = await api.start(recordOptions(prefs, selected(), cameraCount(), info()?.formats));
       setDevices((d) => ({ mic: res.devices.mic ?? d.mic, system: res.devices.system ?? d.system }));
       startPolling();
     } catch (e) {
@@ -984,7 +1050,8 @@ export default function App() {
     await Promise.all([refreshSources(), refreshDevices(), refreshCameras()]);
     setInfo(await api.appInfo().catch(() => null));
     // The GPU self-test runs in the background at launch; pick up its result.
-    for (let i = 0; i < 60 && info()?.gpu_encoder?.state === "pending"; i++) {
+    // So does the output format check.
+    for (let i = 0; i < 60 && (info()?.gpu_encoder?.state === "pending" || info()?.formats === null); i++) {
       await new Promise((r) => setTimeout(r, 500));
       setInfo(await api.appInfo().catch(() => info()));
     }
@@ -1200,14 +1267,14 @@ export default function App() {
               <div class="take">
                 <div class="take-info">
                   <span class="take-name" title={lastPath(l())}>
-                    {fileName(lastPath(l())).replace(/\.(mp4|m4a|png)$/i, "")}
+                    {fileName(lastPath(l())).replace(/\.(mp4|wmv|m4a|mp3|wav|flac|wma|png)$/i, "")}
                   </span>
                   <small>
                     {(() => {
                       const item = l();
                       if (item.kind === "shot") return `Screenshot · ${item.shot.width} × ${item.shot.height} · ${formatBytes(item.shot.size_bytes)}`;
                       const t = item.take;
-                      const audio = /\.m4a$/i.test(t.path);
+                      const audio = /\.(m4a|mp3|wav|flac|wma)$/i.test(t.path);
                       return `${audio ? "Audio · " : ""}${formatTimecode(t.duration_ms).main} · ${formatBytes(t.size_bytes)}${t.parts.length > 1 ? ` · ${t.parts.length} parts` : ""}`;
                     })()}
                   </small>
@@ -1337,7 +1404,7 @@ export default function App() {
                             </span>
                           </Show>
                           <span class="item-text">
-                            <span class="take-name">{r.name.replace(/\.(mp4|m4a|png)$/i, "")}</span>
+                            <span class="take-name">{r.name.replace(/\.(mp4|wmv|m4a|mp3|wav|flac|wma|png)$/i, "")}</span>
                             <small>
                               {r.kind === "screenshot" ? "Screenshot · " : r.kind === "audio" ? "Audio · " : ""}
                               {r.duration_ms != null ? `${formatTimecode(r.duration_ms).main} · ` : ""}
@@ -1389,10 +1456,29 @@ export default function App() {
               <IconBack />
             </button>
             <h1>Settings</h1>
+            <button
+              type="button"
+              class="icon-btn head-end"
+              title="Reset all settings to default"
+              aria-label="Reset all settings to default"
+              disabled={busy()}
+              onClick={() => void resetAll()}
+            >
+              <IconRestart />
+            </button>
           </header>
           <SettingsTabs />
 
           <Section title="Recording">
+            <FormatField
+              label="Video format"
+              formats={VIDEO_FORMATS}
+              value={prefs.videoFormat}
+              fallback={DEFAULT_PREFS.videoFormat}
+              status={info()?.formats}
+              onChange={(v) => save("videoFormat", v)}
+            />
+
             <div class="field">
               <span class="label">Resolution</span>
               <label class="select">
@@ -1464,6 +1550,14 @@ export default function App() {
           </Section>
 
           <Section title="Audio">
+            <FormatField
+              label="Audio-only format"
+              formats={AUDIO_FORMATS}
+              value={prefs.audioFormat}
+              fallback={DEFAULT_PREFS.audioFormat}
+              status={info()?.formats}
+              onChange={(v) => save("audioFormat", v)}
+            />
             <ToggleRow
               icon={<IconMic />}
               label="Microphone enhancement"

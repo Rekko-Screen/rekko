@@ -1,4 +1,5 @@
-//! MP4 writer built directly on Media Foundation's `IMFSinkWriter`.
+//! Recording writer built directly on Media Foundation's `IMFSinkWriter`.
+//! It writes MP4 by default and the other formats in `formats`.
 //!
 //! Why not the `windows-capture` encoder: it drives a `MediaStreamSource` +
 //! `MediaTranscoder` pipeline that *pulls* frames through thread-pool
@@ -20,7 +21,7 @@
 use std::path::Path;
 use std::sync::OnceLock;
 
-use windows::core::{GUID, HSTRING};
+use windows::core::{Interface, GUID, HSTRING};
 use windows::Win32::Graphics::Direct3D11::{
     ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D, D3D11_BOX, D3D11_CPU_ACCESS_READ,
     D3D11_MAPPED_SUBRESOURCE, D3D11_MAP_READ, D3D11_TEXTURE2D_DESC, D3D11_USAGE_STAGING,
@@ -28,6 +29,7 @@ use windows::Win32::Graphics::Direct3D11::{
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC};
 use windows::Win32::Media::MediaFoundation::*;
 
+use crate::formats::{AudioCodec, Container, Encoding, VideoCodec, VideoFormat};
 use crate::framing::{self, Framing};
 use crate::nv12::{bgra_to_nv12, Matrix};
 use crate::scale::Scaler;
@@ -235,6 +237,8 @@ pub struct WriterConfig {
     /// False for audio-only recordings (no video stream at all).
     pub video: bool,
     pub hardware: bool,
+    /// Container and codecs (MP4 with H.264 and AAC by default).
+    pub encoding: Encoding,
 }
 
 /// Snapshot of the video stream's progress inside the sink writer.
@@ -292,6 +296,73 @@ fn video_type(subtype: &GUID, cfg: &WriterConfig) -> windows::core::Result<IMFMe
     }
 }
 
+/// The encoder's own output type for `subtype` at 48 kHz stereo with the
+/// highest bitrate up to `max_bytes` per second (MP3, WMA and FLAC encoders
+/// only accept exact types they list).
+fn listed_audio_type(subtype: &GUID, max_bytes: u32) -> Option<IMFMediaType> {
+    unsafe {
+        let list = MFTranscodeGetAudioOutputAvailableTypes(subtype, MFT_ENUM_FLAG_ALL.0 as u32, None).ok()?;
+        let mut best: Option<(u32, IMFMediaType)> = None;
+        for i in 0..list.GetElementCount().ok()? {
+            let Ok(t) = list.GetElement(i).and_then(|u| u.cast::<IMFMediaType>()) else { continue };
+            let rate = t.GetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND).unwrap_or(0);
+            let ch = t.GetUINT32(&MF_MT_AUDIO_NUM_CHANNELS).unwrap_or(0);
+            let bytes = t.GetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND).unwrap_or(0);
+            if rate != AUDIO_RATE || ch != AUDIO_CHANNELS || bytes > max_bytes {
+                continue;
+            }
+            if best.as_ref().is_none_or(|b| bytes > b.0) {
+                best = Some((bytes, t));
+            }
+        }
+        best.map(|b| b.1)
+    }
+}
+
+/// The compressed sound type for `codec` (192 kbps where it applies).
+fn audio_output(codec: AudioCodec) -> windows::core::Result<IMFMediaType> {
+    unsafe {
+        match codec {
+            AudioCodec::Aac => {
+                let out = audio_type(&MFAudioFormat_AAC)?;
+                out.SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, 24_000)?;
+                out.SetUINT32(&MF_MT_AAC_PAYLOAD_TYPE, 0)?;
+                Ok(out)
+            }
+            AudioCodec::Pcm => pcm_type(),
+            AudioCodec::Mp3 => match listed_audio_type(&MFAudioFormat_MP3, 24_000) {
+                Some(t) => Ok(t),
+                None => {
+                    let t = MFCreateMediaType()?;
+                    t.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio)?;
+                    t.SetGUID(&MF_MT_SUBTYPE, &MFAudioFormat_MP3)?;
+                    t.SetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND, AUDIO_RATE)?;
+                    t.SetUINT32(&MF_MT_AUDIO_NUM_CHANNELS, AUDIO_CHANNELS)?;
+                    t.SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, 24_000)?;
+                    Ok(t)
+                }
+            },
+            AudioCodec::Flac => match listed_audio_type(&MFAudioFormat_FLAC, u32::MAX) {
+                Some(t) => Ok(t),
+                None => audio_type(&MFAudioFormat_FLAC),
+            },
+            AudioCodec::Wma => listed_audio_type(&MFAudioFormat_WMAudioV8, 24_000)
+                .ok_or_else(|| windows::core::Error::new(MF_E_TRANSFORM_NOT_POSSIBLE_FOR_CURRENT_MEDIATYPE_COMBINATION, "no WMA encoder for 48 kHz stereo")),
+        }
+    }
+}
+
+/// 48 kHz stereo 16-bit PCM: what the audio pump delivers.
+fn pcm_type() -> windows::core::Result<IMFMediaType> {
+    unsafe {
+        let t = audio_type(&MFAudioFormat_PCM)?;
+        t.SetUINT32(&MF_MT_AUDIO_BLOCK_ALIGNMENT, AUDIO_BLOCK_ALIGN)?;
+        t.SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, AUDIO_RATE * AUDIO_BLOCK_ALIGN)?;
+        t.SetUINT32(&MF_MT_ALL_SAMPLES_INDEPENDENT, 1)?;
+        Ok(t)
+    }
+}
+
 fn audio_type(subtype: &GUID) -> windows::core::Result<IMFMediaType> {
     unsafe {
         let t = MFCreateMediaType()?;
@@ -305,10 +376,16 @@ fn audio_type(subtype: &GUID) -> windows::core::Result<IMFMediaType> {
 }
 
 impl Mp4Writer {
-    /// Creates the file and starts writing. Tries fragmented MP4 first and
-    /// falls back to regular MP4 if this Windows build can't write it.
+    /// Creates the file and starts writing. MP4 tries fragmented MP4 first
+    /// and falls back to regular MP4 if this Windows build can't write it.
     pub fn create(path: &Path, cfg: &WriterConfig) -> Result<Self, String> {
         mf_startup()?;
+        if !cfg.encoding.fragmentable() {
+            return Self::create_inner(path, cfg, false).map_err(|e| {
+                let _ = std::fs::remove_file(path);
+                format!("couldn't start the {} encoder: {e}", cfg.encoding.ext.to_uppercase())
+            });
+        }
         match Self::create_inner(path, cfg, true) {
             Ok(w) => Ok(w),
             Err(frag_err) => {
@@ -329,19 +406,38 @@ impl Mp4Writer {
             let attrs = attrs.ok_or_else(windows::core::Error::empty)?;
             attrs.SetUINT32(&MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, cfg.hardware as u32)?;
             attrs.SetUINT32(&MF_SINK_WRITER_DISABLE_THROTTLING, 1)?;
-            let container = if fragmented { MFTranscodeContainerType_FMPEG4 } else { MFTranscodeContainerType_MPEG4 };
+            let container = match cfg.encoding.container {
+                Container::Mp4 if fragmented => MFTranscodeContainerType_FMPEG4,
+                Container::Mp4 => MFTranscodeContainerType_MPEG4,
+                Container::Asf => MFTranscodeContainerType_ASF,
+                Container::Mp3 => MFTranscodeContainerType_MP3,
+                Container::Wave => MFTranscodeContainerType_WAVE,
+                Container::Flac => MFTranscodeContainerType_FLAC,
+            };
             attrs.SetGUID(&MF_TRANSCODE_CONTAINERTYPE, &container)?;
 
             let url = HSTRING::from(path.as_os_str());
             let writer = MFCreateSinkWriterFromURL(&url, None, &attrs)?;
 
-            // Video: NV12 in memory -> H.264 Main, keyframe every 2 s
-            // (also the fragment cadence of the fragmented MP4).
+            // Video: NV12 in memory -> H.264 Main (or HEVC Main, or WMV 9),
+            // keyframe every 2 s (also the fragment cadence of fragmented MP4).
+            let codec = cfg.encoding.video.unwrap_or(VideoCodec::H264);
             let video = if cfg.video {
-                let out = video_type(&MFVideoFormat_H264, cfg)?;
+                let subtype = match codec {
+                    VideoCodec::H264 => MFVideoFormat_H264,
+                    VideoCodec::Hevc => MFVideoFormat_HEVC,
+                    VideoCodec::Wmv9 => MFVideoFormat_WMV3,
+                };
+                let out = video_type(&subtype, cfg)?;
                 out.SetUINT32(&MF_MT_AVG_BITRATE, cfg.bitrate)?;
-                out.SetUINT32(&MF_MT_MPEG2_PROFILE, eAVEncH264VProfile_Main.0 as u32)?;
-                let _ = out.SetUINT32(&MF_MT_MAX_KEYFRAME_SPACING, cfg.fps * 2);
+                match codec {
+                    VideoCodec::H264 => out.SetUINT32(&MF_MT_MPEG2_PROFILE, eAVEncH264VProfile_Main.0 as u32)?,
+                    VideoCodec::Hevc => out.SetUINT32(&MF_MT_MPEG2_PROFILE, eAVEncH265VProfile_Main_420_8.0 as u32)?,
+                    VideoCodec::Wmv9 => {}
+                }
+                if codec != VideoCodec::Wmv9 {
+                    let _ = out.SetUINT32(&MF_MT_MAX_KEYFRAME_SPACING, cfg.fps * 2);
+                }
                 let video = writer.AddStream(&out)?;
 
                 let input = video_type(&MFVideoFormat_NV12, cfg)?;
@@ -353,17 +449,12 @@ impl Mp4Writer {
                 None
             };
 
-            // Audio: 48 kHz stereo 16-bit PCM -> AAC 192 kbps.
+            // Audio: 48 kHz stereo 16-bit PCM -> AAC 192 kbps (or MP3, WAV,
+            // FLAC, WMA).
             let audio = if cfg.audio {
-                let out = audio_type(&MFAudioFormat_AAC)?;
-                out.SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, 24_000)?;
-                out.SetUINT32(&MF_MT_AAC_PAYLOAD_TYPE, 0)?;
+                let out = audio_output(cfg.encoding.audio)?;
                 let idx = writer.AddStream(&out)?;
-                let input = audio_type(&MFAudioFormat_PCM)?;
-                input.SetUINT32(&MF_MT_AUDIO_BLOCK_ALIGNMENT, AUDIO_BLOCK_ALIGN)?;
-                input.SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, AUDIO_RATE * AUDIO_BLOCK_ALIGN)?;
-                input.SetUINT32(&MF_MT_ALL_SAMPLES_INDEPENDENT, 1)?;
-                writer.SetInputMediaType(idx, &input, None)?;
+                writer.SetInputMediaType(idx, &pcm_type()?, None)?;
                 Some(idx)
             } else {
                 None
@@ -577,7 +668,16 @@ pub fn remux_to_mp4(src: &Path, dst: &Path) -> Result<(), String> {
 /// encoder doesn't keep up.
 pub fn self_test(width: u32, height: u32, frames: u32, hardware: bool, path: &Path) -> Result<(), String> {
     let fps = 30;
-    let cfg = WriterConfig { width, height, fps, bitrate: 4_000_000, audio: true, video: true, hardware };
+    let cfg = WriterConfig {
+        width,
+        height,
+        fps,
+        bitrate: 4_000_000,
+        audio: true,
+        video: true,
+        hardware,
+        encoding: VideoFormat::Mp4.encoding(),
+    };
     let mut w = Mp4Writer::create(path, &cfg)?;
     let silence = vec![0u8; (AUDIO_RATE / fps * AUDIO_BLOCK_ALIGN) as usize];
     for i in 0..frames {
@@ -599,4 +699,21 @@ pub fn self_test(width: u32, height: u32, frames: u32, hardware: bool, path: &Pa
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
     w.finish(None)
+}
+
+/// Format self-test: writes a short file in `encoding` (a few small frames
+/// for video, half a second of silence for sound) and finalises it.
+pub fn format_test(encoding: Encoding, path: &Path) -> Result<(), String> {
+    let video = encoding.video.is_some();
+    let (width, height, fps) = (320, 240, 30);
+    let cfg = WriterConfig { width, height, fps, bitrate: 1_000_000, audio: true, video, hardware: true, encoding };
+    let mut w = Mp4Writer::create(path, &cfg)?;
+    let silence = vec![0u8; (AUDIO_RATE / fps * AUDIO_BLOCK_ALIGN) as usize];
+    for i in 0..15 {
+        if video {
+            w.write_video(&pattern_frame(width, height, i)?, i as i64 * HNS_PER_SEC / fps as i64)?;
+        }
+        w.write_audio(&silence)?;
+    }
+    w.finish(Some(HNS_PER_SEC / 2))
 }

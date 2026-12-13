@@ -1,7 +1,20 @@
 // Settings and the rules that decide which options can be used together.
 // Pure functions (no Tauri, no DOM) so they can be unit-tested.
 
-import type { AreaSel, BubbleOptions, CameraCorner, CameraSize, EncoderPref, RecordOptions, Resolution, SourceSel, Sources } from "./api";
+import type {
+  AreaSel,
+  AudioFormat,
+  BubbleOptions,
+  CameraCorner,
+  CameraSize,
+  EncoderPref,
+  FormatStatus,
+  RecordOptions,
+  Resolution,
+  SourceSel,
+  Sources,
+  VideoFormat,
+} from "./api";
 import { DEFAULT_SHORTCUTS, normalizeShortcut } from "./shortcuts.ts";
 
 /** Screen (video with sound) or audio only. */
@@ -33,6 +46,10 @@ export type Prefs = {
   shotShortcut: ShotKind;
   /** Microphone clean-up: noise reduction and level control. */
   micEnhance: boolean;
+  /** File format of video recordings. */
+  videoFormat: VideoFormat;
+  /** File format of audio-only recordings. */
+  audioFormat: AudioFormat;
 };
 
 /** A screenshot of the whole screen (or window), or of an area the user drags out. */
@@ -61,7 +78,38 @@ export const DEFAULT_PREFS: Prefs = {
   screenshotShortcut: DEFAULT_SHORTCUTS.screenshot,
   shotShortcut: "full",
   micEnhance: true,
+  videoFormat: "mp4",
+  audioFormat: "m4a",
 };
+
+type FormatInfo<T> = { id: T; label: string; note: string };
+
+/** Video formats, the default (plays everywhere) first. */
+export const VIDEO_FORMATS: readonly FormatInfo<VideoFormat>[] = [
+  { id: "mp4", label: "MP4 (H.264)", note: "Plays everywhere. Stays playable if the app stops while recording." },
+  { id: "mp4-hevc", label: "MP4 (HEVC)", note: "About half the size at the same quality; some older players can't open it." },
+  { id: "wmv", label: "WMV", note: "Windows Media Video, for older Windows programs. Larger files." },
+];
+
+/** Audio-only formats, the default first. */
+export const AUDIO_FORMATS: readonly FormatInfo<AudioFormat>[] = [
+  { id: "m4a", label: "M4A (AAC)", note: "Small and clear, plays everywhere." },
+  { id: "mp3", label: "MP3", note: "192 kbps, works on every device." },
+  { id: "wav", label: "WAV", note: "Uncompressed: best for editing, about 11 MB per minute." },
+  { id: "flac", label: "FLAC", note: "Lossless and about half the size of WAV." },
+  { id: "wma", label: "WMA", note: "Windows Media Audio." },
+];
+
+/** Why a format can't be used on this PC, or null if it can (or isn't checked yet). */
+export function formatProblem(id: VideoFormat | AudioFormat, formats: FormatStatus[] | null | undefined): string | null {
+  const f = formats?.find((x) => x.id === id);
+  return f && !f.ok ? f.reason || "Not available on this PC." : null;
+}
+
+/** The format a recording uses: the chosen one, or the default when this PC can't write it. */
+export function usableFormat<T extends VideoFormat | AudioFormat>(chosen: T, fallback: T, formats: FormatStatus[] | null | undefined): T {
+  return formatProblem(chosen, formats) ? fallback : chosen;
+}
 
 /** The resolution presets, largest first. */
 export const RESOLUTIONS: readonly Resolution[] = ["original", "2160", "1440", "1080", "720", "480", "360", "240", "144"];
@@ -105,6 +153,8 @@ export function normalizePrefs(raw: unknown): Prefs {
     screenshotShortcut: shortcut(o.screenshotShortcut, d.screenshotShortcut),
     shotShortcut: oneOf(o.shotShortcut, ["full", "area"] as const, d.shotShortcut),
     micEnhance: bool(o.micEnhance, d.micEnhance),
+    videoFormat: oneOf(o.videoFormat, VIDEO_FORMATS.map((f) => f.id), d.videoFormat),
+    audioFormat: oneOf(o.audioFormat, AUDIO_FORMATS.map((f) => f.id), d.audioFormat),
   };
   if (normalizeShortcut(p.recordShortcut) === normalizeShortcut(p.screenshotShortcut)) {
     p.recordShortcut = d.recordShortcut;
@@ -219,7 +269,7 @@ export function folderFor(p: Prefs, kind: "video" | "audio" | "screenshot"): str
 }
 
 /** Options sent to the recorder: only what applies to the chosen mode. */
-export function recordOptions(p: Prefs, source: SourceSel | null, cameras: number | null): RecordOptions {
+export function recordOptions(p: Prefs, source: SourceSel | null, cameras: number | null, formats?: FormatStatus[] | null): RecordOptions {
   const audio = p.mode === "audio";
   return {
     mode: p.mode,
@@ -232,6 +282,8 @@ export function recordOptions(p: Prefs, source: SourceSel | null, cameras: numbe
     output_dir: folderFor(p, audio ? "audio" : "video"),
     encoder: p.encoder,
     gpu_known_bad: p.gpuBad,
+    video_format: usableFormat(p.videoFormat, DEFAULT_PREFS.videoFormat, formats),
+    audio_format: usableFormat(p.audioFormat, DEFAULT_PREFS.audioFormat, formats),
   };
 }
 
@@ -244,4 +296,19 @@ export function libraryFolders(p: Prefs): string[] {
     seen.add(k);
     return true;
   });
+}
+
+/**
+ * Settings after "Reset all settings": every setting back to its default,
+ * except the save folders (set again to Rekko's default folders by the
+ * caller) and what Rekko learned about this PC (a GPU encoder that failed).
+ */
+export function resetPrefs(p: Prefs, dirs: { video: string; audio: string; screenshot: string } | null): Prefs {
+  return {
+    ...DEFAULT_PREFS,
+    videoDir: dirs?.video ?? p.videoDir,
+    audioDir: dirs?.audio ?? p.audioDir,
+    screenshotDir: dirs?.screenshot ?? p.screenshotDir,
+    gpuBad: p.gpuBad,
+  };
 }

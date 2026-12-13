@@ -592,6 +592,9 @@ button:disabled {
   font-size: 15px;
   font-weight: 600;
 }
+.settings-head .head-end {
+  margin-left: auto;
+}
 .field {
   display: flex;
   flex-direction: column;
