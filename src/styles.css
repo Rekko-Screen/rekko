@@ -903,7 +903,7 @@ button:disabled {
   display: none;
 }
 
-/* settings tab bar: one row, scrolls sideways when the window is narrow */
+/* settings tab bar: one row of icons that always fits, never scrolls */
 .tabs {
   flex: none;
   display: flex;
@@ -911,24 +911,20 @@ button:disabled {
   padding: 3px;
   background: var(--surface);
   border-radius: 9px;
-  overflow-x: auto;
-  scrollbar-width: none;
+  overflow: hidden;
   position: sticky;
   top: -14px;
   z-index: 1;
   box-shadow: 0 0 0 4px var(--bg);
 }
-.tabs::-webkit-scrollbar {
-  display: none;
-}
 .tabs [role="tab"] {
-  flex: 1 0 auto;
-  height: 28px;
-  padding: 0 9px;
+  flex: 1 1 0;
+  min-width: 0;
+  display: grid;
+  place-items: center;
+  height: 30px;
+  padding: 0;
   border-radius: 7px;
-  font-size: 12px;
-  font-weight: 500;
-  white-space: nowrap;
   color: var(--ink-2);
   transition: background 0.12s, color 0.12s;
 }
@@ -1022,12 +1018,7 @@ button:disabled {
 .key-field.bad {
   box-shadow: 0 0 0 1.5px var(--red) inset;
 }
-.btn.key-reset {
-  padding: 5px 10px;
-  border-radius: 7px;
-  font-size: 11.5px;
-}
-.btn.key-reset:disabled {
+.icon-btn.key-reset:disabled {
   visibility: hidden;
 }
 .key-error {

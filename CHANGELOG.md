@@ -4,6 +4,25 @@ All notable changes to Rekko are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [0.5.1] - 2026-12-13
+
+Download `Rekko_0.5.1_x64.exe` (single file) or `Rekko_0.5.1_x64_portable.zip` (unzip and run
+`Rekko.exe`). No installation needed; Windows 10 1903+ or Windows 11 (64-bit) with WebView2.
+
+### Fixed
+
+- **Select area works again**, for recording and for screenshots. Every screen dims and you drag
+  out the area with the mouse; the selected part shows at full brightness with a red border and
+  its size. Release to confirm, Esc or right-click to cancel. The overlay is now a native window
+  on each screen, so it shows at once instead of waiting for a second web page to load, and you
+  can select on any screen.
+
+### Changed
+
+- **Settings tabs are icons** (Recording, Audio, Camera, Shortcuts, Save to, About; the name shows
+  on hover) and always fit on one line.
+- **Reset** next to each shortcut is an icon button.
+
 ## [0.5.0] - 2026-12-13
 
 Download `Rekko_0.5.0_x64.exe` (single file) or `Rekko_0.5.0_x64_portable.zip` (unzip and run
@@ -119,6 +138,7 @@ with the WebView2 runtime.
 
 Last version before the changelog was started; built from source only.
 
+[0.5.1]: https://github.com/toscani-tenekeu/rekko/releases/tag/v0.5.1
 [0.5.0]: https://github.com/toscani-tenekeu/rekko/releases/tag/v0.5.0
 [0.4.0]: https://github.com/toscani-tenekeu/rekko/releases/tag/v0.4.0
 [0.3.0]: https://github.com/toscani-tenekeu/rekko/releases/tag/v0.3.0

@@ -9,7 +9,7 @@
 Record a full screen or a single window to MP4 (H.264 + AAC) with an optional camera bubble, record sound only to M4A, or take a quick PNG screenshot, in a small and fast desktop app.
 
 [![License: AGPL-3.0](https://img.shields.io/github/license/toscani-tenekeu/rekko?color=blue)](LICENSE)
-[![Version](https://img.shields.io/badge/version-0.5.0-informational)](https://github.com/toscani-tenekeu/rekko)
+[![Version](https://img.shields.io/badge/version-0.5.1-informational)](https://github.com/toscani-tenekeu/rekko)
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-0078D6?logo=windows&logoColor=white)](#requirements)
 [![Rust](https://img.shields.io/badge/Rust-1.85%2B-000000?logo=rust&logoColor=white)](https://www.rust-lang.org/)
 [![Tauri](https://img.shields.io/badge/Tauri-v2-24C8DB?logo=tauri&logoColor=white)](https://v2.tauri.app/)
@@ -81,7 +81,7 @@ loses a recording.
 - **Camera bubble:** turn the camera on to show it as a round, mirrored bubble in a corner of the
   video. Pick the camera, the corner and the size (small, medium, large) in Settings.
 - **Screenshots:** the screenshot button offers **Full screen** (or **Whole window**) and
-  **Select area**, which freezes the screen so you can drag out the part to keep. `Alt+P` takes
+  **Select area**, which dims every screen so you can drag out the part to keep with the mouse. `Alt+P` takes
   either one (the last one picked in the menu). Works while recording and in audio-only mode.
 - **Frame rate:** 15, 30 or 60 FPS.
 - **Resolution:** Original (the size of the screen, window or area), or a preset of 2160p,
@@ -157,8 +157,7 @@ and opens Recordings and Settings.
 **Record a video**
 
 1. Pick a screen or a window from the list at the top, or **Area → Select area…** to drag out a
-   part of a screen (the screen picked at the top, or the main screen; Esc or right-click
-   cancels). The area then shows in the list (for example "Area 1280 × 720 on Screen 1"), and
+   part of any screen with the mouse (every screen dims; Esc or right-click cancels). The area then shows in the list (for example "Area 1280 × 720 on Screen 1"), and
    **Select another area…** picks a new one. While recording, a thin red outline marks the area;
    it is not part of the video. The camera bubble goes in the area's corner.
 2. Turn **Microphone**, **System sound** and **Camera** on or off.
@@ -174,7 +173,7 @@ folder.
 **Take a screenshot:** click the screenshot button in the footer and choose **Full screen** (the
 screen or window picked at the top, the whole screen of a picked area; the primary screen in
 audio-only mode) or **Select area**
-(drag over the frozen screen; release to save, Esc or right-click to cancel). `Alt+P` takes a full
+(every screen dims; drag with the mouse, release to save, Esc or right-click to cancel). `Alt+P` takes a full
 screenshot, or an area if **Select area** was the last one picked in the menu. It works while
 recording and saves a `.png` in the screenshots folder. Rekko's own window is left out.
 
@@ -187,7 +186,7 @@ Files are named `Rekko YYYY-MM-DD HH-MM-SS.mp4` / `.m4a` / `.png`.
 | **Recording** | Resolution (Original or 2160p to 144p), frame rate, encoder, mouse pointer, hide Rekko in recordings |
 | **Audio** | Microphone enhancement |
 | **Camera** | Which camera, corner (↖ ↗ ↙ ↘) and size of the bubble |
-| **Shortcuts** | Click a box and press new keys; Esc cancels, Reset restores the default |
+| **Shortcuts** | Click a box and press new keys; Esc cancels, the reset icon next to it restores the default |
 | **Save to** | One folder each for videos, audio and screenshots |
 | **About** | Version, license (AGPL-3.0), GitHub link and the log file |
 
@@ -256,7 +255,7 @@ npm run tauri build -- --no-bundle # portable exe: src-tauri/target/release/rekk
 ### Tests and checks
 
 ```powershell
-# UI logic: option rules, settings, shortcuts, selection, snip geometry, meters (Node 22.6+)
+# UI logic: option rules, settings, shortcuts, selection, meters (Node 22.6+)
 npm test
 
 # TypeScript type check
@@ -303,7 +302,6 @@ rekko/
 │   ├── selection.ts          # Multi-select in Recordings (tested)
 │   ├── LiveAudio.tsx         # Live level traces (history in levels.ts, tested)
 │   ├── bubbleQueue.ts        # Keeps the on-screen camera bubble in step with Settings (tested)
-│   ├── Snip.tsx              # Select-area overlay (geometry: snipGeometry.ts, tested)
 │   ├── api.ts                # Typed wrappers around the Tauri commands
 │   ├── index.tsx             # Entry point
 │   └── styles.css
@@ -322,7 +320,8 @@ rekko/
 │   │   ├── area_outline.rs   # Outline around a recorded area (layered windows, left out of capture)
 │   │   ├── framing.rs        # Area crop, resolution presets and bitrate (unit-tested)
 │   │   ├── scale.rs          # Area-averaging downscaler for the presets (unit-tested)
-│   │   ├── snip.rs           # Area cropping and BMP for the overlay (unit-tested)
+│   │   ├── snip.rs           # Area selection geometry, dimming and cropping (unit-tested)
+│   │   ├── snip_overlay.rs   # Select-area overlay: dims every screen, drag with the mouse
 │   │   ├── mf_writer.rs      # Media Foundation MP4 writer (IMFSinkWriter) and remux
 │   │   ├── nv12.rs           # BGRA → NV12 colour conversion (unit-tested)
 │   │   ├── audio.rs          # Microphone and system sound capture, mixing, live levels

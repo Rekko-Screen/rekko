@@ -1,6 +1,6 @@
 [package]
 name = "rekko"
-version = "0.5.0"
+version = "0.5.1"
 description = "Screen recorder for Windows 10/11"
 license = "AGPL-3.0-or-later"
 repository = "https://github.com/toscani-tenekeu/rekko"
@@ -41,6 +41,8 @@ windows = { version = "0.62", features = [
     "Win32_System_Com_StructuredStorage",
     "Win32_System_Variant",
     "Win32_UI_Shell",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
 ] }
 
 [profile.release]
