@@ -24,6 +24,8 @@ mod mf_writer;
 mod nv12;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod overlay;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod pacing;
 #[cfg(windows)]
 mod recorder;
 #[cfg_attr(not(windows), allow(dead_code))]

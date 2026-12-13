@@ -446,7 +446,11 @@ button:disabled {
 }
 .foot-actions {
   display: flex;
+  align-items: center;
   gap: 2px;
+}
+.foot-left {
+  min-width: 0;
 }
 
 /* screenshot menu, opens above its button */
