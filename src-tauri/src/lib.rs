@@ -16,6 +16,8 @@ mod overlay;
 mod recorder;
 #[cfg(windows)]
 mod screenshot;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod snip;
 
 use parking_lot::Mutex;
 use serde::Serialize;
@@ -287,11 +289,11 @@ async fn list_cameras() -> Vec<camera::CameraInfo> {
     tauri::async_runtime::spawn_blocking(camera::list).await.unwrap_or_default()
 }
 
-/// Saves a PNG of a screen or window.
+/// Saves a PNG of a screen or window (`None` = the primary screen).
 #[cfg(windows)]
 #[tauri::command]
 async fn take_screenshot(
-    source: recorder::SourceSel,
+    source: Option<recorder::SourceSel>,
     cursor: bool,
     dir: String,
 ) -> Result<screenshot::Shot, String> {
@@ -403,6 +405,10 @@ pub fn run() {
         list_sources,
         list_cameras,
         take_screenshot,
+        screenshot::take_screenshot_area,
+        screenshot::snip_image,
+        screenshot::snip_ready,
+        screenshot::snip_done,
         audio_devices,
         start_recording,
         stop_recording,
