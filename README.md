@@ -74,3 +74,7 @@ both the GPU and CPU encoders, which ended recordings. v0.2.0 replaces it with
 - Monitors wider or taller than 4096 px (e.g. 5120×1440) aren't supported yet by the
   H.264 encoder path; record a window instead.
 - No pause/resume, region selection, or webcam overlay yet.
+
+## License
+
+Rekko is free software, licensed under the GNU Affero General Public License v3.0 or later. See [LICENSE](LICENSE).
