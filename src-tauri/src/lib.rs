@@ -13,6 +13,8 @@ mod camera_hub;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod dsp;
 #[cfg_attr(not(windows), allow(dead_code))]
+mod formats;
+#[cfg_attr(not(windows), allow(dead_code))]
 mod framing;
 mod hotkey;
 #[cfg(windows)]
@@ -60,6 +62,8 @@ struct AppState {
     session: Mutex<Option<Session>>,
     #[cfg(windows)]
     gpu_probe: Arc<ProbeCell>,
+    #[cfg(windows)]
+    formats: recorder::FormatsCell,
     hotkeys: Mutex<Hotkeys>,
 }
 
@@ -70,6 +74,8 @@ impl Default for AppState {
             session: Mutex::new(None),
             #[cfg(windows)]
             gpu_probe: ProbeCell::new(),
+            #[cfg(windows)]
+            formats: Default::default(),
             hotkeys: Mutex::new(Hotkeys::default()),
         }
     }
@@ -83,6 +89,9 @@ struct AppInfo {
     /// Result of the GPU encoder self-test run at startup.
     #[cfg(windows)]
     gpu_encoder: GpuProbe,
+    /// Which output formats work here; `null` while they are being checked.
+    #[cfg(windows)]
+    formats: Option<Vec<recorder::FormatStatus>>,
 }
 
 #[tauri::command]
@@ -93,6 +102,8 @@ fn app_info(state: State<'_, AppState>) -> AppInfo {
         capabilities: recorder::capabilities(),
         #[cfg(windows)]
         gpu_encoder: state.gpu_probe.get(),
+        #[cfg(windows)]
+        formats: state.formats.lock().clone(),
     }
 }
 
@@ -438,6 +449,9 @@ pub fn run() {
             // driver can't eat a recording later.
             #[cfg(windows)]
             recorder::spawn_gpu_probe(app.state::<AppState>().gpu_probe.clone());
+            // Check which output formats this PC can write (a second or two).
+            #[cfg(windows)]
+            recorder::spawn_format_probe(app.state::<AppState>().formats.clone());
             Ok(())
         });
 

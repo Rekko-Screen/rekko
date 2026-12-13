@@ -4,6 +4,31 @@ All notable changes to Rekko are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [0.6.0] - 2026-12-13
+
+Download `Rekko_0.6.0_x64.exe` (single file) or `Rekko_0.6.0_x64_portable.zip` (unzip and run
+`Rekko.exe`). No installation needed; Windows 10 1903+ or Windows 11 (64-bit) with WebView2.
+
+### Added
+
+- **Choose the file format.** Settings → Recording → **Video format**: MP4 (H.264, default),
+  MP4 (HEVC, about half the size) or WMV. Settings → Audio → **Audio-only format**: M4A (AAC,
+  default), MP3, WAV, FLAC or WMA. Everything is written by Windows' own encoders, so nothing
+  extra is installed. Rekko checks each format once at launch; one this PC can't write (for
+  example HEVC without a GPU encoder or the HEVC Video Extensions) is greyed out with the reason,
+  and a recording falls back to MP4 or M4A. Only MP4 and M4A stay playable if the app stops in
+  the middle of a recording.
+- **Reset all settings** (the round arrow at the top of Settings) puts every setting back to its
+  default, after asking once. Save folders go back to `Videos\Rekko`, `Music\Rekko` and
+  `Pictures\Rekko`; recordings are kept.
+- The recordings list shows WMV, MP3, WAV, FLAC and WMA files too.
+
+### Changed
+
+- No more underline on the screen picker after a click, or on recording names when the pointer
+  is over them. Hover highlights stay; the screen picker shows a focus ring only when reached
+  with the keyboard.
+
 ## [0.5.2] - 2026-12-13
 
 Download `Rekko_0.5.2_x64.exe` (single file) or `Rekko_0.5.2_x64_portable.zip` (unzip and run
@@ -157,6 +182,7 @@ with the WebView2 runtime.
 
 Last version before the changelog was started; built from source only.
 
+[0.6.0]: https://github.com/toscani-tenekeu/rekko/releases/tag/v0.6.0
 [0.5.2]: https://github.com/toscani-tenekeu/rekko/releases/tag/v0.5.2
 [0.5.1]: https://github.com/toscani-tenekeu/rekko/releases/tag/v0.5.1
 [0.5.0]: https://github.com/toscani-tenekeu/rekko/releases/tag/v0.5.0

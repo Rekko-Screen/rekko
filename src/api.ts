@@ -32,6 +32,12 @@ export type Levels = { mic: number; system: number };
 export type Rect = { x: number; y: number; width: number; height: number };
 export type AudioDevices = { mic: string | null; system: string | null };
 export type EncoderPref = "auto" | "gpu" | "cpu";
+/** File format of video recordings: MP4 (H.264), MP4 (HEVC) or WMV. */
+export type VideoFormat = "mp4" | "mp4-hevc" | "wmv";
+/** File format of audio-only recordings. */
+export type AudioFormat = "m4a" | "mp3" | "wav" | "flac" | "wma";
+/** Whether an output format works on this PC (checked at launch). */
+export type FormatStatus = { id: VideoFormat | AudioFormat; ok: boolean; reason: string | null };
 export type GpuProbe = { state: "pending" } | { state: "ok" } | { state: "failed"; reason: string };
 
 export type CameraCorner = "top-left" | "top-right" | "bottom-left" | "bottom-right";
@@ -54,6 +60,8 @@ export type RecordOptions = {
   output_dir: string;
   encoder: EncoderPref;
   gpu_known_bad: boolean;
+  video_format: VideoFormat;
+  audio_format: AudioFormat;
 };
 
 export type StartInfo = { path: string; devices: AudioDevices; camera: string | null; encoder: "gpu" | "cpu" };
@@ -106,6 +114,8 @@ export type AppInfo = {
   version: string;
   capabilities?: { capture_supported: boolean; cursor_toggle: boolean; border_toggle: boolean };
   gpu_encoder?: GpuProbe;
+  /** null while the formats are being checked. */
+  formats?: FormatStatus[] | null;
 };
 
 /** Error thrown by backend commands. `gpuFailed` is set when the GPU encoder was at fault. */

@@ -35,6 +35,7 @@ use windows_capture::window::Window;
 use crate::audio::{AudioDevices, AudioPump, AudioSel, Levels};
 use crate::area_outline::AreaOutline;
 use crate::camera::{self, Camera};
+use crate::formats::{AudioFormat, Encoding, VideoFormat};
 use crate::framing::{self, Area, Framing};
 use crate::mf_writer::{self, FrameReader, Mp4Writer, VideoFrame, WriterConfig, HNS_PER_SEC};
 use crate::nv12::Matrix;
@@ -236,6 +237,12 @@ pub struct RecordOptions {
     /// The GPU encoder failed on this PC before (remembered by the UI).
     #[serde(default)]
     pub gpu_known_bad: bool,
+    /// File format of video recordings (MP4 with H.264 by default).
+    #[serde(default)]
+    pub video_format: VideoFormat,
+    /// File format of audio-only recordings (M4A by default).
+    #[serde(default)]
+    pub audio_format: AudioFormat,
 }
 
 #[derive(Serialize, Clone)]
@@ -435,6 +442,67 @@ fn run_gpu_probe() -> Result<(), String> {
 }
 
 // ---------------------------------------------------------------------------
+// Output format self-test
+// ---------------------------------------------------------------------------
+
+/// Whether an output format works on this PC.
+#[derive(Serialize, Clone, Debug)]
+pub struct FormatStatus {
+    pub id: &'static str,
+    pub ok: bool,
+    /// Why it can't be used, for the UI.
+    pub reason: Option<&'static str>,
+}
+
+/// Formats found so far by `probe_formats`; `None` until it has run.
+pub type FormatsCell = Arc<Mutex<Option<Vec<FormatStatus>>>>;
+
+/// Writes a tiny file in every output format, in the background, and keeps
+/// which ones work (a missing encoder fails within a second).
+pub fn spawn_format_probe(cell: FormatsCell) {
+    std::thread::Builder::new()
+        .name("rekko-format-probe".into())
+        .spawn(move || {
+            ensure_com();
+            let tests = VideoFormat::ALL
+                .iter()
+                .map(|f| (f.id(), f.encoding(), f.missing()))
+                .chain(AudioFormat::ALL.iter().map(|f| (f.id(), f.encoding(), f.missing())));
+            let mut found = Vec::new();
+            for (id, encoding, missing) in tests {
+                let path = std::env::temp_dir().join(format!("rekko-format-test-{}-{id}.{}", std::process::id(), encoding.ext));
+                let (tx, rx) = mpsc::channel();
+                let test_path = path.clone();
+                std::thread::spawn(move || {
+                    ensure_com();
+                    let _ = tx.send(mf_writer::format_test(encoding, &test_path));
+                });
+                let result = rx
+                    .recv_timeout(Duration::from_secs(15))
+                    .unwrap_or_else(|_| Err("the encoder stopped responding".into()));
+                let result = result.and_then(|()| {
+                    if file_size(&path) > 0 {
+                        Ok(())
+                    } else {
+                        Err("the file is empty".into())
+                    }
+                });
+                let _ = std::fs::remove_file(&path);
+                if let Err(e) = &result {
+                    log::warn!("output format {id} unavailable: {e}");
+                }
+                found.push(FormatStatus { id, ok: result.is_ok(), reason: result.err().map(|_| missing) });
+            }
+            log::info!(
+                "output formats available: {}",
+                found.iter().filter(|f| f.ok).map(|f| f.id).collect::<Vec<_>>().join(", ")
+            );
+            *cell.lock() = Some(found);
+        })
+        .ok();
+}
+
+// ---------------------------------------------------------------------------
 // Source enumeration
 // ---------------------------------------------------------------------------
 
@@ -542,6 +610,8 @@ struct Plan {
     video: bool,
     camera: Option<(Corner, BubbleSize)>,
     allow_fallback: bool,
+    /// Container and codecs of the files.
+    encoding: Encoding,
 }
 
 impl Plan {
@@ -711,6 +781,7 @@ impl Shared {
             audio: self.plan.audio,
             video: true,
             hardware: self.hardware.load(Ordering::SeqCst),
+            encoding: self.plan.encoding,
         };
         *self.config.lock() = Some(cfg);
         *self.size.lock() = (w, h);
@@ -733,7 +804,16 @@ impl Shared {
     /// Audio-only mode: opens the writer right away (there are no frames).
     fn begin_audio(&self) -> Result<(), String> {
         *self.config.lock() =
-            Some(WriterConfig { width: 0, height: 0, fps: 30, bitrate: 0, audio: true, video: false, hardware: false });
+            Some(WriterConfig {
+                width: 0,
+                height: 0,
+                fps: 30,
+                bitrate: 0,
+                audio: true,
+                video: false,
+                hardware: false,
+                encoding: self.plan.encoding,
+            });
         let mut slot = self.slot.lock();
         self.open_writer(&mut slot)?;
         self.first_frame_at.lock().get_or_insert_with(Instant::now);
@@ -1287,7 +1367,8 @@ impl Session {
 
         let dir = PathBuf::from(&opts.output_dir);
         std::fs::create_dir_all(&dir).map_err(|e| format!("Can't create the folder {}: {e}", dir.display()))?;
-        let path = unique_path(&dir, if video { "mp4" } else { "m4a" });
+        let encoding = Encoding::for_recording(video, opts.video_format, opts.audio_format);
+        let path = unique_path(&dir, encoding.ext);
 
         let plan = Plan {
             dir,
@@ -1299,6 +1380,7 @@ impl Session {
             video,
             camera: camera_opts.as_ref().map(CameraOptions::bubble),
             allow_fallback,
+            encoding,
         };
         let shared = Arc::new(Shared::new(plan, hardware));
 
@@ -1353,8 +1435,8 @@ impl Session {
             .map_err(|e| e.to_string())?;
 
         log::info!(
-            "recording started: mode={:?} {:?} fps={} resolution={:?} mic={} system={} camera={:?} gpu={hardware} fallback={allow_fallback}",
-            opts.mode, source, opts.fps, opts.resolution, opts.audio.mic, opts.audio.system, camera_name
+            "recording started: mode={:?} {:?} format={:?} fps={} resolution={:?} mic={} system={} camera={:?} gpu={hardware} fallback={allow_fallback}",
+            opts.mode, source, encoding, opts.fps, opts.resolution, opts.audio.mic, opts.audio.system, camera_name
         );
         let info = StartInfo {
             path: path.to_string_lossy().into_owned(),
