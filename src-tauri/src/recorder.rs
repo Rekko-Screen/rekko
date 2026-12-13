@@ -1,5 +1,7 @@
 //! Screen/window recording: Windows Graphics Capture for frames, our own
 //! Media Foundation sink-writer pipeline (`mf_writer`) for H.264 + AAC.
+//! Also records sound alone (audio-only mode, `.m4a`) and draws the camera
+//! bubble (`camera` + `overlay`) into the video.
 //!
 //! Requires Windows 10 version 1903 (build 18362) or newer.
 //!
@@ -31,7 +33,10 @@ use windows_capture::settings::{
 use windows_capture::window::Window;
 
 use crate::audio::{AudioDevices, AudioPump, AudioSel, Levels};
+use crate::camera::Camera;
 use crate::mf_writer::{self, FrameReader, Mp4Writer, VideoFrame, WriterConfig, HNS_PER_SEC};
+use crate::nv12::Matrix;
+use crate::overlay::{self, BubbleSize, Corner, Placement, Tile};
 
 /// Largest frame dimension the H.264 Media Foundation encoders accept.
 const MAX_H264_DIM: u32 = 4096;
@@ -108,9 +113,68 @@ pub enum EncoderPref {
     Cpu,
 }
 
+/// Screen (video with sound) or audio only (microphone and/or system sound).
+#[derive(Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Mode {
+    #[default]
+    Screen,
+    Audio,
+}
+
+#[derive(Deserialize, Clone, Copy, Debug)]
+#[serde(rename_all = "kebab-case")]
+pub enum CameraCorner {
+    TopLeft,
+    TopRight,
+    BottomLeft,
+    BottomRight,
+}
+
+#[derive(Deserialize, Clone, Copy, Debug)]
+#[serde(rename_all = "lowercase")]
+pub enum CameraSize {
+    Small,
+    Medium,
+    Large,
+}
+
+/// Camera bubble drawn into the video.
+#[derive(Deserialize, Clone, Debug)]
+pub struct CameraOptions {
+    /// Device id from `list_cameras`; the first camera if missing or gone.
+    #[serde(default)]
+    pub device: Option<String>,
+    pub corner: CameraCorner,
+    pub size: CameraSize,
+}
+
+impl CameraOptions {
+    fn bubble(&self) -> (Corner, BubbleSize) {
+        let corner = match self.corner {
+            CameraCorner::TopLeft => Corner::TopLeft,
+            CameraCorner::TopRight => Corner::TopRight,
+            CameraCorner::BottomLeft => Corner::BottomLeft,
+            CameraCorner::BottomRight => Corner::BottomRight,
+        };
+        let size = match self.size {
+            CameraSize::Small => BubbleSize::Small,
+            CameraSize::Medium => BubbleSize::Medium,
+            CameraSize::Large => BubbleSize::Large,
+        };
+        (corner, size)
+    }
+}
+
 #[derive(Deserialize, Clone, Debug)]
 pub struct RecordOptions {
-    pub source: SourceSel,
+    #[serde(default)]
+    pub mode: Mode,
+    /// What to capture; not used in audio-only mode.
+    #[serde(default)]
+    pub source: Option<SourceSel>,
+    #[serde(default)]
+    pub camera: Option<CameraOptions>,
     pub fps: u32,
     pub quality: Quality,
     pub audio: AudioSel,
@@ -126,6 +190,8 @@ pub struct RecordOptions {
 pub struct StartInfo {
     pub path: String,
     pub devices: AudioDevices,
+    /// Name of the camera drawn into the video, if any.
+    pub camera: Option<String>,
     pub encoder: &'static str,
 }
 
@@ -388,7 +454,11 @@ pub struct Slot {
     pub epoch: Option<Instant>,
     /// Capture timestamp (100 ns) that corresponds to time 0.
     origin_ts: Option<i64>,
+    /// Last frame written (with the camera bubble, if any).
     last_frame: Option<VideoFrame>,
+    /// Last screen picture without the camera bubble (redrawn while the
+    /// screen is still, so the camera keeps moving).
+    last_base: Option<VideoFrame>,
     last_write: Option<Instant>,
     /// Encoded-frame count and when it last changed (stall detection).
     progress: (u64, Instant),
@@ -401,7 +471,7 @@ pub struct Slot {
 struct Retired {
     path: PathBuf,
     fragmented: bool,
-    frames: u64,
+    has_data: bool,
     done: mpsc::Receiver<Result<(), String>>,
 }
 
@@ -412,7 +482,24 @@ struct Plan {
     fps: u32,
     quality: Quality,
     audio: bool,
+    /// False in audio-only mode.
+    video: bool,
+    camera: Option<(Corner, BubbleSize)>,
     allow_fallback: bool,
+}
+
+impl Plan {
+    fn what(&self) -> &'static str {
+        if self.video {
+            "video"
+        } else {
+            "audio"
+        }
+    }
+
+    fn ext(&self) -> String {
+        self.base.extension().map(|e| e.to_string_lossy().into_owned()).unwrap_or_else(|| "mp4".into())
+    }
 }
 
 /// State shared between the capture thread, the audio pump, the ticker and the UI.
@@ -442,6 +529,9 @@ pub struct Shared {
     pause: Mutex<(Option<Instant>, Duration)>,
     /// Discarding (restart): skip converting files that are about to be deleted.
     discard: AtomicBool,
+    camera: Mutex<Option<Camera>>,
+    /// Camera bubble for the newest camera picture: (picture seq, diameter, tile).
+    tile: Mutex<Option<(u64, usize, Arc<Tile>)>>,
 }
 
 fn bitrate_for(width: u32, height: u32, fps: u32, q: Quality) -> u32 {
@@ -456,15 +546,22 @@ fn bitrate_for(width: u32, height: u32, fps: u32, q: Quality) -> u32 {
     bps.clamp(1_500_000.0, 80_000_000.0) as u32
 }
 
-fn unique_path(dir: &Path) -> PathBuf {
+/// A new file name like `Rekko 2026-12-13 11-23-37.mp4` in `dir`.
+pub fn unique_path(dir: &Path, ext: &str) -> PathBuf {
     let stamp = chrono::Local::now().format("%Y-%m-%d %H-%M-%S");
-    let mut p = dir.join(format!("Rekko {stamp}.mp4"));
+    let mut p = dir.join(format!("Rekko {stamp}.{ext}"));
     let mut n = 2;
     while p.exists() {
-        p = dir.join(format!("Rekko {stamp} ({n}).mp4"));
+        p = dir.join(format!("Rekko {stamp} ({n}).{ext}"));
         n += 1;
     }
     p
+}
+
+/// Temporary file used while a recording is converted to a regular MP4.
+fn converting_path(p: &Path) -> PathBuf {
+    let ext = p.extension().map(|e| e.to_string_lossy().into_owned()).unwrap_or_else(|| "mp4".into());
+    p.with_extension(format!("converting.{ext}"))
 }
 
 fn file_size(p: &Path) -> u64 {
@@ -488,6 +585,7 @@ impl Shared {
                 epoch: None,
                 origin_ts: None,
                 last_frame: None,
+                last_base: None,
                 last_write: None,
                 progress: (0, Instant::now()),
                 restarts: 0,
@@ -513,6 +611,8 @@ impl Shared {
             paused: AtomicBool::new(false),
             pause: Mutex::new((None, Duration::ZERO)),
             discard: AtomicBool::new(false),
+            camera: Mutex::new(None),
+            tile: Mutex::new(None),
         }
     }
 
@@ -550,6 +650,7 @@ impl Shared {
             fps: self.plan.fps,
             bitrate: bitrate_for(w, h, self.plan.fps, self.plan.quality),
             audio: self.plan.audio,
+            video: true,
             hardware: self.hardware.load(Ordering::SeqCst),
         };
         *self.config.lock() = Some(cfg);
@@ -570,16 +671,63 @@ impl Shared {
         Ok(())
     }
 
+    /// Audio-only mode: opens the writer right away (there are no frames).
+    fn begin_audio(&self) -> Result<(), String> {
+        *self.config.lock() =
+            Some(WriterConfig { width: 0, height: 0, fps: 30, bitrate: 0, audio: true, video: false, hardware: false });
+        let mut slot = self.slot.lock();
+        self.open_writer(&mut slot)?;
+        self.first_frame_at.lock().get_or_insert_with(Instant::now);
+        Ok(())
+    }
+
+    /// The camera bubble for the newest camera picture and where it goes in a
+    /// `w × h` frame. Rebuilt only when the camera delivers a new picture.
+    fn camera_tile(&self, w: u32, h: u32) -> Option<(Arc<Tile>, Placement)> {
+        let (corner, size) = self.plan.camera?;
+        let place = overlay::placement(w as usize, h as usize, corner, size)?;
+        let picture = self.camera.lock().as_ref()?.latest()?;
+        let mut cache = self.tile.lock();
+        if let Some((seq, d, tile)) = cache.as_ref() {
+            if *seq == picture.seq && *d == place.d {
+                return Some((tile.clone(), place));
+            }
+        }
+        let tile = Arc::new(overlay::build_tile(
+            &picture.bgra,
+            picture.width * 4,
+            picture.width,
+            picture.height,
+            place.d,
+            Matrix::for_height(h),
+            true,
+        )?);
+        *cache = Some((picture.seq, place.d, tile.clone()));
+        Some((tile, place))
+    }
+
+    /// `base` with the camera bubble drawn in (or `base` itself when there is
+    /// no camera picture).
+    fn with_camera(&self, base: &VideoFrame) -> VideoFrame {
+        let (w, h) = *self.size.lock();
+        let Some((tile, p)) = self.camera_tile(w, h) else { return base.clone() };
+        base.edited(w, h, |d| overlay::composite(d, w as usize, h as usize, &tile, p.x, p.y))
+            .unwrap_or_else(|e| {
+                log::warn!("camera bubble skipped: {e}");
+                base.clone()
+            })
+    }
+
     /// Closes a writer on a helper thread (it may hang if it is broken).
     fn retire(&self, writer: Mp4Writer, path: PathBuf, end: Option<i64>) {
         let (tx, rx) = mpsc::channel();
         let fragmented = writer.fragmented;
-        let frames = writer.frames_written;
+        let has_data = writer.has_data();
         std::thread::spawn(move || {
             ensure_com();
             let _ = tx.send(writer.finish(end));
         });
-        self.retired.lock().push(Retired { path, fragmented, frames, done: rx });
+        self.retired.lock().push(Retired { path, fragmented, has_data, done: rx });
     }
 
     /// Replaces a failed or stalled writer and keeps recording in a new part
@@ -601,7 +749,8 @@ impl Shared {
         } else if slot.restarts < MAX_RESTARTS {
             slot.restarts += 1;
         } else {
-            let msg = format!("The video encoder keeps failing ({reason}). Recording stopped; what was recorded is saved.");
+            let what = self.plan.what();
+            let msg = format!("The {what} encoder keeps failing ({reason}). Recording stopped; what was recorded is saved.");
             *self.error.lock() = Some(msg.clone());
             self.fatal.store(true, Ordering::SeqCst);
             return Err(msg);
@@ -610,16 +759,18 @@ impl Shared {
         // Next part file next to the first one.
         let n = self.parts.lock().len() + 1;
         let stem = self.plan.base.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-        let mut next = self.plan.dir.join(format!("{stem} (part {n}).mp4"));
+        let ext = self.plan.ext();
+        let mut next = self.plan.dir.join(format!("{stem} (part {n}).{ext}"));
         let mut k = 2;
         while next.exists() {
-            next = self.plan.dir.join(format!("{stem} (part {n}-{k}).mp4"));
+            next = self.plan.dir.join(format!("{stem} (part {n}-{k}).{ext}"));
             k += 1;
         }
         self.parts.lock().push(next);
 
         if let Err(e) = self.open_writer(slot) {
-            let msg = format!("Couldn't restart the video encoder ({e}). Recording stopped; what was recorded is saved.");
+            let what = self.plan.what();
+            let msg = format!("Couldn't restart the {what} encoder ({e}). Recording stopped; what was recorded is saved.");
             *self.error.lock() = Some(msg.clone());
             self.fatal.store(true, Ordering::SeqCst);
             return Err(msg);
@@ -637,7 +788,8 @@ impl Shared {
                  recording. The video will be saved in {parts} parts."
             )
         } else {
-            format!("The video encoder stalled at {at} and was restarted. The video will be saved in {parts} parts.")
+            let what = self.plan.what();
+            format!("The {what} encoder stalled at {at} and was restarted. The recording will be saved in {parts} parts.")
         });
         Ok(())
     }
@@ -769,6 +921,8 @@ impl GraphicsCaptureApiHandler for Handler {
                 return Ok(());
             }
         };
+        // Camera bubble: drawn on a copy, outside the lock.
+        let out = if shared.plan.camera.is_some() { shared.with_camera(&vf) } else { vf.clone() };
 
         let mut guard = shared.slot.lock();
         let slot = &mut *guard;
@@ -797,7 +951,8 @@ impl GraphicsCaptureApiHandler for Handler {
                 return Ok(());
             }
         }
-        shared.write(slot, &vf, Some(ts))?;
+        shared.write(slot, &out, Some(ts))?;
+        slot.last_base = Some(vf);
         shared.frames.fetch_add(1, Ordering::Relaxed);
         self.last_ts = Some(ts);
         Ok(())
@@ -812,11 +967,20 @@ impl GraphicsCaptureApiHandler for Handler {
 
 /// Background housekeeping: watches the encoder and keeps the video track
 /// continuous while the screen is still (capture sends no frames then).
+/// With the camera bubble on, a still screen is redrawn at the full frame
+/// rate so the camera keeps moving.
 fn ticker(shared: Arc<Shared>, stop: Arc<AtomicBool>) {
     ensure_com();
-    let mut n = 0u64;
+    let camera = shared.plan.camera.is_some();
+    let frame_interval = Duration::from_micros(1_000_000 / shared.plan.fps.max(1) as u64);
+    let (tick, repeat_after) = if camera {
+        (frame_interval.min(Duration::from_millis(100)), frame_interval)
+    } else {
+        (Duration::from_millis(100), REPEAT_AFTER)
+    };
+    let mut last_log = Instant::now();
     while !stop.load(Ordering::SeqCst) {
-        std::thread::sleep(Duration::from_millis(100));
+        std::thread::sleep(tick);
         if shared.stopping.load(Ordering::SeqCst)
             || shared.fatal.load(Ordering::SeqCst)
             || shared.paused.load(Ordering::SeqCst)
@@ -834,8 +998,8 @@ fn ticker(shared: Arc<Shared>, stop: Arc<AtomicBool>) {
             }
         }
         let stats = slot.writer.as_ref().and_then(|w| w.video_stats());
-        n += 1;
-        if n % 50 == 0 {
+        if last_log.elapsed() >= Duration::from_secs(5) {
+            last_log = Instant::now();
             log::info!(
                 "t={} captured={} dropped={} encoder={:?} gpu={}",
                 mmss(shared.elapsed()),
@@ -845,10 +1009,17 @@ fn ticker(shared: Arc<Shared>, stop: Arc<AtomicBool>) {
                 shared.hardware.load(Ordering::Relaxed)
             );
         }
+        if !shared.plan.video {
+            continue; // audio only: nothing to repeat
+        }
         let behind = stats.is_some_and(|s| s.backlog() >= shared.max_backlog());
-        let idle = slot.last_write.is_none_or(|t| t.elapsed() >= REPEAT_AFTER);
+        let idle = slot.last_write.is_none_or(|t| t.elapsed() >= repeat_after);
         if idle && !behind && !shared.closed.load(Ordering::SeqCst) {
-            if let Some(frame) = slot.last_frame.clone() {
+            let frame = match (camera, slot.last_base.as_ref()) {
+                (true, Some(base)) => Some(shared.with_camera(base)),
+                _ => slot.last_frame.clone(),
+            };
+            if let Some(frame) = frame {
                 let _ = shared.write(slot, &frame, None);
             }
         }
@@ -867,12 +1038,14 @@ pub struct Session {
     done: bool,
 }
 
-fn settings<T>(item: T, opts: &RecordOptions, flags: Arc<Shared>) -> Settings<Arc<Shared>, T>
+/// Capture settings shared by recordings and screenshots. `fps`: pace the
+/// capture to this rate (recordings); `None` for the default (screenshots).
+pub fn capture_settings<T, F>(item: T, show_cursor: bool, fps: Option<u32>, flags: F) -> Settings<F, T>
 where
     T: TryInto<windows_capture::settings::GraphicsCaptureItemType>,
 {
     let caps = capabilities();
-    let cursor = match (caps.cursor_toggle, opts.cursor) {
+    let cursor = match (caps.cursor_toggle, show_cursor) {
         (true, true) => CursorCaptureSettings::WithCursor,
         (true, false) => CursorCaptureSettings::WithoutCursor,
         (false, _) => CursorCaptureSettings::Default,
@@ -880,10 +1053,11 @@ where
     // Windows 11 lets us hide the yellow capture border; Windows 10 always
     // draws it (it is not recorded into the video).
     let border = if caps.border_toggle { DrawBorderSettings::WithoutBorder } else { DrawBorderSettings::Default };
-    let interval = if GraphicsCaptureApi::is_minimum_update_interval_supported().unwrap_or(false) {
-        MinimumUpdateIntervalSettings::Custom(Duration::from_micros(1_000_000 / opts.fps.clamp(1, 120) as u64 * 9 / 10))
-    } else {
-        MinimumUpdateIntervalSettings::Default
+    let interval = match fps {
+        Some(fps) if GraphicsCaptureApi::is_minimum_update_interval_supported().unwrap_or(false) => {
+            MinimumUpdateIntervalSettings::Custom(Duration::from_micros(1_000_000 / fps.clamp(1, 120) as u64 * 9 / 10))
+        }
+        _ => MinimumUpdateIntervalSettings::Default,
     };
 
     Settings::new(
@@ -898,7 +1072,7 @@ where
     )
 }
 
-fn parse_handle(id: &str) -> Result<usize, String> {
+pub fn parse_handle(id: &str) -> Result<usize, String> {
     id.parse::<usize>().map_err(|_| "Invalid source id".to_string())
 }
 
@@ -932,7 +1106,7 @@ fn finish_with_watchdog(writer: Mp4Writer, path: &Path, end: Option<i64>) -> Res
 /// Rewrites a finished fragmented MP4 as a regular MP4 (no re-encoding),
 /// replacing the original only once the copy is complete.
 fn convert_to_regular(path: &Path) -> Result<(), String> {
-    let tmp = path.with_extension("converting.mp4");
+    let tmp = converting_path(path);
     let _ = std::fs::remove_file(&tmp);
     let (tx, rx) = mpsc::channel();
     let (src, dst) = (path.to_path_buf(), tmp.clone());
@@ -978,13 +1152,25 @@ impl Session {
     /// CPU encoder if the GPU one fails.
     pub fn start(opts: RecordOptions, hardware: bool, allow_fallback: bool) -> Result<(Self, StartInfo), String> {
         ensure_com();
-        if !GraphicsCaptureApi::is_supported().unwrap_or(false) {
-            return Err("Screen capture needs Windows 10 version 1903 or newer. Please update Windows.".into());
-        }
+        let video = opts.mode == Mode::Screen;
+        let source = if video {
+            if !GraphicsCaptureApi::is_supported().unwrap_or(false) {
+                return Err("Screen capture needs Windows 10 version 1903 or newer. Please update Windows.".into());
+            }
+            Some(opts.source.clone().ok_or("Choose a screen or window to record.")?)
+        } else {
+            if !opts.audio.any() {
+                return Err("Turn on the microphone or system sound to record audio.".into());
+            }
+            None
+        };
+        // The GPU encoder is a video thing.
+        let (hardware, allow_fallback) = if video { (hardware, allow_fallback) } else { (false, false) };
+        let camera_opts = opts.camera.clone().filter(|_| video);
 
         let dir = PathBuf::from(&opts.output_dir);
         std::fs::create_dir_all(&dir).map_err(|e| format!("Can't create the folder {}: {e}", dir.display()))?;
-        let path = unique_path(&dir);
+        let path = unique_path(&dir, if video { "mp4" } else { "m4a" });
 
         let plan = Plan {
             dir,
@@ -992,28 +1178,45 @@ impl Session {
             fps: opts.fps.clamp(1, 120),
             quality: opts.quality,
             audio: opts.audio.any(),
+            video,
+            camera: camera_opts.as_ref().map(CameraOptions::bubble),
             allow_fallback,
         };
         let shared = Arc::new(Shared::new(plan, hardware));
 
-        // Open audio first so device errors surface before anything starts.
+        // Open the camera and audio first so device errors surface before
+        // anything starts.
+        let camera_name = match &camera_opts {
+            Some(c) => {
+                let cam = Camera::start(c.device.clone())?;
+                let name = cam.name.clone();
+                *shared.camera.lock() = Some(cam);
+                Some(name)
+            }
+            None => None,
+        };
         let audio = if opts.audio.any() { Some(AudioPump::start(opts.audio, shared.clone())?) } else { None };
         let devices = audio.as_ref().map(|a| a.devices.clone()).unwrap_or_default();
 
-        let control = match &opts.source {
-            SourceSel::Monitor { id } => {
+        let control = match &source {
+            Some(SourceSel::Monitor { id }) => {
                 let m = Monitor::from_raw_hmonitor(parse_handle(id)? as *mut _);
-                Handler::start_free_threaded(settings(m, &opts, shared.clone()))
+                Some(Handler::start_free_threaded(capture_settings(m, opts.cursor, Some(opts.fps), shared.clone())))
             }
-            SourceSel::Window { id } => {
+            Some(SourceSel::Window { id }) => {
                 let w = Window::from_raw_hwnd(parse_handle(id)? as *mut _);
                 if !w.is_valid() {
                     return Err("That window is gone. Pick it again from the list.".into());
                 }
-                Handler::start_free_threaded(settings(w, &opts, shared.clone()))
+                Some(Handler::start_free_threaded(capture_settings(w, opts.cursor, Some(opts.fps), shared.clone())))
             }
+            None => None,
         }
+        .transpose()
         .map_err(|e| format!("Couldn't start capture: {e}"))?;
+        if !video {
+            shared.begin_audio().map_err(|e| format!("Couldn't start the audio encoder: {e}"))?;
+        }
 
         let stop = Arc::new(AtomicBool::new(false));
         let ticker = std::thread::Builder::new()
@@ -1025,15 +1228,22 @@ impl Session {
             .map_err(|e| e.to_string())?;
 
         log::info!(
-            "recording started: {:?} fps={} quality={:?} mic={} system={} gpu={hardware} fallback={allow_fallback}",
-            opts.source, opts.fps, opts.quality, opts.audio.mic, opts.audio.system
+            "recording started: mode={:?} {:?} fps={} quality={:?} mic={} system={} camera={:?} gpu={hardware} fallback={allow_fallback}",
+            opts.mode, source, opts.fps, opts.quality, opts.audio.mic, opts.audio.system, camera_name
         );
-        let info = StartInfo { path: path.to_string_lossy().into_owned(), devices, encoder: encoder_label(hardware) };
-        Ok((Self { control: Some(control), audio, ticker: Some((stop, ticker)), shared, done: false }, info))
+        let info = StartInfo {
+            path: path.to_string_lossy().into_owned(),
+            devices,
+            camera: camera_name,
+            encoder: encoder_label(hardware),
+        };
+        Ok((Self { control, audio, ticker: Some((stop, ticker)), shared, done: false }, info))
     }
 
     pub fn status(&self) -> Status {
-        let finished = self.control.as_ref().is_none_or(|c| c.is_finished()) || self.shared.fatal.load(Ordering::SeqCst);
+        // Audio-only recordings have no capture to end.
+        let capture_ended = self.shared.plan.video && self.control.as_ref().is_none_or(|c| c.is_finished());
+        let finished = capture_ended || self.shared.fatal.load(Ordering::SeqCst);
         let started = *self.shared.first_frame_at.lock();
         let (width, height) = *self.shared.size.lock();
         let parts = self.shared.parts.lock().clone();
@@ -1058,7 +1268,10 @@ impl Session {
             height,
             path: parts.last().map(|p| p.to_string_lossy().into_owned()),
             error,
-            notice: self.shared.notice.lock().clone(),
+            notice: self.shared.notice.lock().clone().or_else(|| {
+                let err = self.shared.camera.lock().as_ref()?.error()?;
+                Some(format!("The camera stopped, so the rest of the video has no camera bubble ({err})."))
+            }),
             encoder: encoder_label(self.shared.hardware.load(Ordering::SeqCst)),
             mic_level: Levels::get(&self.shared.levels.mic),
             system_level: Levels::get(&self.shared.levels.system),
@@ -1109,7 +1322,7 @@ impl Session {
         let _ = self.shutdown();
         for p in parts {
             let _ = std::fs::remove_file(&p);
-            let _ = std::fs::remove_file(p.with_extension("converting.mp4"));
+            let _ = std::fs::remove_file(converting_path(&p));
         }
         log::info!("recording discarded");
     }
@@ -1137,6 +1350,8 @@ impl Session {
         if let Some(a) = self.audio.take() {
             a.stop();
         }
+        let camera = shared.camera.lock().take();
+        drop(camera);
 
         // 2. Close the current file (the last frame is repeated up to "now").
         let duration_ms = shared.elapsed().as_millis() as u64;
@@ -1152,25 +1367,25 @@ impl Session {
         let mut convert: Vec<PathBuf> = Vec::new();
         if let Some(w) = writer {
             let fragmented = w.fragmented;
-            let frames = w.frames_written;
+            let has_data = w.has_data();
             match finish_with_watchdog(w, &current, epoch.map(|e| hns(e.elapsed()))) {
                 Ok(()) => {
-                    current_ok = frames > 0;
+                    current_ok = has_data;
                     if fragmented && current_ok {
                         convert.push(current.clone());
                     }
                 }
                 Err(e) => {
                     log::warn!("finalise failed: {e}");
-                    if fragmented && frames > 0 && file_size(&current) >= MIN_KEEP_BYTES {
+                    if fragmented && has_data && file_size(&current) >= MIN_KEEP_BYTES {
                         current_ok = true;
-                        warning = Some(
-                            "The video was saved, but the encoder didn't close the file cleanly, so the last \
-                             few seconds may be missing."
-                                .to_string(),
-                        );
+                        warning = Some(format!(
+                            "The {} was saved, but the encoder didn't close the file cleanly, so the last \
+                             few seconds may be missing.",
+                            if shared.plan.video { "video" } else { "recording" }
+                        ));
                     } else {
-                        *shared.error.lock() = Some(format!("Couldn't save the video: {e}"));
+                        *shared.error.lock() = Some(format!("Couldn't save the recording: {e}"));
                     }
                 }
             }
@@ -1189,7 +1404,7 @@ impl Session {
         for r in retired {
             let wait = deadline.saturating_duration_since(Instant::now());
             let ok = matches!(r.done.recv_timeout(wait), Ok(Ok(())));
-            let usable = r.frames > 0 && (ok || (r.fragmented && file_size(&r.path) >= MIN_KEEP_BYTES));
+            let usable = r.has_data && (ok || (r.fragmented && file_size(&r.path) >= MIN_KEEP_BYTES));
             if usable && ok && r.fragmented {
                 convert.push(r.path.clone());
             }
@@ -1217,7 +1432,11 @@ impl Session {
         let hardware = shared.hardware.load(Ordering::SeqCst);
         let Some(last) = keep.last().cloned() else {
             let message = shared.error.lock().clone().unwrap_or_else(|| {
-                "Nothing was captured. If you picked a window, make sure it isn't minimised.".into()
+                if shared.plan.video {
+                    "Nothing was captured. If you picked a window, make sure it isn't minimised.".into()
+                } else {
+                    "Nothing was recorded.".into()
+                }
             });
             return Err(StopError { message, gpu_failed: gpu_failed || hardware });
         };

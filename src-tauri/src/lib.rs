@@ -1,14 +1,21 @@
 #[cfg(windows)]
 mod audio;
 #[cfg(windows)]
+mod camera;
+mod hotkey;
+#[cfg(windows)]
 mod library;
 mod logger;
 #[cfg(windows)]
 mod mf_writer;
-#[cfg(windows)]
+#[cfg_attr(not(windows), allow(dead_code))]
 mod nv12;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod overlay;
 #[cfg(windows)]
 mod recorder;
+#[cfg(windows)]
+mod screenshot;
 
 use parking_lot::Mutex;
 use serde::Serialize;
@@ -21,14 +28,19 @@ use recorder::{EncoderPref, Finished, GpuProbe, ProbeCell, RecordOptions, Sessio
 #[cfg(windows)]
 use std::sync::Arc;
 
-pub const HOTKEY_LABEL: &str = "Ctrl+Shift+F9";
+/// The global shortcuts currently registered.
+#[derive(Default)]
+struct Hotkeys {
+    record: Option<Shortcut>,
+    screenshot: Option<Shortcut>,
+}
 
 struct AppState {
     #[cfg(windows)]
     session: Mutex<Option<Session>>,
     #[cfg(windows)]
     gpu_probe: Arc<ProbeCell>,
-    hotkey_ok: Mutex<bool>,
+    hotkeys: Mutex<Hotkeys>,
 }
 
 impl Default for AppState {
@@ -38,7 +50,7 @@ impl Default for AppState {
             session: Mutex::new(None),
             #[cfg(windows)]
             gpu_probe: ProbeCell::new(),
-            hotkey_ok: Mutex::new(false),
+            hotkeys: Mutex::new(Hotkeys::default()),
         }
     }
 }
@@ -46,8 +58,6 @@ impl Default for AppState {
 #[derive(Serialize)]
 struct AppInfo {
     version: &'static str,
-    hotkey: &'static str,
-    hotkey_registered: bool,
     #[cfg(windows)]
     capabilities: recorder::Capabilities,
     /// Result of the GPU encoder self-test run at startup.
@@ -59,8 +69,6 @@ struct AppInfo {
 fn app_info(state: State<'_, AppState>) -> AppInfo {
     AppInfo {
         version: env!("CARGO_PKG_VERSION"),
-        hotkey: HOTKEY_LABEL,
-        hotkey_registered: *state.hotkey_ok.lock(),
         #[cfg(windows)]
         capabilities: recorder::capabilities(),
         #[cfg(windows)]
@@ -68,14 +76,116 @@ fn app_info(state: State<'_, AppState>) -> AppInfo {
     }
 }
 
+/// Default save folders: Videos\Rekko, Music\Rekko and Pictures\Rekko.
+#[derive(Serialize)]
+struct DefaultDirs {
+    video: String,
+    audio: String,
+    screenshot: String,
+}
+
 #[tauri::command]
-fn default_output_dir(app: AppHandle) -> Result<String, String> {
-    let base = app
-        .path()
-        .video_dir()
-        .or_else(|_| app.path().home_dir())
-        .map_err(|e| e.to_string())?;
-    Ok(base.join("Rekko").to_string_lossy().into_owned())
+fn default_dirs(app: AppHandle) -> Result<DefaultDirs, String> {
+    let paths = app.path();
+    let home = paths.home_dir().map_err(|e| e.to_string())?;
+    let rekko = |dir: tauri::Result<std::path::PathBuf>| {
+        dir.unwrap_or_else(|_| home.clone()).join("Rekko").to_string_lossy().into_owned()
+    };
+    Ok(DefaultDirs {
+        video: rekko(paths.video_dir()),
+        audio: rekko(paths.audio_dir()),
+        screenshot: rekko(paths.picture_dir()),
+    })
+}
+
+/// Turns a validated shortcut into a global-shortcut key.
+fn to_shortcut(combo: &hotkey::Combo) -> Option<Shortcut> {
+    macro_rules! keys {
+        ($key:expr; $($name:literal => $code:ident),* $(,)?) => {
+            match $key { $($name => Code::$code,)* _ => return None }
+        };
+    }
+    let code = keys!(combo.key.as_str();
+        "A" => KeyA, "B" => KeyB, "C" => KeyC, "D" => KeyD, "E" => KeyE, "F" => KeyF, "G" => KeyG,
+        "H" => KeyH, "I" => KeyI, "J" => KeyJ, "K" => KeyK, "L" => KeyL, "M" => KeyM, "N" => KeyN,
+        "O" => KeyO, "P" => KeyP, "Q" => KeyQ, "R" => KeyR, "S" => KeyS, "T" => KeyT, "U" => KeyU,
+        "V" => KeyV, "W" => KeyW, "X" => KeyX, "Y" => KeyY, "Z" => KeyZ,
+        "0" => Digit0, "1" => Digit1, "2" => Digit2, "3" => Digit3, "4" => Digit4,
+        "5" => Digit5, "6" => Digit6, "7" => Digit7, "8" => Digit8, "9" => Digit9,
+        "F1" => F1, "F2" => F2, "F3" => F3, "F4" => F4, "F5" => F5, "F6" => F6, "F7" => F7, "F8" => F8,
+        "F9" => F9, "F10" => F10, "F11" => F11, "F12" => F12, "F13" => F13, "F14" => F14, "F15" => F15,
+        "F16" => F16, "F17" => F17, "F18" => F18, "F19" => F19, "F20" => F20, "F21" => F21, "F22" => F22,
+        "F23" => F23, "F24" => F24,
+        "Space" => Space, "PrintScreen" => PrintScreen, "Insert" => Insert, "Delete" => Delete,
+        "Home" => Home, "End" => End, "PageUp" => PageUp, "PageDown" => PageDown,
+        "Up" => ArrowUp, "Down" => ArrowDown, "Left" => ArrowLeft, "Right" => ArrowRight,
+    );
+    let mut mods = Modifiers::empty();
+    if combo.ctrl {
+        mods |= Modifiers::CONTROL;
+    }
+    if combo.alt {
+        mods |= Modifiers::ALT;
+    }
+    if combo.shift {
+        mods |= Modifiers::SHIFT;
+    }
+    Some(Shortcut::new((!mods.is_empty()).then_some(mods), code))
+}
+
+/// Result of registering one shortcut.
+#[derive(Serialize)]
+struct ShortcutResult {
+    ok: bool,
+    /// Why it didn't work (bad shortcut, or another app already uses it).
+    error: Option<String>,
+}
+
+#[derive(Serialize)]
+struct ShortcutsResult {
+    record: ShortcutResult,
+    screenshot: ShortcutResult,
+}
+
+/// Replaces the global shortcuts. `None` turns one off (the UI does that
+/// while the user types a new one in Settings).
+#[tauri::command]
+fn set_shortcuts(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    record: Option<String>,
+    screenshot: Option<String>,
+) -> ShortcutsResult {
+    let gs = app.global_shortcut();
+    let mut keys = state.hotkeys.lock();
+    for old in [keys.record.take(), keys.screenshot.take()].into_iter().flatten() {
+        let _ = gs.unregister(old);
+    }
+    let register = |text: Option<String>, other: Option<Shortcut>| -> (Option<Shortcut>, ShortcutResult) {
+        let Some(text) = text else { return (None, ShortcutResult { ok: true, error: None }) };
+        let shortcut = match hotkey::parse(&text) {
+            Ok(combo) => match to_shortcut(&combo) {
+                Some(s) => s,
+                None => return (None, ShortcutResult { ok: false, error: Some(format!("{text} can't be used.")) }),
+            },
+            Err(e) => return (None, ShortcutResult { ok: false, error: Some(e) }),
+        };
+        if other == Some(shortcut) {
+            return (None, ShortcutResult { ok: false, error: Some("Both shortcuts are the same.".into()) });
+        }
+        match gs.register(shortcut) {
+            Ok(()) => (Some(shortcut), ShortcutResult { ok: true, error: None }),
+            Err(e) => {
+                log::warn!("couldn't register {text}: {e}");
+                (None, ShortcutResult { ok: false, error: Some(format!("{text} is already used by another app.")) })
+            }
+        }
+    };
+    let (rec, record) = register(record, None);
+    let (shot, screenshot) = register(screenshot, rec);
+    keys.record = rec;
+    keys.screenshot = shot;
+    ShortcutsResult { record, screenshot }
 }
 
 #[cfg(windows)]
@@ -166,8 +276,28 @@ async fn discard_recording(app: AppHandle) -> Result<(), String> {
 
 #[cfg(windows)]
 #[tauri::command]
-async fn list_recordings(dir: String) -> Vec<library::Recording> {
-    tauri::async_runtime::spawn_blocking(move || library::list(&dir)).await.unwrap_or_default()
+async fn list_recordings(dirs: Vec<String>) -> Vec<library::Recording> {
+    tauri::async_runtime::spawn_blocking(move || library::list(&dirs)).await.unwrap_or_default()
+}
+
+/// Cameras for the camera bubble.
+#[cfg(windows)]
+#[tauri::command]
+async fn list_cameras() -> Vec<camera::CameraInfo> {
+    tauri::async_runtime::spawn_blocking(camera::list).await.unwrap_or_default()
+}
+
+/// Saves a PNG of a screen or window.
+#[cfg(windows)]
+#[tauri::command]
+async fn take_screenshot(
+    source: recorder::SourceSel,
+    cursor: bool,
+    dir: String,
+) -> Result<screenshot::Shot, String> {
+    tauri::async_runtime::spawn_blocking(move || screenshot::take(source, cursor, &dir))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[cfg(windows)]
@@ -233,25 +363,31 @@ fn set_exclude_from_capture(app: AppHandle, exclude: bool) -> bool {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     logger::init();
-    let hotkey = Shortcut::new(Some(Modifiers::CONTROL | Modifiers::SHIFT), Code::F9);
 
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
-                .with_handler(move |app, shortcut, event| {
-                    if shortcut == &hotkey && event.state() == ShortcutState::Pressed {
-                        // The UI owns the settings, so let it decide start vs stop.
+                .with_handler(|app, shortcut, event| {
+                    if event.state() != ShortcutState::Pressed {
+                        return;
+                    }
+                    // The UI owns the settings, so it decides what to do.
+                    let keys = app.state::<AppState>();
+                    let keys = keys.hotkeys.lock();
+                    if keys.record.as_ref() == Some(shortcut) {
                         let _ = app.emit("hotkey-toggle", ());
+                    } else if keys.screenshot.as_ref() == Some(shortcut) {
+                        let _ = app.emit("hotkey-screenshot", ());
                     }
                 })
                 .build(),
         )
         .manage(AppState::default())
         .setup(move |app| {
-            let ok = app.global_shortcut().register(hotkey).is_ok();
-            *app.state::<AppState>().hotkey_ok.lock() = ok;
+            // Shortcuts are registered by the UI (set_shortcuts) once it has
+            // loaded the user's settings.
             // Check the GPU encoder in the background (takes ~1 s) so a broken
             // driver can't eat a recording later.
             #[cfg(windows)]
@@ -262,8 +398,11 @@ pub fn run() {
     #[cfg(windows)]
     let builder = builder.invoke_handler(tauri::generate_handler![
         app_info,
-        default_output_dir,
+        default_dirs,
+        set_shortcuts,
         list_sources,
+        list_cameras,
+        take_screenshot,
         audio_devices,
         start_recording,
         stop_recording,
@@ -280,7 +419,8 @@ pub fn run() {
     #[cfg(not(windows))]
     let builder = builder.invoke_handler(tauri::generate_handler![
         app_info,
-        default_output_dir,
+        default_dirs,
+        set_shortcuts,
         open_path,
         reveal_path,
         open_log_folder,

@@ -56,9 +56,12 @@ cargo clippy
 cargo test
 
 # from the repository root
-npx tsc --noEmit
+npm test
+npm run check
 npm run tauri build
 ```
+
+GitHub Actions runs the tests, the type check and a Windows build on every pull request.
 
 Please also test your change by hand in `npm run tauri dev`, ideally with both a screen and a
 window as the source, and with audio on.
@@ -69,7 +72,9 @@ window as the source, and with audio on.
   `#[cfg(windows)]`, like the existing modules. Explain *why* in comments for anything non-obvious,
   especially around Media Foundation, COM and threading.
 - **TypeScript / SolidJS:** keep the code type-safe (`strict` is on) and match the existing style.
-- **Tests:** add unit tests for pure logic where you can (see `src-tauri/src/nv12.rs`).
+- **Tests:** add unit tests for pure logic where you can (see `src-tauri/src/overlay.rs`,
+  `src-tauri/src/hotkey.rs`, `src/model.test.ts` and `src/shortcuts.test.ts`). Rules about which
+  options can be used together belong in `src/model.ts`.
 - **Vendored code:** changes to `src-tauri/vendor/windows-capture` must be marked with a
   `REKKO PATCH` comment and described in that folder's README.
 - **Dependencies:** avoid adding new ones unless they are clearly needed, and say why in the pull

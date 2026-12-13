@@ -740,3 +740,118 @@ button:disabled {
 .btn.danger:hover {
   background: #ff5a4f;
 }
+
+/* ---------- settings sections (0.3) ---------- */
+
+.section {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.section + .section,
+.section + .row.plain {
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+}
+.section-title {
+  margin: 0;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--ink-3);
+}
+.section-title + .note {
+  margin-top: -6px;
+}
+.section.off > :not(.section-title):not(.note) {
+  opacity: 0.45;
+}
+.note.bad {
+  color: var(--red);
+}
+.banner.ok {
+  color: var(--green);
+}
+
+/* camera picker in settings */
+.select {
+  position: relative;
+  display: flex;
+  background: var(--surface);
+  border-radius: 9px;
+}
+.select select {
+  flex: 1;
+  min-width: 0;
+  height: 36px;
+  padding: 0 28px 0 12px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  appearance: none;
+  cursor: pointer;
+}
+.select::after {
+  content: "";
+  position: absolute;
+  right: 12px;
+  top: 50%;
+  width: 6px;
+  height: 6px;
+  margin-top: -5px;
+  border: solid var(--ink-3);
+  border-width: 0 1.6px 1.6px 0;
+  transform: rotate(45deg);
+  pointer-events: none;
+}
+.select select:disabled {
+  cursor: default;
+}
+.select option {
+  background: var(--surface-2);
+}
+
+/* shortcut boxes */
+.key-row {
+  display: grid;
+  grid-template-columns: 1fr auto auto;
+  align-items: center;
+  gap: 6px 10px;
+}
+.key-label {
+  font-weight: 500;
+}
+.key-field {
+  min-width: 112px;
+  height: 32px;
+  padding: 0 12px;
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--ink);
+  font-family: var(--mono);
+  font-size: 11.5px;
+  transition: background 0.12s, box-shadow 0.12s;
+}
+.key-field:hover {
+  background: var(--surface-2);
+}
+.key-field.active {
+  background: var(--surface-2);
+  box-shadow: 0 0 0 1.5px var(--ink-3) inset;
+  color: var(--ink-2);
+}
+.key-field.bad {
+  box-shadow: 0 0 0 1.5px var(--red) inset;
+}
+.key-reset {
+  font-size: 11.5px;
+}
+.key-reset:disabled {
+  visibility: hidden;
+}
+.key-error {
+  grid-column: 1 / -1;
+}
