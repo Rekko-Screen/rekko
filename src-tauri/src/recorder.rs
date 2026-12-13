@@ -33,7 +33,7 @@ use windows_capture::settings::{
 use windows_capture::window::Window;
 
 use crate::audio::{AudioDevices, AudioPump, AudioSel, Levels};
-use crate::camera::Camera;
+use crate::camera::{self, Camera};
 use crate::mf_writer::{self, FrameReader, Mp4Writer, VideoFrame, WriterConfig, HNS_PER_SEC};
 use crate::nv12::Matrix;
 use crate::overlay::{self, BubbleSize, Corner, Placement, Tile};
@@ -529,7 +529,9 @@ pub struct Shared {
     pause: Mutex<(Option<Instant>, Duration)>,
     /// Discarding (restart): skip converting files that are about to be deleted.
     discard: AtomicBool,
-    camera: Mutex<Option<Camera>>,
+    /// Shared with the live preview (see `camera::shared`): dropping it
+    /// stops the camera only if the preview isn't using it.
+    camera: Mutex<Option<Arc<Camera>>>,
     /// Camera bubble for the newest camera picture: (picture seq, diameter, tile).
     tile: Mutex<Option<(u64, usize, Arc<Tile>)>>,
 }
@@ -1185,10 +1187,10 @@ impl Session {
         let shared = Arc::new(Shared::new(plan, hardware));
 
         // Open the camera and audio first so device errors surface before
-        // anything starts.
+        // anything starts. A camera already open for the preview is reused.
         let camera_name = match &camera_opts {
             Some(c) => {
-                let cam = Camera::start(c.device.clone())?;
+                let cam = camera::shared(c.device.clone())?;
                 let name = cam.name.clone();
                 *shared.camera.lock() = Some(cam);
                 Some(name)

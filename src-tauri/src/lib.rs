@@ -3,6 +3,12 @@ mod audio;
 #[cfg(windows)]
 mod camera;
 #[cfg_attr(not(windows), allow(dead_code))]
+mod camera_frame;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod camera_hub;
+#[cfg(windows)]
+mod camera_preview;
+#[cfg_attr(not(windows), allow(dead_code))]
 mod dsp;
 mod hotkey;
 #[cfg(windows)]
@@ -419,6 +425,9 @@ pub fn run() {
         set_shortcuts,
         list_sources,
         list_cameras,
+        camera_preview::camera_preview_start,
+        camera_preview::camera_preview_stop,
+        camera_preview::camera_preview_ack,
         take_screenshot,
         audio_devices,
         set_audio_preview,
@@ -456,6 +465,8 @@ pub fn run() {
                 if let Some(session) = _app.state::<AppState>().session.lock().take() {
                     let _ = session.stop();
                 }
+                #[cfg(windows)]
+                camera_preview::shutdown();
             }
         });
 }

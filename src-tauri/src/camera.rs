@@ -1,7 +1,8 @@
 //! Webcam capture for the camera bubble, with Media Foundation's source
 //! reader. A background thread keeps the newest picture (BGRA, top-down);
 //! the recorder scales it into a round tile (`overlay.rs`) and blends it
-//! into each frame.
+//! into each frame. The live preview (`camera_preview.rs`) and the recorder
+//! share one running camera through [`shared`].
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
@@ -15,6 +16,7 @@ use windows::core::{Interface, GUID, PWSTR};
 use windows::Win32::Media::MediaFoundation::*;
 use windows::Win32::System::Com::CoTaskMemFree;
 
+use crate::camera_hub::{Device, Hub};
 use crate::mf_writer::mf_startup;
 use crate::recorder::ensure_com;
 
@@ -114,8 +116,8 @@ fn choose_native_type(reader: &IMFSourceReader) -> Option<IMFMediaType> {
         let (w, h) = unpack(size);
         let pixels = w as u64 * h as u64;
         let fps = unsafe { t.GetUINT64(&MF_MT_FRAME_RATE) }
-            .map(|r| unpack(r))
-            .map(|(n, d)| if d == 0 { 0 } else { n / d })
+            .map(unpack)
+            .map(|(n, d)| n.checked_div(d).unwrap_or(0))
             .unwrap_or(0);
         if pixels == 0 || pixels > MAX_PIXELS || fps < 10 {
             continue;
@@ -137,7 +139,8 @@ struct Reader {
 }
 
 impl Reader {
-    fn open(id: Option<&str>) -> Result<(Self, String), String> {
+    /// Opens the camera; also returns its name and device id.
+    fn open(id: Option<&str>) -> Result<(Self, CameraInfo), String> {
         mf_startup()?;
         let all = devices().map_err(|e| friendly(&e))?;
         let activate = all
@@ -145,7 +148,8 @@ impl Reader {
             .find(|a| id.is_some_and(|id| info(a).is_some_and(|i| i.id == id)))
             .or_else(|| all.first())
             .ok_or("no camera found. Plug one in or turn the camera off.")?;
-        let name = info(activate).map(|i| i.name).unwrap_or_else(|| "Camera".into());
+        let opened = info(activate).unwrap_or_else(|| CameraInfo { id: String::new(), name: "Camera".into() });
+        let name = opened.name.clone();
         unsafe {
             let source: IMFMediaSource = activate.ActivateObject().map_err(|e| friendly(&e))?;
             let mut attrs: Option<IMFAttributes> = None;
@@ -169,7 +173,7 @@ impl Reader {
             let mut r = Reader { reader, source, width: 0, height: 0, stride: 0 };
             r.read_format().map_err(|e| friendly(&e))?;
             log::info!("camera \"{name}\" opened at {}x{}", r.width, r.height);
-            Ok((r, name))
+            Ok((r, opened))
         }
     }
 
@@ -250,6 +254,8 @@ pub struct Camera {
     latest: Arc<Mutex<Option<Arc<Picture>>>>,
     error: Arc<Mutex<Option<String>>>,
     pub name: String,
+    /// Device id it was opened with (empty if Windows didn't say).
+    pub id: String,
 }
 
 impl Camera {
@@ -259,7 +265,7 @@ impl Camera {
         let stop = Arc::new(AtomicBool::new(false));
         let latest: Arc<Mutex<Option<Arc<Picture>>>> = Arc::new(Mutex::new(None));
         let error = Arc::new(Mutex::new(None));
-        let (init_tx, init_rx) = mpsc::sync_channel::<Result<String, String>>(1);
+        let (init_tx, init_rx) = mpsc::sync_channel::<Result<CameraInfo, String>>(1);
 
         let handle = std::thread::Builder::new()
             .name("rekko-camera".into())
@@ -268,8 +274,8 @@ impl Camera {
                 move || {
                     ensure_com();
                     let mut reader = match Reader::open(id.as_deref()) {
-                        Ok((r, name)) => {
-                            let _ = init_tx.send(Ok(name));
+                        Ok((r, opened)) => {
+                            let _ = init_tx.send(Ok(opened));
                             r
                         }
                         Err(e) => {
@@ -299,7 +305,7 @@ impl Camera {
             .map_err(|e| format!("Couldn't start the camera thread: {e}"))?;
 
         match init_rx.recv_timeout(Duration::from_secs(10)) {
-            Ok(Ok(name)) => Ok(Self { stop, handle: Some(handle), latest, error, name }),
+            Ok(Ok(opened)) => Ok(Self { stop, handle: Some(handle), latest, error, name: opened.name, id: opened.id }),
             Ok(Err(e)) => {
                 let _ = handle.join();
                 Err(format!("Camera: {e}"))
@@ -318,6 +324,11 @@ impl Camera {
     /// Set when the camera stopped during the recording.
     pub fn error(&self) -> Option<String> {
         self.error.lock().clone()
+    }
+
+    /// Still delivering pictures.
+    pub fn is_running(&self) -> bool {
+        self.error.lock().is_none() && self.handle.as_ref().is_some_and(|h| !h.is_finished())
     }
 
     fn halt(&mut self) {
@@ -340,4 +351,27 @@ impl Drop for Camera {
     fn drop(&mut self) {
         self.halt();
     }
+}
+
+impl Device for Camera {
+    fn alive(&self) -> bool {
+        self.is_running()
+    }
+    fn resolved_id(&self) -> Option<&str> {
+        (!self.id.is_empty()).then_some(self.id.as_str())
+    }
+}
+
+static HUB: Hub<Camera> = Hub::new();
+
+/// The running camera for `id` (`None` = the first camera), shared with
+/// whoever already has it open (the preview or the recorder), or opened now.
+/// It stops when the last `Arc` is dropped.
+pub fn shared(id: Option<String>) -> Result<Arc<Camera>, String> {
+    HUB.acquire(id, Camera::start)
+}
+
+/// The camera for `id` if it is already running; never opens it.
+pub fn running(id: &Option<String>) -> Option<Arc<Camera>> {
+    HUB.running(id)
 }
