@@ -9,7 +9,7 @@
 Record a full screen or a single window to MP4 (H.264 + AAC) with an optional camera bubble, record sound only to M4A, or take a quick PNG screenshot, in a small and fast desktop app.
 
 [![License: AGPL-3.0](https://img.shields.io/github/license/toscani-tenekeu/rekko?color=blue)](LICENSE)
-[![Version](https://img.shields.io/badge/version-0.4.0-informational)](https://github.com/toscani-tenekeu/rekko)
+[![Version](https://img.shields.io/badge/version-0.5.0-informational)](https://github.com/toscani-tenekeu/rekko)
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-0078D6?logo=windows&logoColor=white)](#requirements)
 [![Rust](https://img.shields.io/badge/Rust-1.85%2B-000000?logo=rust&logoColor=white)](https://www.rust-lang.org/)
 [![Tauri](https://img.shields.io/badge/Tauri-v2-24C8DB?logo=tauri&logoColor=white)](https://v2.tauri.app/)
@@ -380,8 +380,8 @@ rekko/
 ## Roadmap and known limitations
 
 - [x] Screens wider or taller than 4096 px (for example 5120×1440) are scaled down to fit H.264
-      (0.4.0).
-- [x] Region (area) selection (0.4.0).
+      (0.5.0).
+- [x] Region (area) selection (0.5.0).
 - [x] Camera bubble (0.3.0).
 - [x] Published releases with a portable exe (0.3.0).
 - [x] Continuous integration (build and tests on every pull request) (0.3.0).
