@@ -9,7 +9,7 @@
 Record a full screen or a single window to MP4 (H.264 + AAC) with an optional camera bubble, record sound only to M4A, or take a quick PNG screenshot, in a small and fast desktop app.
 
 [![License: AGPL-3.0](https://img.shields.io/github/license/toscani-tenekeu/rekko?color=blue)](LICENSE)
-[![Version](https://img.shields.io/badge/version-0.3.0-informational)](https://github.com/toscani-tenekeu/rekko)
+[![Version](https://img.shields.io/badge/version-0.4.0-informational)](https://github.com/toscani-tenekeu/rekko)
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-0078D6?logo=windows&logoColor=white)](#requirements)
 [![Rust](https://img.shields.io/badge/Rust-1.85%2B-000000?logo=rust&logoColor=white)](https://www.rust-lang.org/)
 [![Tauri](https://img.shields.io/badge/Tauri-v2-24C8DB?logo=tauri&logoColor=white)](https://v2.tauri.app/)
@@ -67,13 +67,19 @@ loses a recording.
 
 - **Record any screen or any single window** through the Windows Graphics Capture API.
 - **MP4 output (H.264 video + AAC audio)** that plays everywhere.
-- **Audio:** microphone, system sound (WASAPI loopback), or both mixed together.
+- **Audio:** microphone, system sound (WASAPI loopback), or both mixed together, with
+  band-limited resampling, clock-drift correction and a limiter for clean sound.
+- **Microphone enhancement** (on by default): rumble filter, gentle noise reduction between
+  words and automatic level control.
+- **Live previews:** level traces for the microphone and system sound, and a live camera preview,
+  appear as soon as they are switched on, before and during recording.
 - **Audio only:** record just your voice, just the system sound, or both, without video, to an
   M4A file (AAC, 48 kHz stereo, 192 kbps).
 - **Camera bubble:** turn the camera on to show it as a round, mirrored bubble in a corner of the
   video. Pick the camera, the corner and the size (small, medium, large) in Settings.
-- **Quick screenshots:** one click (or `Alt+P`) saves a PNG of the selected screen or window, even
-  while recording.
+- **Screenshots:** the screenshot button offers **Full screen** (or **Whole window**) and
+  **Select area**, which freezes the screen so you can drag out the part to keep. `Alt+P` takes
+  either one (Settings → Screenshots). Works while recording and in audio-only mode.
 - **Frame rate:** 15, 30 or 60 FPS.
 - **Quality:** Small file, Balanced or Sharp; the bitrate scales with resolution and frame rate.
 - **Encoder:** Auto, GPU (hardware H.264 via Media Foundation) or CPU. A GPU self-test runs at
@@ -83,13 +89,14 @@ loses a recording.
   anywhere. Both can be changed in Settings.
 - **Separate save folders** for videos (`Videos\Rekko`), audio (`Music\Rekko`) and screenshots
   (`Pictures\Rekko`).
-- **Options that can't apply are turned off with a short reason**, for example camera and mouse
-  pointer in audio-only mode.
+- **Options that can't apply are turned off on the main screen with a short reason**, for
+  example the camera in audio-only mode. Everything stays editable in Settings.
 - **Mouse pointer** shown or hidden (Windows 10 2004+). The yellow capture border is hidden on
   Windows 11.
 - **Hide Rekko from recordings** keeps the recorder window out of your videos (Windows 10 2004+).
 - **Recordings library:** browse recent videos, audio recordings and screenshots from all three
   folders, open them, show them in Explorer, or delete them (deleted files go to the Recycle Bin).
+  **Select** lets you pick several files, or all of them, and delete them at once.
 - **Crash-safe recording:** video is written as fragmented MP4 while recording, then converted to a
   regular MP4 when you stop. If the encoder stalls, it is replaced on the fly and recording
   continues in a `(part N)` file.
@@ -154,9 +161,11 @@ and opens Recordings and Settings.
 on the microphone, the system sound or both, and press record. The file is an `.m4a` in the audio
 folder.
 
-**Take a screenshot:** click the screenshot button in the footer, or press `Alt+P`. It captures the
-screen or window picked at the top, also while recording, and saves a `.png` in the screenshots
-folder. Rekko's own window is left out.
+**Take a screenshot:** click the screenshot button in the footer and choose **Full screen** (the
+screen or window picked at the top; the primary screen in audio-only mode) or **Select area**
+(drag over the frozen screen; release to save, Esc or right-click to cancel). `Alt+P` takes a full
+screenshot, or an area if set in Settings → Screenshots. It works while recording and saves a
+`.png` in the screenshots folder. Rekko's own window is left out.
 
 Files are named `Rekko YYYY-MM-DD HH-MM-SS.mp4` / `.m4a` / `.png`.
 
@@ -164,21 +173,23 @@ Files are named `Rekko YYYY-MM-DD HH-MM-SS.mp4` / `.m4a` / `.png`.
 
 | Section | Options |
 | --- | --- |
-| **Video** | Quality, frame rate, encoder, mouse pointer (shown in videos and screenshots) |
+| **Recording** | Quality, frame rate, encoder, mouse pointer, hide Rekko in recordings |
+| **Audio** | Microphone enhancement |
 | **Camera** | Which camera, corner (↖ ↗ ↙ ↘) and size of the bubble |
+| **Screenshots** | What the screenshot shortcut takes: full screen or select area |
 | **Shortcuts** | Click a box and press new keys; Esc cancels, Reset restores the default |
 | **Save to** | One folder each for videos, audio and screenshots |
+| **About** | Version, license (AGPL-3.0), GitHub link and the log file |
 
-Plus **Hide this window in recordings** (Windows 10 2004+).
+Every option can be changed in Settings at any time, whatever is picked on the main screen.
 
-### What turns off what
+### What turns off what (main screen)
 
 | When… | …these are turned off |
 | --- | --- |
-| Audio only is picked | Camera, mouse pointer, video settings, camera settings, screenshots |
+| Audio only is picked | Camera switch |
 | Audio only with microphone and system sound both off | The record button (nothing to record) |
-| Camera is off | Camera settings |
-| No camera is connected | Camera switch and camera settings |
+| No camera is connected | Camera switch |
 | Windows is older than 10 2004 | Hiding the mouse pointer |
 | A recording is running | Everything except Pause, Start over, Stop and Screenshot |
 
@@ -235,13 +246,13 @@ npm run tauri build -- --no-bundle # portable exe: src-tauri/target/release/rekk
 ### Tests and checks
 
 ```powershell
-# UI logic: option rules, settings loading, shortcut parsing (Node 22.6+)
+# UI logic: option rules, settings, shortcuts, selection, snip geometry, meters (Node 22.6+)
 npm test
 
 # TypeScript type check
 npm run check
 
-# Rust unit tests: shortcut parsing, camera bubble layout and drawing, NV12 conversion
+# Rust unit tests: shortcuts, camera bubble and preview frames, NV12, audio DSP, cropping
 cd src-tauri
 cargo test
 ```
@@ -278,6 +289,10 @@ rekko/
 │   ├── App.tsx               # Main, Settings and Recordings views
 │   ├── model.ts              # Settings and the rules for which options apply (tested)
 │   ├── shortcuts.ts          # Shortcut parsing, validation and key capture (tested)
+│   ├── selection.ts          # Multi-select in Recordings (tested)
+│   ├── LiveAudio.tsx         # Live level traces (history in levels.ts, tested)
+│   ├── CameraPreview.tsx     # Live camera preview (frames: cameraFrame.ts, tested)
+│   ├── Snip.tsx              # Select-area overlay (geometry: snipGeometry.ts, tested)
 │   ├── api.ts                # Typed wrappers around the Tauri commands
 │   ├── index.tsx             # Entry point
 │   └── styles.css
@@ -288,11 +303,16 @@ rekko/
 │   │   ├── hotkey.rs         # Shortcut parsing and validation (unit-tested)
 │   │   ├── recorder.rs       # Capture → encoder pipeline (video or audio only), watchdogs
 │   │   ├── camera.rs         # Camera capture (Media Foundation source reader)
+│   │   ├── camera_hub.rs     # One shared camera for the preview and the recording (unit-tested)
+│   │   ├── camera_preview.rs # Streams small preview frames to the UI
+│   │   ├── camera_frame.rs   # Preview frame scaling (unit-tested)
 │   │   ├── overlay.rs        # Round camera bubble: layout and drawing into NV12 (unit-tested)
-│   │   ├── screenshot.rs     # One-frame capture saved as PNG
+│   │   ├── screenshot.rs     # Full-screen and select-area screenshots saved as PNG
+│   │   ├── snip.rs           # Area cropping and BMP for the overlay (unit-tested)
 │   │   ├── mf_writer.rs      # Media Foundation MP4 writer (IMFSinkWriter) and remux
 │   │   ├── nv12.rs           # BGRA → NV12 colour conversion (unit-tested)
-│   │   ├── audio.rs          # Microphone and system sound capture, resampling, mixing
+│   │   ├── audio.rs          # Microphone and system sound capture, mixing, live levels
+│   │   ├── dsp.rs            # Resampler, drift control, mic enhancement, limiter (unit-tested)
 │   │   ├── library.rs        # Recordings and screenshots list, delete to Recycle Bin
 │   │   └── logger.rs         # File logger in %LOCALAPPDATA%\Rekko
 │   ├── vendor/windows-capture/  # Patched copy of windows-capture 2.0.1 (MIT)
@@ -329,9 +349,11 @@ rekko/
 - **Self-healing encoder.** A ticker thread watches encoder progress. If the encoder fails or
   stalls for 6 seconds, it is replaced (GPU → CPU, then fresh CPU encoders) and recording continues
   in a `(part N)` file. A still screen is kept continuous by repeating the last frame every 500 ms.
-- **Audio sync.** Microphone and system sound are resampled to 48 kHz stereo and mixed on a
-  wall-clock timeline 100 ms behind real time; a silent source contributes silence so the audio
-  track stays continuous.
+- **Audio sync and quality.** Each packet keeps its WASAPI capture time. Microphone and system
+  sound go through a windowed-sinc resampler to 48 kHz stereo whose ratio is nudged (±0.5 %) to
+  follow each device's clock, so there are no gaps or dropped chunks; they are mixed on a
+  wall-clock timeline 100 ms behind real time, then a look-ahead limiter (−1 dBFS) and dithered
+  16-bit conversion feed the AAC encoder. A silent source contributes silence.
 - **Watchdog on save.** Finalising runs under a watchdog so "Saving…" can never hang forever.
 - **Camera bubble.** The newest camera picture is cropped to a circle, scaled and converted to NV12
   once, then blended into every frame. With the camera on, frames are repeated at the full frame

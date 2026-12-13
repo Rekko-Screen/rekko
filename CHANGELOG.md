@@ -4,6 +4,42 @@ All notable changes to Rekko are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [0.4.0] - 2026-12-13
+
+Download `Rekko_0.4.0_x64.exe` (single file) or `Rekko_0.4.0_x64_portable.zip` (unzip and run
+`Rekko.exe`). No installation needed; Windows 10 1903+ or Windows 11 (64-bit) with WebView2.
+
+### Added
+
+- **Select area screenshots.** The screenshot button now offers **Full screen** (or **Whole
+  window**) and **Select area**: the screen freezes and you drag out the part to save. Settings →
+  Screenshots chooses what `Alt+P` takes (full screen by default). Screenshots also work in
+  audio-only mode (primary screen).
+- **Live camera preview** as soon as the camera is switched on, before and during recording. The
+  preview and the recording share one camera.
+- **Live sound levels.** The microphone and system sound rows show a scrolling level trace as soon
+  as they are switched on, not only while recording.
+- **Microphone enhancement** (Settings → Audio, on by default): rumble filter, gentle noise
+  reduction between words and automatic level control.
+- **Multi-select in Recordings:** select files one by one or all at once and delete them together
+  (one confirmation).
+- **About** in Settings: version, license (AGPL-3.0) and a link to the GitHub repository.
+
+### Changed
+
+- **Settings are never locked:** every option can be changed whatever is picked on the main
+  screen. The main screen still turns off what can't apply, with a short reason.
+- Settings regrouped into Recording, Audio, Camera, Screenshots, Shortcuts, Save to and About.
+
+### Fixed
+
+- **Microphone sound quality.** Clock drift between the microphone and the PC caused tiny gaps
+  (crackle) and dropped chunks (clicks); each device is now followed smoothly. Linear resampling
+  without filtering (metallic sound from 16/44.1 kHz microphones) is replaced by a windowed-sinc
+  resampler. Microphone arrays are averaged to mono instead of being mixed like speakers. Mixed
+  sound no longer clips hard (look-ahead limiter), 16-bit conversion is rounded and dithered, and
+  sound no longer runs ahead of the video after Resume.
+
 ## [0.3.0] - 2026-12-13
 
 First published release: `Rekko_0.3.0_x64_portable.zip` (unzip and run `Rekko.exe`) or the
@@ -43,4 +79,5 @@ with the WebView2 runtime.
 
 Last version before the changelog was started; built from source only.
 
+[0.4.0]: https://github.com/toscani-tenekeu/rekko/releases/tag/v0.4.0
 [0.3.0]: https://github.com/toscani-tenekeu/rekko/releases/tag/v0.3.0

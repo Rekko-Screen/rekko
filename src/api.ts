@@ -155,6 +155,8 @@ export const api = {
   listRecordings: (dirs: string[]) => call<Recording[]>("list_recordings", { dirs }),
   deleteRecordings: (paths: string[]) => call<void>("delete_recordings", { paths }),
   openPath: (path: string) => call<void>("open_path", { path }),
+  /** Opens a page of the Rekko GitHub repository in the browser. */
+  openUrl: (url: string) => call<void>("open_url", { url }),
   revealPath: (path: string) => call<void>("reveal_path", { path }),
   openLogFolder: () => call<void>("open_log_folder"),
   setExcludeFromCapture: (exclude: boolean) => call<boolean>("set_exclude_from_capture", { exclude }),

@@ -1421,11 +1421,11 @@ export default function App() {
                 <span class="about-name">
                   Rekko <span class="about-ver">{info()?.version ? `v${info()!.version}` : ""}</span>
                 </span>
-                <button type="button" class="link" title={LICENSE_URL} onClick={() => api.openPath(LICENSE_URL).catch((e) => setError(e.message))}>
+                <button type="button" class="link" title={LICENSE_URL} onClick={() => api.openUrl(LICENSE_URL).catch((e) => setError(e.message))}>
                   Licensed under AGPL-3.0
                 </button>
               </div>
-              <button type="button" class="icon-btn" title="Rekko on GitHub" aria-label="Open Rekko on GitHub" onClick={() => api.openPath(REPO_URL).catch((e) => setError(e.message))}>
+              <button type="button" class="icon-btn" title="Rekko on GitHub" aria-label="Open Rekko on GitHub" onClick={() => api.openUrl(REPO_URL).catch((e) => setError(e.message))}>
                 <IconGitHub />
               </button>
             </div>

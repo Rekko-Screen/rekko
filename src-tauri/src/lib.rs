@@ -349,6 +349,17 @@ fn open_path(app: AppHandle, path: String) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
+/// Opens a page of the project's GitHub repository in the browser. Only that
+/// repository's pages are allowed.
+#[tauri::command]
+fn open_url(app: AppHandle, url: String) -> Result<(), String> {
+    const REPO: &str = "https://github.com/toscani-tenekeu/rekko";
+    if url != REPO && !url.starts_with(&format!("{REPO}/")) {
+        return Err("This link can't be opened.".into());
+    }
+    app.opener().open_url(url, None::<&str>).map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 fn open_log_folder(app: AppHandle) -> Result<(), String> {
     let dir = logger::log_dir();
@@ -446,6 +457,7 @@ pub fn run() {
         delete_recordings,
         recording_status,
         open_path,
+        open_url,
         reveal_path,
         open_log_folder,
         set_exclude_from_capture,
@@ -456,6 +468,7 @@ pub fn run() {
         default_dirs,
         set_shortcuts,
         open_path,
+        open_url,
         reveal_path,
         open_log_folder,
         set_exclude_from_capture,
