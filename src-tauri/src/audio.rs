@@ -712,11 +712,17 @@ fn pump_thread(
             RECORDING_LEVELS.set(s.kind, s.level);
         }
 
-        let mut guard = shared.slot.lock();
-        let slot = &mut *guard;
-        let generation = slot.generation;
+        // Only a quick look under the writer lock: the video path needs it
+        // for every frame, so all the mixing happens outside it.
         let paused = shared.paused.load(Ordering::SeqCst);
-        let (Some(epoch), Some(writer), false) = (slot.epoch, slot.writer.as_mut(), paused) else {
+        let state = {
+            let slot = shared.slot.lock();
+            match (slot.epoch, slot.writer.is_some(), paused) {
+                (Some(epoch), true, false) => Some((slot.generation, epoch)),
+                _ => None,
+            }
+        };
+        let Some((generation, epoch)) = state else {
             // Not writing yet, or paused: the sound is thrown away. A pause
             // keeps the timeline; the sound after it is placed back on time
             // when it resumes. Before the first frame, the last moments are
@@ -764,6 +770,14 @@ fn pump_thread(
 
         bytes.clear();
         quantizer.extend_bytes(&mix, &mut bytes);
+
+        let mut slot = shared.slot.lock();
+        // The file changed (or a pause began) while mixing: this sound
+        // belongs to the old timeline; the next round starts the new one.
+        if slot.generation != generation || shared.paused.load(Ordering::SeqCst) {
+            continue;
+        }
+        let Some(writer) = slot.writer.as_mut() else { continue };
         match writer.write_audio(&bytes) {
             Ok(()) => sent += n as u64,
             // The video path notices a failed writer and replaces it.

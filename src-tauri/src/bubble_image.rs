@@ -22,69 +22,131 @@ pub struct Source<'a> {
 /// Renders the bubble as `d × d` premultiplied BGRA (what a layered window
 /// wants). Outside the circle everything is fully transparent. `src` `None`
 /// (no picture yet, or a broken one) draws a dark placeholder.
-pub fn render(src: Option<Source>, d: usize) -> Vec<u8> {
-    let mut out = vec![0u8; d * d * 4];
-    if d == 0 {
-        return out;
-    }
-    let src = src.filter(|s| s.width >= 2 && s.height >= 2 && s.bgra.len() >= s.width * s.height * 4);
-    // The centre square of the picture.
-    let (side, x0, y0) = match src {
-        Some(s) => {
-            let side = s.width.min(s.height);
-            (side as f32, ((s.width - side) / 2) as f32, ((s.height - side) / 2) as f32)
-        }
-        None => (0.0, 0.0, 0.0),
-    };
-    let r = d as f32 / 2.0;
-    let scale = side / d as f32;
-    for y in 0..d {
-        for x in 0..d {
-            let (cx, cy) = (x as f32 + 0.5 - r, y as f32 + 0.5 - r);
-            let dist = (cx * cx + cy * cy).sqrt();
-            // Anti-aliased edge: 1 inside, 0 outside, a one-pixel ramp between.
-            let cover = (r - dist + 0.5).clamp(0.0, 1.0);
-            if cover <= 0.0 {
-                continue;
-            }
-            let mut bgr = match src {
-                Some(s) => {
-                    // Mirrored: the bubble's left shows the picture's right.
-                    let sx = x0 + (d as f32 - (x as f32 + 0.5)) * scale - 0.5;
-                    let sy = y0 + (y as f32 + 0.5) * scale - 0.5;
-                    bilinear(s, sx, sy)
-                }
-                None => PLACEHOLDER.map(f32::from),
-            };
-            // Light ring along the edge.
-            let ring = ((dist - (r - RING_WIDTH)) / 1.0).clamp(0.0, 1.0) * RING_ALPHA;
-            for c in bgr.iter_mut() {
-                *c = *c * (1.0 - ring) + 255.0 * ring;
-            }
-            let i = (y * d + x) * 4;
-            for (k, c) in bgr.iter().enumerate() {
-                out[i + k] = (c * cover).round().clamp(0.0, 255.0) as u8;
-            }
-            out[i + 3] = (cover * 255.0).round() as u8;
-        }
-    }
+#[cfg(test)]
+fn render(src: Option<Source>, d: usize) -> Vec<u8> {
+    let mut out = Vec::new();
+    Renderer::default().render(src, d, &mut out);
     out
 }
 
-fn bilinear(s: Source, x: f32, y: f32) -> [f32; 3] {
-    let x = x.clamp(0.0, (s.width - 1) as f32);
-    let y = y.clamp(0.0, (s.height - 1) as f32);
-    let (xi, yi) = (x.floor() as usize, y.floor() as usize);
-    let (x1, y1) = ((xi + 1).min(s.width - 1), (yi + 1).min(s.height - 1));
-    let (tx, ty) = (x - xi as f32, y - yi as f32);
-    let px = |px: usize, py: usize, c: usize| f32::from(s.bgra[(py * s.width + px) * 4 + c]);
-    let mut out = [0f32; 3];
-    for (c, o) in out.iter_mut().enumerate() {
-        let top = px(xi, yi, c) * (1.0 - tx) + px(x1, yi, c) * tx;
-        let bottom = px(xi, y1, c) * (1.0 - tx) + px(x1, y1, c) * tx;
-        *o = top * (1.0 - ty) + bottom * ty;
+/// One pixel of the bubble: where it samples the picture and how opaque it is.
+#[derive(Clone, Copy)]
+struct Tap {
+    out: u32,
+    /// Top-left source pixel offsets (bytes) of the 2×2 block.
+    i00: u32,
+    i01: u32,
+    i10: u32,
+    i11: u32,
+    tx: f32,
+    ty: f32,
+    cover: f32,
+    ring: f32,
+}
+
+/// Renders bubbles, keeping the per-pixel geometry between pictures of the
+/// same size (the camera sends ~30 a second; only the colours change).
+#[derive(Default)]
+pub struct Renderer {
+    key: Option<(usize, usize, usize)>,
+    taps: Vec<Tap>,
+    /// Edge pixels for the placeholder: (out offset, cover, ring).
+    shape: Vec<(u32, f32, f32)>,
+    shape_d: usize,
+}
+
+impl Renderer {
+    fn build_shape(&mut self, d: usize) {
+        if self.shape_d == d && !self.shape.is_empty() {
+            return;
+        }
+        self.shape.clear();
+        let r = d as f32 / 2.0;
+        for y in 0..d {
+            for x in 0..d {
+                let (cx, cy) = (x as f32 + 0.5 - r, y as f32 + 0.5 - r);
+                let dist = (cx * cx + cy * cy).sqrt();
+                let cover = (r - dist + 0.5).clamp(0.0, 1.0);
+                if cover > 0.0 {
+                    let ring = (dist - (r - RING_WIDTH)).clamp(0.0, 1.0) * RING_ALPHA;
+                    self.shape.push((((y * d + x) * 4) as u32, cover, ring));
+                }
+            }
+        }
+        self.shape_d = d;
     }
-    out
+
+    fn build_taps(&mut self, w: usize, h: usize, d: usize) {
+        if self.key == Some((w, h, d)) {
+            return;
+        }
+        self.build_shape(d);
+        let side = w.min(h);
+        let (x0, y0) = (((w - side) / 2) as f32, ((h - side) / 2) as f32);
+        let scale = side as f32 / d as f32;
+        self.taps.clear();
+        for &(out, cover, ring) in &self.shape {
+            let p = out as usize / 4;
+            let (x, y) = (p % d, p / d);
+            // Mirrored: the bubble's left shows the picture's right.
+            let sx = (x0 + (d as f32 - (x as f32 + 0.5)) * scale - 0.5).clamp(0.0, (w - 1) as f32);
+            let sy = (y0 + (y as f32 + 0.5) * scale - 0.5).clamp(0.0, (h - 1) as f32);
+            let (xi, yi) = (sx.floor() as usize, sy.floor() as usize);
+            let (x1, y1) = ((xi + 1).min(w - 1), (yi + 1).min(h - 1));
+            let at = |px: usize, py: usize| ((py * w + px) * 4) as u32;
+            self.taps.push(Tap {
+                out,
+                i00: at(xi, yi),
+                i01: at(x1, yi),
+                i10: at(xi, y1),
+                i11: at(x1, y1),
+                tx: sx - xi as f32,
+                ty: sy - yi as f32,
+                cover,
+                ring,
+            });
+        }
+        self.key = Some((w, h, d));
+    }
+
+    /// Renders into `out` (resized to `d × d × 4`).
+    pub fn render(&mut self, src: Option<Source>, d: usize, out: &mut Vec<u8>) {
+        out.clear();
+        out.resize(d * d * 4, 0);
+        if d == 0 {
+            return;
+        }
+        let src = src.filter(|s| s.width >= 2 && s.height >= 2 && s.bgra.len() >= s.width * s.height * 4);
+        let put = |out: &mut [u8], at: usize, bgr: [f32; 3], cover: f32, ring: f32| {
+            for (k, c) in bgr.iter().enumerate() {
+                let c = c * (1.0 - ring) + 255.0 * ring;
+                out[at + k] = (c * cover).round().clamp(0.0, 255.0) as u8;
+            }
+            out[at + 3] = (cover * 255.0).round() as u8;
+        };
+        match src {
+            Some(s) => {
+                self.build_taps(s.width, s.height, d);
+                let px = s.bgra;
+                for t in &self.taps {
+                    let mut bgr = [0f32; 3];
+                    for (c, v) in bgr.iter_mut().enumerate() {
+                        let g = |i: u32| f32::from(px[i as usize + c]);
+                        let top = g(t.i00) + (g(t.i01) - g(t.i00)) * t.tx;
+                        let bottom = g(t.i10) + (g(t.i11) - g(t.i10)) * t.tx;
+                        *v = top + (bottom - top) * t.ty;
+                    }
+                    put(out, t.out as usize, bgr, t.cover, t.ring);
+                }
+            }
+            None => {
+                self.build_shape(d);
+                for &(at, cover, ring) in &self.shape {
+                    put(out, at as usize, PLACEHOLDER.map(f32::from), cover, ring);
+                }
+            }
+        }
+    }
 }
 
 #[cfg(test)]

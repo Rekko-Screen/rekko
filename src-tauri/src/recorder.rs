@@ -512,6 +512,11 @@ pub struct Shared {
     config: Mutex<Option<WriterConfig>>,
     pub frames: AtomicU64,
     pub dropped: AtomicU64,
+    /// Frames the ticker repeated (still screen, or the camera moving).
+    pub repeated: AtomicU64,
+    /// Longest wait for the writer lock in the capture callback since the
+    /// last log line, in microseconds (a busy lock means dropped frames).
+    pub lock_wait_us: AtomicU64,
     pub closed: AtomicBool,
     pub stopping: AtomicBool,
     /// The recording can't continue (no encoder works any more).
@@ -599,6 +604,8 @@ impl Shared {
             config: Mutex::new(None),
             frames: AtomicU64::new(0),
             dropped: AtomicU64::new(0),
+            repeated: AtomicU64::new(0),
+            lock_wait_us: AtomicU64::new(0),
             closed: AtomicBool::new(false),
             stopping: AtomicBool::new(false),
             fatal: AtomicBool::new(false),
@@ -926,7 +933,9 @@ impl GraphicsCaptureApiHandler for Handler {
         // Camera bubble: drawn on a copy, outside the lock.
         let out = if shared.plan.camera.is_some() { shared.with_camera(&vf) } else { vf.clone() };
 
+        let waited = Instant::now();
         let mut guard = shared.slot.lock();
+        shared.lock_wait_us.fetch_max(waited.elapsed().as_micros() as u64, Ordering::Relaxed);
         let slot = &mut *guard;
         if shared.stopping.load(Ordering::SeqCst) || shared.paused.load(Ordering::SeqCst) {
             return Ok(());
@@ -1003,10 +1012,12 @@ fn ticker(shared: Arc<Shared>, stop: Arc<AtomicBool>) {
         if last_log.elapsed() >= Duration::from_secs(5) {
             last_log = Instant::now();
             log::info!(
-                "t={} captured={} dropped={} encoder={:?} gpu={}",
+                "t={} captured={} repeated={} dropped={} lock_wait_max={}us encoder={:?} gpu={}",
                 mmss(shared.elapsed()),
                 shared.frames.load(Ordering::Relaxed),
+                shared.repeated.load(Ordering::Relaxed),
                 shared.dropped.load(Ordering::Relaxed),
+                shared.lock_wait_us.swap(0, Ordering::Relaxed),
                 stats,
                 shared.hardware.load(Ordering::Relaxed)
             );
@@ -1016,13 +1027,28 @@ fn ticker(shared: Arc<Shared>, stop: Arc<AtomicBool>) {
         }
         let behind = stats.is_some_and(|s| s.backlog() >= shared.max_backlog());
         let idle = slot.last_write.is_none_or(|t| t.elapsed() >= repeat_after);
-        if idle && !behind && !shared.closed.load(Ordering::SeqCst) {
-            let frame = match (camera, slot.last_base.as_ref()) {
-                (true, Some(base)) => Some(shared.with_camera(base)),
-                _ => slot.last_frame.clone(),
-            };
-            if let Some(frame) = frame {
-                let _ = shared.write(slot, &frame, None);
+        if !idle || behind || shared.closed.load(Ordering::SeqCst) {
+            continue;
+        }
+        let generation = slot.generation;
+        let frame = match (camera, slot.last_base.clone()) {
+            (true, Some(base)) => {
+                // Drawing the bubble copies a whole frame: do it without the
+                // lock, so the capture thread never waits behind it.
+                drop(guard);
+                let frame = shared.with_camera(&base);
+                guard = shared.slot.lock();
+                // A real frame (or a new file) arrived meanwhile: skip.
+                if guard.generation != generation || guard.last_write.is_some_and(|t| t.elapsed() < repeat_after) {
+                    continue;
+                }
+                Some(frame)
+            }
+            _ => guard.last_frame.clone(),
+        };
+        if let Some(frame) = frame {
+            if shared.write(&mut guard, &frame, None).is_ok() {
+                shared.repeated.fetch_add(1, Ordering::Relaxed);
             }
         }
     }

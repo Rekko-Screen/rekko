@@ -32,7 +32,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows_capture::monitor::Monitor;
 
-use crate::bubble_image::{self, Source};
+use crate::bubble_image::{Renderer, Source};
 use crate::camera::{self, Camera};
 use crate::overlay;
 use crate::recorder::{parse_handle, CameraOptions, SourceSel};
@@ -335,6 +335,8 @@ fn run(mut cam: Arc<Camera>, device: Option<String>, layout: Arc<Mutex<Layout>>,
     }
 
     let mut canvas: Option<Canvas> = None;
+    let mut renderer = Renderer::default();
+    let mut pixels = Vec::new();
     let mut spot: Option<(i32, i32, usize)> = None;
     let mut shown = false;
     let mut last_seq = 0u64;
@@ -382,7 +384,7 @@ fn run(mut cam: Arc<Camera>, device: Option<String>, layout: Arc<Mutex<Layout>>,
                         let src = picture
                             .as_deref()
                             .map(|p| Source { bgra: &p.bgra, width: p.width, height: p.height });
-                        let pixels = bubble_image::render(src, d);
+                        renderer.render(src, d, &mut pixels);
                         c.draw(hwnd, x, y, &pixels);
                         last_seq = seq;
                         drawn_at = spot;
