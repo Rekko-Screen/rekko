@@ -2,7 +2,7 @@
   "name": "screen-recorder",
   "private": true,
   "version": "0.2.4",
-  "license": "AGPL-3.0-or-later",
+  "license": "MIT",
   "type": "module",
   "scripts": {
     "dev": "vite",
