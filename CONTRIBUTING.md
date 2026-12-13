@@ -78,4 +78,4 @@ window as the source, and with audio on.
 ## License
 
 By contributing, you agree that your contributions will be licensed under the
-[MIT License](LICENSE) that covers the project.
+[GNU Affero General Public License v3.0 or later](LICENSE) (AGPL-3.0-or-later) that covers the project.
