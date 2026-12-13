@@ -2,7 +2,7 @@
 name = "rekko"
 version = "0.2.4"
 description = "Screen recorder for Windows 10/11"
-license = "AGPL-3.0-or-later"
+license = "MIT"
 repository = "https://github.com/toscani-tenekeu/rekko"
 edition = "2021"
 rust-version = "1.85"
