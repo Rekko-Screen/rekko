@@ -1,4 +1,6 @@
 #[cfg(windows)]
+mod area_outline;
+#[cfg(windows)]
 mod audio;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod bubble_image;
@@ -10,6 +12,8 @@ mod camera_bubble;
 mod camera_hub;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod dsp;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod framing;
 mod hotkey;
 #[cfg(windows)]
 mod library;
@@ -22,6 +26,8 @@ mod nv12;
 mod overlay;
 #[cfg(windows)]
 mod recorder;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod scale;
 #[cfg(windows)]
 mod screenshot;
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -441,6 +447,7 @@ pub fn run() {
         camera_bubble::set_camera_bubble,
         take_screenshot,
         screenshot::take_screenshot_area,
+        screenshot::select_area,
         screenshot::snip_image,
         screenshot::snip_ready,
         screenshot::snip_done,

@@ -26,6 +26,13 @@ Download `Rekko_0.4.0_x64.exe` (single file) or `Rekko_0.4.0_x64_portable.zip` (
 - **Multi-select in Recordings:** select files one by one or all at once and delete them together
   (one confirmation).
 - **About** in Settings: version, license (AGPL-3.0) and a link to the GitHub repository.
+- **Record a selected area.** **Area → Select area…** in the source list freezes the screen so you
+  can drag out the part to record; it then shows as "Area 1280 × 720 on Screen 1" and can be
+  picked again. While recording, a thin red outline marks the area on screen (it is not in the
+  video), and the camera bubble sits in the area's corner. **Full screen** screenshots take the
+  area's whole screen.
+- **Resolution presets** (Settings → Recording): Original, 2160p, 1440p, 1080p, 720p, 480p, 360p,
+  240p or 144p. The width follows the source's shape and smaller sources are never scaled up.
 
 ### Changed
 
@@ -33,6 +40,10 @@ Download `Rekko_0.4.0_x64.exe` (single file) or `Rekko_0.4.0_x64_portable.zip` (
   screen. The main screen still turns off what can't apply, with a short reason.
 - Settings regrouped into Recording, Audio, Camera, Shortcuts, Save to and About.
 - **Reset** next to each shortcut is now a proper button.
+- **Quality presets replaced by resolution.** Small file / Balanced / Sharp are gone; the bitrate
+  now follows the video size and frame rate at one fixed quality level (about 8 Mbps at 1080p30).
+  A saved quality setting becomes Original.
+- Screens wider or taller than 4096 px are scaled down to fit H.264 instead of failing to record.
 
 ### Fixed
 

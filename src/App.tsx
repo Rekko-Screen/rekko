@@ -10,11 +10,13 @@ import {
   formatDate,
   formatTimecode,
   type AppInfo,
+  type AreaSel,
   type AudioDevices,
   type BubbleOptions,
   type CameraInfo,
   type Finished,
   type Recording,
+  type Resolution,
   type Shot,
   type SourceSel,
   type Sources,
@@ -24,6 +26,8 @@ import { bubbleQueue } from "./bubbleQueue.ts";
 import { LevelTrace, createLiveLevels } from "./LiveAudio";
 import {
   PREFS_KEY,
+  RESOLUTIONS,
+  areaLabel,
   availability,
   bubbleOptions,
   cameraInUse,
@@ -31,7 +35,9 @@ import {
   libraryFolders,
   normalizePrefs,
   recordOptions,
+  resolutionLabel,
   screenshotSource,
+  sourceExists,
   type Prefs,
   type ShotKind,
 } from "./model.ts";
@@ -479,6 +485,10 @@ export default function App() {
   const [info, setInfo] = createSignal<AppInfo | null>(null);
   const [sources, setSources] = createSignal<Sources>({ monitors: [], windows: [] });
   const [selected, setSelected] = createSignal<SourceSel | null>(null);
+  /** The last area picked to record (offered in the picker until another is picked). */
+  const [area, setArea] = createSignal<AreaSel | null>(null);
+  const [pickingArea, setPickingArea] = createSignal(false);
+  let sourceSelect: HTMLSelectElement | undefined;
   const [devices, setDevices] = createSignal<AudioDevices>({ mic: null, system: null });
   const [phase, setPhase] = createSignal<Phase>("idle");
   const [status, setStatus] = createSignal<Status | null>(null);
@@ -558,8 +568,17 @@ export default function App() {
   const selectValue = () => {
     if (audioOnly()) return "audio:";
     const s = selected();
-    return s ? `${s.kind}:${s.id}` : "";
+    if (!s) return "";
+    return s.kind === "area" ? "area:current" : `${s.kind}:${s.id}`;
   };
+  // Keep the picker showing the current source, also after a cancelled
+  // area selection and once a new area's option exists.
+  createEffect(() => {
+    const v = selectValue();
+    area();
+    sources();
+    if (sourceSelect && sourceSelect.value !== v) sourceSelect.value = v;
+  });
   const sourceDetail = createMemo(() => {
     if (audioOnly()) {
       const what = prefs.mic && prefs.system ? "Microphone and system sound" : prefs.mic ? "Microphone" : prefs.system ? "System sound" : "Nothing selected";
@@ -567,6 +586,7 @@ export default function App() {
     }
     const s = selected();
     if (!s) return "";
+    if (s.kind === "area") return `Top-left corner at ${s.x}, ${s.y}`;
     if (s.kind === "monitor") {
       const m = sources().monitors.find((m) => m.id === s.id);
       return m ? `${m.width} × ${m.height}${m.primary ? " · main" : ""}` : "";
@@ -580,9 +600,9 @@ export default function App() {
       const s = await api.listSources();
       setSources(s);
       const cur = selected();
-      const stillThere =
-        cur && (cur.kind === "monitor" ? s.monitors.some((m) => m.id === cur.id) : s.windows.some((w) => w.id === cur.id));
-      if (!stillThere) {
+      const a = area();
+      if (a && !sourceExists(a, s)) setArea(null);
+      if (!cur || !sourceExists(cur, s)) {
         const primary = s.monitors.find((m) => m.primary) ?? s.monitors[0];
         setSelected(primary ? { kind: "monitor", id: primary.id } : null);
       }
@@ -603,9 +623,44 @@ export default function App() {
   function pickSource(v: string) {
     const i = v.indexOf(":");
     const kind = v.slice(0, i);
+    const rest = v.slice(i + 1);
     if (kind === "audio") return save("mode", "audio");
+    if (kind === "area") {
+      const a = area();
+      if (rest === "current" && a) {
+        save("mode", "screen");
+        setSelected(a);
+      } else {
+        void selectArea();
+      }
+      return;
+    }
     save("mode", "screen");
-    setSelected({ kind: kind as "monitor" | "window", id: v.slice(i + 1) });
+    setSelected({ kind: kind as "monitor" | "window", id: rest });
+  }
+
+  /** Lets the user drag out an area to record on the current screen (or the primary screen). */
+  async function selectArea() {
+    if (pickingArea()) return;
+    setPickingArea(true);
+    setError(null);
+    // Keep this window out of the frozen picture.
+    const hide = !prefs.hideSelf;
+    try {
+      if (hide) await api.setExcludeFromCapture(true).catch(() => false);
+      const picked = await api.selectArea(audioOnly() ? null : selected());
+      if (picked) {
+        const a: AreaSel = { kind: "area", ...picked };
+        setArea(a);
+        save("mode", "screen");
+        setSelected(a);
+      }
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      if (hide) await api.setExcludeFromCapture(false).catch(() => false);
+      setPickingArea(false);
+    }
   }
 
   /** Registers the global shortcuts from the settings (null = turn off). */
@@ -973,17 +1028,28 @@ export default function App() {
 
           {/* What to record */}
           <label class="row source" classList={{ off: busy() }}>
-            <span class="ic">{audioOnly() ? <IconWave /> : selected()?.kind === "window" ? <IconWindow /> : <IconScreen />}</span>
+            <span class="ic">
+              {audioOnly() ? <IconWave /> : selected()?.kind === "window" ? <IconWindow /> : selected()?.kind === "area" ? <IconArea /> : <IconScreen />}
+            </span>
             <span class="text">
               <select
+                ref={sourceSelect}
                 aria-label="What to record"
                 value={selectValue()}
-                disabled={busy()}
+                disabled={busy() || pickingArea()}
                 onMouseDown={() => void refreshSources()}
-                onChange={(e) => pickSource(e.currentTarget.value)}
+                onChange={(e) => {
+                  pickSource(e.currentTarget.value);
+                  // "Select area…" is an action, not a choice: show the current source again.
+                  e.currentTarget.value = selectValue();
+                }}
               >
                 <optgroup label="Screens">
                   <For each={sources().monitors}>{(m) => <option value={`monitor:${m.id}`}>{m.name}</option>}</For>
+                </optgroup>
+                <optgroup label="Area">
+                  <Show when={area()}>{(a) => <option value="area:current">{areaLabel(a(), sources())}</option>}</Show>
+                  <option value="area:pick">{area() ? "Select another area…" : "Select area…"}</option>
                 </optgroup>
                 <Show when={sources().windows.length}>
                   <optgroup label="Windows">
@@ -1297,17 +1363,17 @@ export default function App() {
 
           <Section title="Recording">
             <div class="field">
-              <span class="label">Quality</span>
-              <Choice
-                label="Quality"
-                value={prefs.quality}
-                options={[
-                  { value: "low", label: "Small file" },
-                  { value: "medium", label: "Balanced" },
-                  { value: "high", label: "Sharp" },
-                ]}
-                onChange={(v) => save("quality", v)}
-              />
+              <span class="label">Resolution</span>
+              <label class="select">
+                <select aria-label="Resolution" value={prefs.resolution} onChange={(e) => save("resolution", e.currentTarget.value as Resolution)}>
+                  <For each={RESOLUTIONS}>{(r) => <option value={r}>{resolutionLabel(r)}</option>}</For>
+                </select>
+              </label>
+              <small class="note">
+                {prefs.resolution === "original"
+                  ? "Records at the size of the screen, window or area."
+                  : "Sets the video height; the width keeps the shape. Smaller sources are recorded at their own size."}
+              </small>
             </div>
 
             <div class="field">
