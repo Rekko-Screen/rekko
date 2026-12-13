@@ -6,8 +6,9 @@ All notable changes to Rekko are listed here. The format follows
 
 ## [0.3.0] - 2026-12-13
 
-First published release, as a portable exe: `Rekko_0.3.0_x64_portable.exe`. No installation
-needed; Windows 10 1903+ or Windows 11 (64-bit) with the WebView2 runtime.
+First published release: `Rekko_0.3.0_x64_portable.zip` (unzip and run `Rekko.exe`) or the
+single file `Rekko_0.3.0_x64.exe`. No installation needed; Windows 10 1903+ or Windows 11 (64-bit)
+with the WebView2 runtime.
 
 ### Added
 
@@ -28,8 +29,8 @@ needed; Windows 10 1903+ or Windows 11 (64-bit) with the WebView2 runtime.
 - The Recordings view lists videos, audio recordings and screenshots from all three folders.
 - Unit tests for the option rules, settings loading and shortcut parsing (UI), and for shortcut
   parsing and the camera bubble (Rust).
-- GitHub Actions: tests and a Windows build on every pull request; a portable exe is published
-  for every version tag.
+- GitHub Actions: tests and a Windows build on every pull request; the exe and the portable zip
+  are published for every version tag.
 
 ### Changed
 
