@@ -2,6 +2,14 @@
 mod audio;
 #[cfg(windows)]
 mod camera;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod camera_frame;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod camera_hub;
+#[cfg(windows)]
+mod camera_preview;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod dsp;
 mod hotkey;
 #[cfg(windows)]
 mod library;
@@ -16,6 +24,8 @@ mod overlay;
 mod recorder;
 #[cfg(windows)]
 mod screenshot;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod snip;
 
 use parking_lot::Mutex;
 use serde::Serialize;
@@ -251,6 +261,21 @@ async fn audio_devices() -> audio::AudioDevices {
     .unwrap_or_default()
 }
 
+/// Opens the microphone and/or system sound just for the live meters
+/// (both false closes them).
+#[cfg(windows)]
+#[tauri::command]
+async fn set_audio_preview(mic: bool, system: bool) {
+    let _ = tauri::async_runtime::spawn_blocking(move || audio::set_preview(mic, system)).await;
+}
+
+/// Live input levels: the recording's while recording, else the preview's.
+#[cfg(windows)]
+#[tauri::command]
+fn audio_levels() -> audio::LiveLevels {
+    audio::live_levels()
+}
+
 #[cfg(windows)]
 #[tauri::command]
 fn pause_recording(state: State<'_, AppState>, paused: bool) -> Result<(), String> {
@@ -287,11 +312,11 @@ async fn list_cameras() -> Vec<camera::CameraInfo> {
     tauri::async_runtime::spawn_blocking(camera::list).await.unwrap_or_default()
 }
 
-/// Saves a PNG of a screen or window.
+/// Saves a PNG of a screen or window (`None` = the primary screen).
 #[cfg(windows)]
 #[tauri::command]
 async fn take_screenshot(
-    source: recorder::SourceSel,
+    source: Option<recorder::SourceSel>,
     cursor: bool,
     dir: String,
 ) -> Result<screenshot::Shot, String> {
@@ -322,6 +347,17 @@ fn open_path(app: AppHandle, path: String) -> Result<(), String> {
     app.opener()
         .open_path(path, None::<&str>)
         .map_err(|e| e.to_string())
+}
+
+/// Opens a page of the project's GitHub repository in the browser. Only that
+/// repository's pages are allowed.
+#[tauri::command]
+fn open_url(app: AppHandle, url: String) -> Result<(), String> {
+    const REPO: &str = "https://github.com/toscani-tenekeu/rekko";
+    if url != REPO && !url.starts_with(&format!("{REPO}/")) {
+        return Err("This link can't be opened.".into());
+    }
+    app.opener().open_url(url, None::<&str>).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -402,8 +438,17 @@ pub fn run() {
         set_shortcuts,
         list_sources,
         list_cameras,
+        camera_preview::camera_preview_start,
+        camera_preview::camera_preview_stop,
+        camera_preview::camera_preview_ack,
         take_screenshot,
+        screenshot::take_screenshot_area,
+        screenshot::snip_image,
+        screenshot::snip_ready,
+        screenshot::snip_done,
         audio_devices,
+        set_audio_preview,
+        audio_levels,
         start_recording,
         stop_recording,
         pause_recording,
@@ -412,6 +457,7 @@ pub fn run() {
         delete_recordings,
         recording_status,
         open_path,
+        open_url,
         reveal_path,
         open_log_folder,
         set_exclude_from_capture,
@@ -422,6 +468,7 @@ pub fn run() {
         default_dirs,
         set_shortcuts,
         open_path,
+        open_url,
         reveal_path,
         open_log_folder,
         set_exclude_from_capture,
@@ -437,6 +484,8 @@ pub fn run() {
                 if let Some(session) = _app.state::<AppState>().session.lock().take() {
                     let _ = session.stop();
                 }
+                #[cfg(windows)]
+                camera_preview::shutdown();
             }
         });
 }

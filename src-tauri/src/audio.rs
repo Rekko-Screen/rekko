@@ -1,41 +1,65 @@
-//! Audio capture for recordings: microphone, system sound, or both mixed.
+//! Audio capture for recordings: microphone, system sound, or both mixed,
+//! plus the live level preview shown before recording.
 //!
 //! * System sound uses WASAPI loopback (cpal does this automatically when an
 //!   *output* device is opened as an input stream).
-//! * Microphone uses the default input device.
+//! * Microphone uses the default input device, downmixed to mono (all
+//!   capsules of a microphone array averaged) and sent to both sides.
 //!
-//! Everything is resampled to 48 kHz stereo and mixed on a wall-clock
-//! timeline that starts with the video. Output runs a fixed 100 ms behind
-//! real time so every device's packets have arrived before they are mixed.
-//! A source that delivers nothing (loopback while nothing plays) simply
-//! contributes silence, so the audio track is always continuous.
+//! Every device is resampled to 48 kHz with a band-limited filter and placed
+//! on a wall-clock timeline that starts with the video. Each packet carries
+//! the time it was captured (WASAPI's QPC timestamp), so every device lands
+//! on the timeline where it belongs. A device's own clock always runs a bit
+//! fast or slow; instead of inserting silence (crackles) or throwing packets
+//! away (clicks) when its queue runs dry or overflows, the resampling ratio is
+//! nudged by up to ±0.5 % to follow it ([`dsp::DriftControl`]).
+//!
+//! Output runs a fixed 100 ms behind real time so every device's packets
+//! have arrived before they are mixed. A source that delivers nothing
+//! (loopback while nothing plays) simply contributes silence, so the audio
+//! track is always continuous. The mix goes through a look-ahead limiter
+//! (no clipping when the microphone and system sound add up) and is rounded
+//! to 16 bits with dither.
 
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use cpal::{FromSample, SampleFormat, SizedSample};
+use cpal::{FromSample, InputStreamTimestamp, SampleFormat, SizedSample};
+use parking_lot::Mutex;
 use serde::Serialize;
 
+use crate::dsp::{self, DcBlocker, DriftControl, Limiter, MicEnhancer, Quantizer, Resampler, LIMITER_DELAY};
 use crate::recorder::{ensure_com, Shared};
 
-pub const OUT_RATE: u32 = 48_000;
+pub const OUT_RATE: u32 = dsp::RATE;
 
 /// Output lags the wall clock by this much (frames) so packets can arrive.
 const LATENCY_FRAMES: u64 = (OUT_RATE / 10) as u64; // 100 ms
-/// A source queue longer than this (beyond what is due) is trimmed: protects
-/// against clock drift between the sound card and the system clock.
-const MAX_EXTRA_FRAMES: u64 = (OUT_RATE * 4 / 10) as u64; // 400 ms
+/// A source this far off the timeline (seconds) is put back at once (silence
+/// inserted or old audio dropped): only after a device stalled or when a
+/// source starts. Smaller errors are steered away by drift control.
+const RESYNC_SECS: f64 = 0.03;
+/// A gap this long in a device's packets restarts its resampler.
+const GAP_SECS: f64 = 0.05;
+/// A device that sent nothing for this long is idle (loopback while nothing
+/// plays): its queue runs dry and it is put back on time when it returns.
+const IDLE_AFTER: Duration = Duration::from_millis(100);
+/// While nothing is being written, keep at most this much audio (frames).
+const IDLE_KEEP_FRAMES: usize = (OUT_RATE / 4) as usize;
 const PUMP_TICK: Duration = Duration::from_millis(10);
 
 #[derive(Clone, Copy, Debug, Default, serde::Deserialize)]
 pub struct AudioSel {
     pub mic: bool,
     pub system: bool,
+    /// Microphone clean-up: rumble filter, noise reduction, level control.
+    #[serde(default)]
+    pub enhance: bool,
 }
 
 impl AudioSel {
@@ -64,31 +88,392 @@ pub fn default_devices() -> AudioDevices {
 }
 
 /// Peak levels (0..1) of the sources, for the meters in the UI.
-#[derive(Default)]
 pub struct Levels {
     pub mic: AtomicU32,
     pub system: AtomicU32,
 }
 
-impl Levels {
-    pub fn get(a: &AtomicU32) -> f32 {
-        f32::from_bits(a.load(Ordering::Relaxed))
+impl Default for Levels {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
-/// Interleaved stereo f32 chunk at the device's native sample rate.
-struct Chunk(Vec<f32>);
+impl Levels {
+    pub const fn new() -> Self {
+        Self { mic: AtomicU32::new(0), system: AtomicU32::new(0) }
+    }
+
+    pub fn get(a: &AtomicU32) -> f32 {
+        f32::from_bits(a.load(Ordering::Relaxed))
+    }
+
+    fn slot(&self, kind: Kind) -> &AtomicU32 {
+        match kind {
+            Kind::Mic => &self.mic,
+            Kind::System => &self.system,
+        }
+    }
+
+    fn set(&self, kind: Kind, v: f32) {
+        self.slot(kind).store(v.to_bits(), Ordering::Relaxed);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Live levels (recording or preview)
+// ---------------------------------------------------------------------------
+
+/// Levels of the running recording's devices.
+static RECORDING_LEVELS: Levels = Levels::new();
+/// Levels of the preview's devices.
+static PREVIEW_LEVELS: Levels = Levels::new();
+/// How many recordings hold the microphone / system sound open. While one
+/// does, the preview closes that device and shows the recording's levels.
+static RECORDING_MIC: AtomicUsize = AtomicUsize::new(0);
+static RECORDING_SYSTEM: AtomicUsize = AtomicUsize::new(0);
+
+fn recording_count(kind: Kind) -> &'static AtomicUsize {
+    match kind {
+        Kind::Mic => &RECORDING_MIC,
+        Kind::System => &RECORDING_SYSTEM,
+    }
+}
+
+/// Marks a recording's devices as in use for as long as it lives.
+struct Claim(AudioSel);
+
+impl Claim {
+    fn new(sel: AudioSel) -> Self {
+        for kind in Kind::selected(sel) {
+            recording_count(kind).fetch_add(1, Ordering::SeqCst);
+        }
+        Self(sel)
+    }
+}
+
+impl Drop for Claim {
+    fn drop(&mut self) {
+        for kind in Kind::selected(self.0) {
+            RECORDING_LEVELS.set(kind, 0.0);
+            recording_count(kind).fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+}
+
+/// Live input levels (0..1) for the UI.
+#[derive(Serialize, Clone, Copy, Default, Debug)]
+pub struct LiveLevels {
+    pub mic: f32,
+    pub system: f32,
+}
+
+/// The recording's levels for the devices it records, the preview's for the
+/// others. Same meter (peak with a 20 %-per-10 ms fall) in both.
+pub fn live_levels() -> LiveLevels {
+    let pick = |kind: Kind| {
+        let from = if recording_count(kind).load(Ordering::SeqCst) > 0 { &RECORDING_LEVELS } else { &PREVIEW_LEVELS };
+        Levels::get(from.slot(kind))
+    };
+    LiveLevels { mic: pick(Kind::Mic), system: pick(Kind::System) }
+}
+
+/// Keeps the microphone and/or system sound open for the meters (`false`
+/// for both closes them). Devices a recording already holds are not opened
+/// twice: their levels come from the recording.
+pub fn set_preview(mic: bool, system: bool) {
+    let mut slot = PREVIEW.lock();
+    if mic || system {
+        if slot.is_none() {
+            match Preview::start() {
+                Ok(p) => *slot = Some(p),
+                Err(e) => {
+                    log::warn!("level preview: {e}");
+                    return;
+                }
+            }
+        }
+        if let Some(p) = slot.as_ref() {
+            p.ctl.mic.store(mic, Ordering::SeqCst);
+            p.ctl.system.store(system, Ordering::SeqCst);
+        }
+    } else if let Some(p) = slot.take() {
+        drop(slot);
+        p.stop();
+    }
+}
+
+static PREVIEW: Mutex<Option<Preview>> = Mutex::new(None);
+
+struct PreviewCtl {
+    mic: AtomicBool,
+    system: AtomicBool,
+    stop: AtomicBool,
+}
+
+impl PreviewCtl {
+    fn wants(&self, kind: Kind) -> bool {
+        match kind {
+            Kind::Mic => self.mic.load(Ordering::SeqCst),
+            Kind::System => self.system.load(Ordering::SeqCst),
+        }
+    }
+}
+
+struct Preview {
+    ctl: Arc<PreviewCtl>,
+    handle: JoinHandle<()>,
+}
+
+impl Preview {
+    fn start() -> Result<Self, String> {
+        let ctl = Arc::new(PreviewCtl {
+            mic: AtomicBool::new(false),
+            system: AtomicBool::new(false),
+            stop: AtomicBool::new(false),
+        });
+        let thread_ctl = ctl.clone();
+        let handle = thread::Builder::new()
+            .name("rekko-levels".into())
+            .spawn(move || preview_thread(thread_ctl))
+            .map_err(|e| format!("couldn't start: {e}"))?;
+        Ok(Self { ctl, handle })
+    }
+
+    fn stop(self) {
+        self.ctl.stop.store(true, Ordering::SeqCst);
+        let _ = self.handle.join();
+    }
+}
+
+/// One device opened for its level only.
+struct Meter {
+    _stream: cpal::Stream,
+    rx: Receiver<Chunk>,
+    dead: Arc<AtomicBool>,
+    level: f32,
+}
+
+fn preview_thread(ctl: Arc<PreviewCtl>) {
+    ensure_com();
+    let kinds = [Kind::Mic, Kind::System];
+    let mut open: [Option<Meter>; 2] = [None, None];
+    let mut retry_at: [Option<Instant>; 2] = [None, None];
+    while !ctl.stop.load(Ordering::SeqCst) {
+        thread::sleep(PUMP_TICK);
+        for (i, &kind) in kinds.iter().enumerate() {
+            let want = ctl.wants(kind) && recording_count(kind).load(Ordering::SeqCst) == 0;
+            if open[i].as_ref().is_some_and(|m| m.dead.load(Ordering::SeqCst)) {
+                // Unplugged: try again in a moment (maybe another default).
+                open[i] = None;
+                retry_at[i] = Some(Instant::now() + Duration::from_secs(2));
+            }
+            if !want {
+                open[i] = None;
+                retry_at[i] = None;
+            } else if open[i].is_none() && retry_at[i].is_none_or(|t| Instant::now() >= t) {
+                let (tx, rx) = mpsc::sync_channel(64);
+                let dead = Arc::new(AtomicBool::new(false));
+                match open_stream(kind, tx, Some(dead.clone())) {
+                    Ok((stream, _, _)) => {
+                        open[i] = Some(Meter { _stream: stream, rx, dead, level: 0.0 });
+                        retry_at[i] = None;
+                    }
+                    Err(e) => {
+                        if retry_at[i].is_none() {
+                            log::warn!("level preview: {e}");
+                        }
+                        retry_at[i] = Some(Instant::now() + Duration::from_secs(3));
+                    }
+                }
+            }
+            let level = match open[i].as_mut() {
+                Some(m) => {
+                    let mut peak = 0f32;
+                    while let Ok(c) = m.rx.try_recv() {
+                        peak = peak.max(dsp::peak(&c.data));
+                    }
+                    m.level = dsp::meter(m.level, peak);
+                    m.level
+                }
+                None => 0.0,
+            };
+            PREVIEW_LEVELS.set(kind, level);
+        }
+    }
+    drop(open);
+    PREVIEW_LEVELS.set(Kind::Mic, 0.0);
+    PREVIEW_LEVELS.set(Kind::System, 0.0);
+}
+
+// ---------------------------------------------------------------------------
+// Devices
+// ---------------------------------------------------------------------------
+
+/// A packet at the device's sample rate: mono for the microphone,
+/// interleaved stereo for system sound.
+struct Chunk {
+    data: Vec<f32>,
+    /// When its first frame was captured.
+    captured: Instant,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Kind {
+    Mic,
+    System,
+}
+
+impl Kind {
+    fn channels(self) -> usize {
+        match self {
+            Kind::Mic => 1,
+            Kind::System => 2,
+        }
+    }
+
+    fn selected(sel: AudioSel) -> impl Iterator<Item = Kind> {
+        [(sel.mic, Kind::Mic), (sel.system, Kind::System)].into_iter().filter_map(|(on, k)| on.then_some(k))
+    }
+}
+
+fn open_stream(
+    kind: Kind,
+    tx: SyncSender<Chunk>,
+    dead: Option<Arc<AtomicBool>>,
+) -> Result<(cpal::Stream, u32, String), String> {
+    let host = cpal::default_host();
+    let (device, config) = match kind {
+        Kind::System => {
+            let dev = host.default_output_device().ok_or("No speakers or headphones found for system sound.")?;
+            let cfg = dev.default_output_config().map_err(|e| format!("Can't read the playback device format: {e}"))?;
+            (dev, cfg)
+        }
+        Kind::Mic => {
+            let dev =
+                host.default_input_device().ok_or("No microphone found. Plug one in or turn the microphone off.")?;
+            let cfg = dev.default_input_config().map_err(|e| format!("Can't read the microphone format: {e}"))?;
+            (dev, cfg)
+        }
+    };
+    let name = device_name(&device);
+
+    let sample_format = config.sample_format();
+    let stream_config: cpal::StreamConfig = config.config();
+    let channels = stream_config.channels as usize;
+    let rate = stream_config.sample_rate;
+    if channels == 0 || rate == 0 {
+        return Err(format!("\"{name}\" reports an unusable format."));
+    }
+    log::info!("{kind:?} \"{name}\": {rate} Hz, {channels} ch, {sample_format:?}");
+
+    let err_fn = move |e: cpal::Error| {
+        log::warn!("audio stream error: {e}");
+        if e.kind() == cpal::ErrorKind::DeviceNotAvailable {
+            if let Some(d) = &dead {
+                d.store(true, Ordering::SeqCst);
+            }
+        }
+    };
+
+    macro_rules! build {
+        ($t:ty) => {
+            device.build_input_stream::<$t, _, _>(
+                stream_config.clone(),
+                {
+                    let tx = tx.clone();
+                    move |data: &[$t], info: &cpal::InputCallbackInfo| {
+                        push_chunk(kind, data, channels, rate, info.timestamp(), &tx)
+                    }
+                },
+                err_fn,
+                Some(Duration::from_secs(5)),
+            )
+        };
+    }
+
+    let stream = match sample_format {
+        SampleFormat::F32 => build!(f32),
+        SampleFormat::I16 => build!(i16),
+        SampleFormat::I32 => build!(i32),
+        SampleFormat::U16 => build!(u16),
+        SampleFormat::U8 => build!(u8),
+        SampleFormat::I8 => build!(i8),
+        SampleFormat::F64 => build!(f64),
+        other => return Err(format!("Unsupported audio sample format: {other:?}")),
+    }
+    .map_err(|e| format!("Can't open \"{name}\": {e}"))?;
+
+    stream.play().map_err(|e| format!("Can't start \"{name}\": {e}"))?;
+    Ok((stream, rate, name))
+}
+
+/// Converts a device packet to f32 (mono for the microphone, stereo for
+/// system sound) and stamps it with its capture time.
+fn push_chunk<T>(kind: Kind, data: &[T], channels: usize, rate: u32, ts: InputStreamTimestamp, tx: &SyncSender<Chunk>)
+where
+    T: SizedSample,
+    f32: FromSample<T>,
+{
+    let frames = data.len() / channels;
+    if frames == 0 {
+        return;
+    }
+    // WASAPI stamps the first frame of each packet with the time it was
+    // captured; `callback` is now, on the same clock. Without a sensible
+    // stamp, assume the packet just finished arriving.
+    let age = ts
+        .callback
+        .checked_duration_since(ts.capture)
+        .filter(|d| *d < Duration::from_millis(500))
+        .unwrap_or_else(|| Duration::from_secs_f64(frames as f64 / rate as f64));
+    let now = Instant::now();
+    let captured = now.checked_sub(age).unwrap_or(now);
+
+    let mut out = Vec::with_capacity(frames * kind.channels());
+    let mut tmp = [0f32; 8];
+    let n = channels.min(tmp.len());
+    for frame in data.chunks_exact(channels) {
+        for (t, s) in tmp.iter_mut().zip(&frame[..n]) {
+            *t = s.to_sample::<f32>();
+        }
+        match kind {
+            Kind::Mic => out.push(dsp::mic_mono(&tmp[..n])),
+            Kind::System => {
+                let (l, r) = dsp::speakers_stereo(&tmp[..n]);
+                out.push(l);
+                out.push(r);
+            }
+        }
+    }
+    // Never block the audio callback; drop if the pump is hopelessly behind.
+    let _ = tx.try_send(Chunk { data: out, captured });
+}
+
+/// Signed seconds from `a` to `b`.
+fn secs_between(a: Instant, b: Instant) -> f64 {
+    match b.checked_duration_since(a) {
+        Some(d) => d.as_secs_f64(),
+        None => -a.duration_since(b).as_secs_f64(),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Recording
+// ---------------------------------------------------------------------------
 
 pub struct AudioPump {
     stop: Arc<AtomicBool>,
     handle: Option<JoinHandle<()>>,
     pub devices: AudioDevices,
+    _claim: Claim,
 }
 
 impl AudioPump {
     /// Opens the devices and starts the pump. Fails fast (before recording
     /// starts) if a device can't be opened, so the user gets a clear error.
     pub fn start(sel: AudioSel, shared: Arc<Shared>) -> Result<Self, String> {
+        let claim = Claim::new(sel);
         let stop = Arc::new(AtomicBool::new(false));
         let (init_tx, init_rx) = mpsc::sync_channel::<Result<AudioDevices, String>>(1);
 
@@ -99,7 +484,7 @@ impl AudioPump {
             .map_err(|e| format!("Failed to start audio thread: {e}"))?;
 
         match init_rx.recv_timeout(Duration::from_secs(10)) {
-            Ok(Ok(devices)) => Ok(Self { stop, handle: Some(handle), devices }),
+            Ok(Ok(devices)) => Ok(Self { stop, handle: Some(handle), devices, _claim: claim }),
             Ok(Err(e)) => {
                 let _ = handle.join();
                 Err(e)
@@ -129,139 +514,153 @@ impl Drop for AudioPump {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Kind {
-    Mic,
-    System,
-}
-
-fn open_stream(kind: Kind, tx: SyncSender<Chunk>) -> Result<(cpal::Stream, u32, String), String> {
-    let host = cpal::default_host();
-    let (device, config) = match kind {
-        Kind::System => {
-            let dev = host.default_output_device().ok_or("No speakers or headphones found for system sound.")?;
-            let cfg = dev.default_output_config().map_err(|e| format!("Can't read the playback device format: {e}"))?;
-            (dev, cfg)
-        }
-        Kind::Mic => {
-            let dev = host
-                .default_input_device()
-                .ok_or("No microphone found. Plug one in or turn the microphone off.")?;
-            let cfg = dev.default_input_config().map_err(|e| format!("Can't read the microphone format: {e}"))?;
-            (dev, cfg)
-        }
-    };
-    let name = device_name(&device);
-
-    let sample_format = config.sample_format();
-    let stream_config: cpal::StreamConfig = config.config();
-    let channels = stream_config.channels as usize;
-    let rate = stream_config.sample_rate;
-
-    let err_fn = |e: cpal::Error| log::warn!("audio stream error: {e}");
-
-    macro_rules! build {
-        ($t:ty) => {
-            device.build_input_stream::<$t, _, _>(
-                stream_config.clone(),
-                {
-                    let tx = tx.clone();
-                    move |data: &[$t], _| push_stereo(data, channels, &tx)
-                },
-                err_fn,
-                Some(Duration::from_secs(5)),
-            )
-        };
-    }
-
-    let stream = match sample_format {
-        SampleFormat::F32 => build!(f32),
-        SampleFormat::I16 => build!(i16),
-        SampleFormat::I32 => build!(i32),
-        SampleFormat::U16 => build!(u16),
-        SampleFormat::U8 => build!(u8),
-        SampleFormat::I8 => build!(i8),
-        SampleFormat::F64 => build!(f64),
-        other => return Err(format!("Unsupported audio sample format: {other:?}")),
-    }
-    .map_err(|e| format!("Can't open \"{name}\": {e}"))?;
-
-    stream.play().map_err(|e| format!("Can't start \"{name}\": {e}"))?;
-    Ok((stream, rate, name))
-}
-
-/// Converts any sample type / channel layout to interleaved stereo f32.
-fn push_stereo<T>(data: &[T], channels: usize, tx: &SyncSender<Chunk>)
-where
-    T: SizedSample,
-    f32: FromSample<T>,
-{
-    if channels == 0 {
-        return;
-    }
-    let mut out = Vec::with_capacity(data.len() / channels * 2);
-    for frame in data.chunks_exact(channels) {
-        let (l, r) = match channels {
-            1 => {
-                let m = frame[0].to_sample::<f32>();
-                (m, m)
-            }
-            2 => (frame[0].to_sample::<f32>(), frame[1].to_sample::<f32>()),
-            _ => {
-                // 5.1 / 7.1 etc: front L/R plus centre at -3 dB.
-                let c = frame[2].to_sample::<f32>() * 0.707;
-                (frame[0].to_sample::<f32>() + c, frame[1].to_sample::<f32>() + c)
-            }
-        };
-        out.push(l);
-        out.push(r);
-    }
-    // Never block the audio callback; drop if the pump is hopelessly behind.
-    let _ = tx.try_send(Chunk(out));
-}
-
-/// Simple linear-interpolation resampler for interleaved stereo.
-struct Resampler {
-    step: f64, // input frames per output frame
-    pos: f64,  // fractional read position into `buf` (in frames)
-    buf: Vec<f32>,
-}
-
-impl Resampler {
-    fn new(in_rate: u32) -> Self {
-        Self { step: in_rate as f64 / OUT_RATE as f64, pos: 0.0, buf: Vec::new() }
-    }
-
-    fn process(&mut self, input: &[f32], out: &mut impl Extend<f32>) {
-        if (self.step - 1.0).abs() < f64::EPSILON {
-            out.extend(input.iter().copied());
-            return;
-        }
-        self.buf.extend_from_slice(input);
-        let frames = self.buf.len() / 2;
-        while self.pos + 1.0 < frames as f64 {
-            let i = self.pos.floor() as usize;
-            let t = (self.pos - i as f64) as f32;
-            let (l0, r0) = (self.buf[i * 2], self.buf[i * 2 + 1]);
-            let (l1, r1) = (self.buf[i * 2 + 2], self.buf[i * 2 + 3]);
-            out.extend([l0 + (l1 - l0) * t, r0 + (r1 - r0) * t]);
-            self.pos += self.step;
-        }
-        // Drop fully consumed frames, keep the one we interpolate from.
-        let consumed = (self.pos.floor() as usize).min(frames.saturating_sub(1));
-        self.buf.drain(..consumed * 2);
-        self.pos -= consumed as f64;
-    }
-}
-
 struct Source {
     kind: Kind,
     _stream: cpal::Stream,
     rx: Receiver<Chunk>,
+    rate: u32,
     resampler: Resampler,
+    drift: DriftControl,
+    dc: DcBlocker,
+    enhancer: Option<MicEnhancer>,
+    /// Resampler output (the source's channels, 48 kHz).
+    scratch: Vec<f32>,
     /// Interleaved stereo samples at 48 kHz waiting to be mixed.
     fifo: VecDeque<f32>,
+    /// Capture time of the newest frame received.
+    newest: Option<Instant>,
+    /// When the last packet arrived.
+    last_data: Option<Instant>,
+    last_control: Option<Instant>,
+    /// Placed on the current timeline yet.
+    aligned: bool,
     level: f32,
+}
+
+impl Source {
+    fn new(kind: Kind, stream: cpal::Stream, rx: Receiver<Chunk>, rate: u32, enhance: bool) -> Self {
+        Self {
+            kind,
+            _stream: stream,
+            rx,
+            rate,
+            resampler: Resampler::new(rate, OUT_RATE, kind.channels()),
+            drift: DriftControl::new(),
+            dc: DcBlocker::new(OUT_RATE),
+            enhancer: (kind == Kind::Mic && enhance).then(MicEnhancer::new),
+            scratch: Vec::with_capacity(OUT_RATE as usize),
+            fifo: VecDeque::with_capacity(OUT_RATE as usize),
+            newest: None,
+            last_data: None,
+            last_control: None,
+            aligned: false,
+            level: 0.0,
+        }
+    }
+
+    /// Takes the packets that arrived, resamples and cleans them up into the
+    /// queue. Returns their peak (for the meter).
+    fn ingest(&mut self) -> f32 {
+        let ch = self.kind.channels();
+        let frame_secs = 1.0 / self.rate as f64;
+        let mut peak = 0f32;
+        while let Ok(Chunk { data, captured }) = self.rx.try_recv() {
+            let frames = data.len() / ch;
+            if frames == 0 {
+                continue;
+            }
+            // A gap (loopback goes quiet while nothing plays, or a device
+            // hiccup): don't join the two sides with the filter's history;
+            // put silence in between so the new sound lands where it belongs.
+            if let Some(newest) = self.newest {
+                let ahead = secs_between(newest, captured);
+                if ahead > frame_secs + GAP_SECS {
+                    let held = self.resampler.backlog() / self.rate as f64;
+                    let fill = ((ahead + held).min(1.0) * OUT_RATE as f64 - 1.0).round().max(0.0) as usize;
+                    self.fifo.extend(std::iter::repeat_n(0.0, fill * 2));
+                    self.resampler.reset();
+                }
+            }
+            peak = peak.max(dsp::peak(&data));
+            self.scratch.clear();
+            self.resampler.process(&data, self.drift.adjust(), &mut self.scratch);
+            match self.kind {
+                Kind::Mic => {
+                    match self.enhancer.as_mut() {
+                        Some(e) => e.process(&mut self.scratch),
+                        None => {
+                            for v in self.scratch.iter_mut() {
+                                *v = self.dc.tick(*v);
+                            }
+                        }
+                    }
+                    for &v in &self.scratch {
+                        self.fifo.push_back(v);
+                        self.fifo.push_back(v);
+                    }
+                }
+                Kind::System => self.fifo.extend(self.scratch.iter().copied()),
+            }
+            self.newest = Some(captured + Duration::from_secs_f64((frames - 1) as f64 * frame_secs));
+            self.last_data = Some(Instant::now());
+        }
+        peak
+    }
+
+    fn queued(&self) -> usize {
+        self.fifo.len() / 2
+    }
+
+    /// Nothing is being written: keep at most `keep` recent frames, and place
+    /// the source on the timeline again when writing resumes.
+    fn idle(&mut self, keep: usize) {
+        let extra = self.queued().saturating_sub(keep);
+        self.fifo.drain(..extra * 2);
+        self.aligned = false;
+        self.last_control = None;
+    }
+
+    /// Seconds of audio queued beyond what the timeline wants when the head
+    /// of the queue should have been captured at `head_due`.
+    fn timeline_error(&self, head_due: Instant) -> Option<f64> {
+        let newest = self.newest?;
+        // Newest frame already in the queue (the filter holds some back).
+        let tail = secs_between(head_due, newest) - self.resampler.backlog() / self.rate as f64;
+        Some(dsp::queue_error(self.queued(), tail))
+    }
+
+    /// Keeps the queue on the timeline: drift control normally, an immediate
+    /// fix when starting or after a stall.
+    fn keep_time(&mut self, head_due: Instant, now: Instant) {
+        let live = self.last_data.is_some_and(|t| now.duration_since(t) < IDLE_AFTER);
+        if !live {
+            // Idle: it plays out and then contributes silence; put back on
+            // time when packets return.
+            self.aligned = false;
+            self.last_control = None;
+            return;
+        }
+        let Some(error) = self.timeline_error(head_due) else { return };
+        if !self.aligned || error.abs() > RESYNC_SECS {
+            let frames = (error * OUT_RATE as f64).round() as i64;
+            if frames > 0 {
+                let n = (frames as usize).min(self.queued());
+                self.fifo.drain(..n * 2);
+            } else {
+                for _ in 0..(-frames) * 2 {
+                    self.fifo.push_front(0.0);
+                }
+            }
+            if self.aligned {
+                log::info!("{:?} sound was {:.0} ms off; put back on time", self.kind, error * 1000.0);
+            }
+            self.aligned = true;
+        } else {
+            let dt = self.last_control.map(|t| now.duration_since(t).as_secs_f64()).unwrap_or(0.0);
+            self.drift.update(error, dt);
+        }
+        self.last_control = Some(now);
+    }
 }
 
 fn pump_thread(
@@ -273,26 +672,16 @@ fn pump_thread(
     ensure_com();
     let mut sources = Vec::new();
     let mut devices = AudioDevices::default();
-    for (on, kind) in [(sel.mic, Kind::Mic), (sel.system, Kind::System)] {
-        if !on {
-            continue;
-        }
+    for kind in Kind::selected(sel) {
         // Bounded queue: ~2 s of 10 ms packets.
         let (tx, rx) = mpsc::sync_channel(256);
-        match open_stream(kind, tx) {
+        match open_stream(kind, tx, None) {
             Ok((stream, rate, name)) => {
                 match kind {
                     Kind::Mic => devices.mic = Some(name),
                     Kind::System => devices.system = Some(name),
                 }
-                sources.push(Source {
-                    kind,
-                    _stream: stream,
-                    rx,
-                    resampler: Resampler::new(rate),
-                    fifo: VecDeque::with_capacity(OUT_RATE as usize),
-                    level: 0.0,
-                });
+                sources.push(Source::new(kind, stream, rx, rate, sel.enhance));
             }
             Err(e) => {
                 let _ = init_tx.send(Err(e));
@@ -300,10 +689,15 @@ fn pump_thread(
             }
         }
     }
+    if sel.mic {
+        log::info!("microphone clean-up {}", if sel.enhance { "on" } else { "off" });
+    }
     let _ = init_tx.send(Ok(devices));
 
     let mut mix: Vec<f32> = Vec::with_capacity(OUT_RATE as usize);
     let mut bytes: Vec<u8> = Vec::with_capacity(OUT_RATE as usize * 4);
+    let mut limiter = Limiter::new(Limiter::DEFAULT_CEILING);
+    let mut quantizer = Quantizer::new();
     let mut sent: u64 = 0;
     let mut timeline: Option<u64> = None;
 
@@ -312,17 +706,10 @@ fn pump_thread(
 
         // Gather new audio and update the meters (outside the writer lock).
         for s in sources.iter_mut() {
-            let mut peak = 0f32;
-            while let Ok(Chunk(c)) = s.rx.try_recv() {
-                peak = c.iter().fold(peak, |p, v| p.max(v.abs()));
-                s.resampler.process(&c, &mut s.fifo);
-            }
-            s.level = peak.min(1.0).max(s.level * 0.8);
-            let slot = match s.kind {
-                Kind::Mic => &shared.levels.mic,
-                Kind::System => &shared.levels.system,
-            };
-            slot.store(s.level.to_bits(), Ordering::Relaxed);
+            let peak = s.ingest();
+            s.level = dsp::meter(s.level, peak);
+            shared.levels.set(s.kind, s.level);
+            RECORDING_LEVELS.set(s.kind, s.level);
         }
 
         let mut guard = shared.slot.lock();
@@ -330,18 +717,17 @@ fn pump_thread(
         let generation = slot.generation;
         let paused = shared.paused.load(Ordering::SeqCst);
         let (Some(epoch), Some(writer), false) = (slot.epoch, slot.writer.as_mut(), paused) else {
-            if paused {
-                // Paused: throw the sound away, keep the timeline.
-                for s in sources.iter_mut() {
-                    s.fifo.clear();
-                }
-                continue;
+            // Not writing yet, or paused: the sound is thrown away. A pause
+            // keeps the timeline; the sound after it is placed back on time
+            // when it resumes. Before the first frame, the last moments are
+            // kept so the file starts with sound.
+            let keep = if paused { 0 } else { IDLE_KEEP_FRAMES };
+            if !paused {
+                timeline = None;
             }
-            // Not writing yet: audio from before the video starts is dropped.
             for s in sources.iter_mut() {
-                s.fifo.clear();
+                s.idle(keep);
             }
-            timeline = None;
             continue;
         };
         // A new file (first frame, or a switch to another encoder) starts a
@@ -349,36 +735,35 @@ fn pump_thread(
         if timeline != Some(generation) {
             timeline = Some(generation);
             sent = 0;
+            limiter.reset();
             for s in sources.iter_mut() {
-                s.fifo.clear();
+                s.aligned = false;
             }
         }
 
+        let now = Instant::now();
         let due = ((epoch.elapsed().as_secs_f64() * OUT_RATE as f64) as u64).saturating_sub(LATENCY_FRAMES);
         if due <= sent {
             continue;
         }
         let n = (due - sent) as usize;
 
+        // The next frame mixed leaves the limiter `LIMITER_DELAY` frames
+        // later, so it should have been captured at this instant.
+        let head_due = epoch + Duration::from_secs_f64((sent + LIMITER_DELAY as u64) as f64 / OUT_RATE as f64);
         mix.clear();
         mix.resize(n * 2, 0.0);
         for s in sources.iter_mut() {
-            // Drift protection: never let a device run far ahead.
-            let queued = s.fifo.len() / 2;
-            let limit = n + (LATENCY_FRAMES + MAX_EXTRA_FRAMES) as usize;
-            if queued > limit {
-                s.fifo.drain(..(queued - n - LATENCY_FRAMES as usize) * 2);
-            }
-            let take = (s.fifo.len()).min(n * 2);
+            s.keep_time(head_due, now);
+            let take = s.fifo.len().min(n * 2);
             for (m, v) in mix.iter_mut().zip(s.fifo.drain(..take)) {
                 *m += v;
             }
         }
+        limiter.process(&mut mix);
 
         bytes.clear();
-        for v in &mix {
-            bytes.extend_from_slice(&((v.clamp(-1.0, 1.0) * i16::MAX as f32) as i16).to_le_bytes());
-        }
+        quantizer.extend_bytes(&mix, &mut bytes);
         match writer.write_audio(&bytes) {
             Ok(()) => sent += n as u64,
             // The video path notices a failed writer and replaces it.

@@ -19,8 +19,25 @@ import {
   type Sources,
   type Status,
 } from "./api";
-import { PREFS_KEY, availability, cameraInUse, folderFor, libraryFolders, normalizePrefs, recordOptions, type Gate, type Prefs } from "./model.ts";
+import { CameraPreview } from "./CameraPreview";
+import { LevelTrace, createLiveLevels } from "./LiveAudio";
+import {
+  PREFS_KEY,
+  availability,
+  cameraInUse,
+  folderFor,
+  libraryFolders,
+  normalizePrefs,
+  recordOptions,
+  screenshotSource,
+  type Prefs,
+  type ShotKind,
+} from "./model.ts";
+import { allSelected, prune, selectAll, selectedPaths, toggle as toggleSelected } from "./selection.ts";
 import { DEFAULT_SHORTCUTS, conflict, fromKeyPress } from "./shortcuts.ts";
+
+const REPO_URL = "https://github.com/toscani-tenekeu/rekko";
+const LICENSE_URL = `${REPO_URL}/blob/master/LICENSE`;
 
 type Phase = "idle" | "starting" | "recording" | "stopping" | "restarting";
 
@@ -146,6 +163,24 @@ const IconX = () => (
     <path d="M5.5 5.5l9 9M14.5 5.5l-9 9" />
   </Icon>
 );
+const IconArea = () => (
+  <Icon>
+    <path d="M3 6.5v-2a1 1 0 0 1 1-1h2M9 3.5h2M14 3.5h2a1 1 0 0 1 1 1v2M17 9.5v1M3 9.5v1M3 13.5v2a1 1 0 0 0 1 1h2M9 16.5h2M14 16.5h2a1 1 0 0 0 1-1v-2" />
+  </Icon>
+);
+const IconCheck = () => (
+  <Icon>
+    <path d="M4.5 10.5l3.5 3.5 7.5-8" />
+  </Icon>
+);
+/** The GitHub mark, drawn as an outline like the other icons. */
+const IconGitHub = () => (
+  <Icon>
+    <g transform="translate(0.4 0.4) scale(0.8)" stroke-width="2">
+      <path d="M9 19c-5 1.5-5-2.5-7-3m14 6v-3.87a3.37 3.37 0 0 0-.94-2.61c3.14-.35 6.44-1.54 6.44-7A5.44 5.44 0 0 0 20 4.77 5.07 5.07 0 0 0 19.91 1S18.73.65 16 2.48a13.38 13.38 0 0 0-7 0C6.27.65 5.09 1 5.09 1A5.07 5.07 0 0 0 5 4.77a5.44 5.44 0 0 0-1.5 3.78c0 5.42 3.3 6.61 6.44 7A3.37 3.37 0 0 0 9 18.13V22" />
+    </g>
+  </Icon>
+);
 
 /* ---------- small controls ---------- */
 
@@ -163,12 +198,18 @@ function Switch(props: { checked: boolean; disabled?: boolean; label: string; on
   );
 }
 
-function Meter(props: { level: number }) {
-  const bars = 16;
-  const lit = () => Math.round(Math.min(1, Math.sqrt(props.level)) * bars);
+/** A settings line with a switch: label, a one-line note, and an optional icon. */
+function ToggleRow(props: { label: string; note: string; checked: boolean; disabled?: boolean; icon?: JSX.Element; onChange: (v: boolean) => void }) {
   return (
-    <div class="meter" aria-hidden="true">
-      <For each={Array.from({ length: bars })}>{(_, i) => <i classList={{ on: i() < lit(), hot: i() >= bars - 3 }} />}</For>
+    <div class="row plain">
+      <Show when={props.icon}>
+        <span class="ic">{props.icon}</span>
+      </Show>
+      <span class="text">
+        {props.label}
+        <small class="wrap">{props.note}</small>
+      </span>
+      <Switch label={props.label} checked={props.checked} disabled={props.disabled} onChange={props.onChange} />
     </div>
   );
 }
@@ -271,17 +312,56 @@ function ShortcutField(props: {
   );
 }
 
-/** A titled group of settings; greyed out with a short reason when it doesn't apply. */
-function Section(props: { title: string; gate?: Gate; children: JSX.Element }) {
-  const off = () => props.gate !== undefined && !props.gate.on;
+/** A titled group of settings. */
+function Section(props: { title: string; children: JSX.Element }) {
   return (
-    <section class="section" classList={{ off: off() }} aria-disabled={off()}>
+    <section class="section">
       <h2 class="section-title">{props.title}</h2>
-      <Show when={off() && props.gate?.why}>
-        <small class="note">{props.gate!.why}</small>
-      </Show>
       {props.children}
     </section>
+  );
+}
+
+/** The screenshot button's menu: the whole screen (or window), or an area. */
+function ShotMenu(props: { window: boolean; shortcut: string; shortcutTakes: ShotKind; onPick: (kind: ShotKind) => void; onClose: () => void }) {
+  let menu: HTMLDivElement | undefined;
+  const items = () => Array.from(menu?.querySelectorAll<HTMLButtonElement>("[role=menuitem]") ?? []);
+  onMount(() => items()[0]?.focus());
+  const onKey = (e: KeyboardEvent) => {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      props.onClose();
+      menu?.parentElement?.querySelector<HTMLElement>("[aria-haspopup]")?.focus();
+    } else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      const list = items();
+      const i = list.indexOf(document.activeElement as HTMLButtonElement);
+      list[(i + (e.key === "ArrowDown" ? 1 : list.length - 1)) % list.length]?.focus();
+    }
+  };
+  const onPointer = (e: PointerEvent) => {
+    if (menu && !menu.parentElement?.contains(e.target as Node)) props.onClose();
+  };
+  window.addEventListener("keydown", onKey);
+  window.addEventListener("pointerdown", onPointer);
+  onCleanup(() => {
+    window.removeEventListener("keydown", onKey);
+    window.removeEventListener("pointerdown", onPointer);
+  });
+  const item = (kind: ShotKind, label: string, icon: JSX.Element) => (
+    <button type="button" role="menuitem" onClick={() => props.onPick(kind)}>
+      {icon}
+      <span>{label}</span>
+      <Show when={props.shortcutTakes === kind}>
+        <kbd>{props.shortcut}</kbd>
+      </Show>
+    </button>
+  );
+  return (
+    <div class="menu" role="menu" aria-label="Screenshot" ref={menu}>
+      {item("full", props.window ? "Whole window" : "Full screen", props.window ? <IconWindow /> : <IconScreen />)}
+      {item("area", "Select area", <IconArea />)}
+    </div>
   );
 }
 
@@ -351,6 +431,9 @@ export default function App() {
   const [paused, setPaused] = createSignal(false);
   const [confirmReq, setConfirmReq] = createSignal<ConfirmReq | null>(null);
   const [library, setLibrary] = createSignal<Recording[] | null>(null);
+  const [selecting, setSelecting] = createSignal(false);
+  const [picked, setPicked] = createSignal<Set<string>>(new Set());
+  const [shotMenu, setShotMenu] = createSignal(false);
 
   const busy = () => phase() !== "idle";
   const recording = () => phase() === "recording" || phase() === "stopping" || phase() === "restarting";
@@ -363,11 +446,19 @@ export default function App() {
       busy: busy(),
       shooting: shooting(),
       cameras: cameraCount(),
-      cursorToggle: info()?.capabilities?.cursor_toggle !== false,
       captureSupported: info()?.capabilities?.capture_supported !== false,
       hasSource: !!selected(),
     }),
   );
+  const cursorToggle = () => info()?.capabilities?.cursor_toggle !== false;
+  const showCamera = () => cameraInUse(prefs, cameraCount());
+
+  /** Live input levels for the rows; the inputs stay open only on the main screen. */
+  const levels = createLiveLevels(() => ({ mic: prefs.mic && view() === "main", system: prefs.system && view() === "main" }));
+
+  /** What a screenshot captures: a window when one is picked, else a whole screen. */
+  const shotIsWindow = () => screenshotSource(prefs, selected())?.kind === "window";
+
   const selectedCamera = () => {
     const list = cameras() ?? [];
     return (list.find((c) => c.id === prefs.cameraId) ?? list[0])?.id ?? "";
@@ -576,14 +667,19 @@ export default function App() {
     await startRecording();
   }
 
-  async function deleteFiles(paths: string[], label: string): Promise<boolean> {
-    const ok = await ask({
-      title: "Delete recording?",
-      body: `"${label}" will be moved to the Recycle Bin.`,
+  /** Asks before deleting; `label` names a single item. */
+  function confirmDelete(count: number, label?: string): Promise<boolean> {
+    const one = label !== undefined;
+    return ask({
+      title: one ? "Delete recording?" : `Delete ${count} files?`,
+      body: one ? `"${label}" will be moved to the Recycle Bin.` : "They will be moved to the Recycle Bin.",
       ok: "Delete",
       danger: true,
     });
-    if (!ok) return false;
+  }
+
+  /** Moves the files to the Recycle Bin in one call; false (and an error banner) if that failed. */
+  async function removeFiles(paths: string[]): Promise<boolean> {
     try {
       await api.deleteRecordings(paths);
     } catch (e) {
@@ -595,6 +691,10 @@ export default function App() {
     return true;
   }
 
+  async function deleteFiles(paths: string[], label: string): Promise<boolean> {
+    return (await confirmDelete(paths.length, label)) && (await removeFiles(paths));
+  }
+
   const lastPaths = (l: LastItem) => (l.kind === "shot" ? [l.shot.path] : l.take.parts.length ? l.take.parts : [l.take.path]);
   const lastPath = (l: LastItem) => (l.kind === "shot" ? l.shot.path : l.take.path);
 
@@ -603,21 +703,26 @@ export default function App() {
     if (l) await deleteFiles(lastPaths(l), fileName(lastPath(l)));
   }
 
-  async function takeScreenshot() {
+  async function takeScreenshot(kind: ShotKind) {
+    setShotMenu(false);
     const gate = gates().screenshot;
-    const source = selected();
-    if (!gate.on || !source) {
-      if (!shooting()) setError(gate.why ?? "Pick a screen or window first.");
+    if (!gate.on) {
+      if (!shooting()) setError(gate.why ?? "Can't take a screenshot right now.");
       return;
     }
     setShooting(true);
     setError(null);
+    const source = screenshotSource(prefs, selected());
     // Keep this window out of the picture (while recording, leave the
     // "hide this window" choice as it is so the video doesn't flicker).
     const hide = !busy() && !prefs.hideSelf;
     try {
       if (hide) await api.setExcludeFromCapture(true).catch(() => false);
-      const shot = await api.screenshot(source, prefs.cursor, prefs.screenshotDir);
+      const shot =
+        kind === "area"
+          ? await api.screenshotArea(source, prefs.cursor, prefs.screenshotDir)
+          : await api.screenshot(source, prefs.cursor, prefs.screenshotDir);
+      if (!shot) return; // area selection cancelled
       if (busy()) flash(`Screenshot saved: ${fileName(shot.path)}`);
       else setLast({ kind: "shot", shot });
     } catch (e) {
@@ -628,21 +733,51 @@ export default function App() {
     }
   }
 
+  const libraryPaths = createMemo(() => (library() ?? []).map((r) => r.path));
+
   async function refreshLibrary() {
     const dirs = libraryFolders(prefs);
-    if (!dirs.length) return setLibrary([]);
-    setLibrary(await api.listRecordings(dirs).catch(() => []));
+    setLibrary(dirs.length ? await api.listRecordings(dirs).catch(() => []) : []);
+    setPicked((p) => prune(p, libraryPaths()));
   }
 
   function openLibrary() {
     setLibrary(null);
+    endSelecting();
     setView("library");
     void refreshLibrary();
   }
 
-  async function deleteItem(r: Recording) {
-    if (await deleteFiles([r.path], r.name)) setLibrary((l) => (l ?? []).filter((x) => x.path !== r.path));
+  function endSelecting() {
+    setSelecting(false);
+    setPicked(new Set<string>());
   }
+
+  /** Drops deleted files from the list (and from the selection). */
+  function forget(paths: string[]) {
+    const gone = new Set(paths);
+    setLibrary((l) => (l ?? []).filter((x) => !gone.has(x.path)));
+    setPicked((p) => prune(p, libraryPaths()));
+  }
+
+  async function deleteItem(r: Recording) {
+    if (await deleteFiles([r.path], r.name)) forget([r.path]);
+  }
+
+  async function deletePicked() {
+    const paths = selectedPaths(picked(), libraryPaths());
+    if (!paths.length) return;
+    if (!(await confirmDelete(paths.length, paths.length === 1 ? fileName(paths[0]) : undefined))) return;
+    if (await removeFiles(paths)) {
+      forget(paths);
+      endSelecting();
+    } else {
+      // Some files may be gone even though the delete failed.
+      void refreshLibrary();
+    }
+  }
+
+  const allPicked = () => allSelected(picked(), libraryPaths());
 
   function toggle() {
     if (confirmReq()) return;
@@ -664,9 +799,18 @@ export default function App() {
     const unlisten = await listen("hotkey-toggle", toggle);
     onCleanup(unlisten);
     const unlistenShot = await listen("hotkey-screenshot", () => {
-      if (!confirmReq()) void takeScreenshot();
+      if (!confirmReq()) void takeScreenshot(prefs.shotShortcut);
     });
     onCleanup(unlistenShot);
+    // Esc leaves selection mode in the recordings list (the confirm dialog handles its own Esc).
+    const onEsc = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !e.defaultPrevented && !confirmReq() && view() === "library" && selecting()) {
+        e.preventDefault();
+        endSelecting();
+      }
+    };
+    window.addEventListener("keydown", onEsc);
+    onCleanup(() => window.removeEventListener("keydown", onEsc));
     const onFocus = () => {
       if (!busy()) {
         void refreshSources();
@@ -791,40 +935,62 @@ export default function App() {
             </svg>
           </label>
 
+          {/* Inputs, with live levels and the camera preview */}
           <div class="group">
             <div class="row" classList={{ off: busy() && !prefs.mic, dim: !prefs.mic }}>
               <span class="ic">
                 <IconMic />
               </span>
               <span class="text">
-                Microphone
-                <Show when={recording() && prefs.mic} fallback={<small>{prefs.mic ? devices().mic ?? "No microphone found" : "Off"}</small>}>
-                  <Meter level={status()?.mic_level ?? 0} />
-                </Show>
+                <span class="title">
+                  Microphone
+                  <small>{prefs.mic ? devices().mic ?? "No microphone found" : "Off"}</small>
+                </span>
+                <span class="level">
+                  <LevelTrace level={levels().mic} on={prefs.mic} label="Microphone level" />
+                </span>
               </span>
-              <Switch label="Microphone" checked={prefs.mic} disabled={busy()} onChange={(v) => save("mic", v)} />
+              <Switch label="Microphone" checked={prefs.mic} disabled={!gates().mic.on} onChange={(v) => save("mic", v)} />
             </div>
             <div class="row" classList={{ off: busy() && !prefs.system, dim: !prefs.system }}>
               <span class="ic">
                 <IconSpeaker />
               </span>
               <span class="text">
-                System sound
-                <Show when={recording() && prefs.system} fallback={<small>{prefs.system ? devices().system ?? "No speakers found" : "Off"}</small>}>
-                  <Meter level={status()?.system_level ?? 0} />
-                </Show>
+                <span class="title">
+                  System sound
+                  <small>{prefs.system ? devices().system ?? "No speakers found" : "Off"}</small>
+                </span>
+                <span class="level">
+                  <LevelTrace level={levels().system} on={prefs.system} label="System sound level" />
+                </span>
               </span>
-              <Switch label="System sound" checked={prefs.system} disabled={busy()} onChange={(v) => save("system", v)} />
+              <Switch label="System sound" checked={prefs.system} disabled={!gates().system.on} onChange={(v) => save("system", v)} />
             </div>
-            <div class="row" classList={{ off: !gates().camera.on, dim: !cameraInUse(prefs, cameraCount()) }}>
+            <div class="row" classList={{ off: !gates().camera.on && !showCamera(), dim: !showCamera(), tall: showCamera() }}>
               <span class="ic">
                 <IconCamera />
               </span>
               <span class="text">
-                Camera
-                <small>{!gates().camera.on && !busy() ? gates().camera.why : prefs.camera ? cameraName() : "Off"}</small>
+                <Show
+                  when={showCamera()}
+                  fallback={
+                    <>
+                      Camera
+                      <small>{!gates().camera.on && !busy() ? gates().camera.why : "Off"}</small>
+                    </>
+                  }
+                >
+                  <span class="title">
+                    Camera
+                    <small>{cameraName()}</small>
+                  </span>
+                  <div class="cam-slot">
+                    <CameraPreview device={prefs.cameraId || null} corner={prefs.cameraCorner} />
+                  </div>
+                </Show>
               </span>
-              <Switch label="Camera" checked={cameraInUse(prefs, cameraCount())} disabled={!gates().camera.on} onChange={(v) => save("camera", v)} />
+              <Switch label="Camera" checked={showCamera()} disabled={!gates().camera.on} onChange={(v) => save("camera", v)} />
             </div>
           </div>
 
@@ -909,16 +1075,30 @@ export default function App() {
               <span>{fileName(currentFolder()) || (audioOnly() ? "Music" : "Videos")}</span>
             </button>
             <span class="foot-actions">
-              <button
-                type="button"
-                class="icon-btn"
-                title={gates().screenshot.on ? `Screenshot (${prefs.screenshotShortcut})` : gates().screenshot.why}
-                aria-label="Take a screenshot"
-                disabled={!gates().screenshot.on}
-                onClick={() => void takeScreenshot()}
-              >
-                <IconShot />
-              </button>
+              <span class="menu-anchor">
+                <button
+                  type="button"
+                  class="icon-btn"
+                  classList={{ open: shotMenu() }}
+                  title={gates().screenshot.on ? "Screenshot" : gates().screenshot.why}
+                  aria-label="Take a screenshot"
+                  aria-haspopup="menu"
+                  aria-expanded={shotMenu()}
+                  disabled={!gates().screenshot.on}
+                  onClick={() => setShotMenu((v) => !v)}
+                >
+                  <IconShot />
+                </button>
+                <Show when={shotMenu() && gates().screenshot.on}>
+                  <ShotMenu
+                    window={shotIsWindow()}
+                    shortcut={prefs.screenshotShortcut}
+                    shortcutTakes={prefs.shotShortcut}
+                    onPick={(kind) => void takeScreenshot(kind)}
+                    onClose={() => setShotMenu(false)}
+                  />
+                </Show>
+              </span>
               <button type="button" class="icon-btn" title="Recordings" disabled={busy()} onClick={openLibrary}>
                 <IconList />
               </button>
@@ -933,13 +1113,35 @@ export default function App() {
       <Show when={view() === "library"}>
         <section class="library">
           <header class="settings-head">
-            <button type="button" class="icon-btn" title="Back" onClick={() => setView("main")}>
-              <IconBack />
-            </button>
-            <h1>Recordings</h1>
-            <button type="button" class="icon-btn push" title="Open folder" onClick={() => currentFolder() && api.openPath(currentFolder()).catch(() => {})}>
-              <IconFolder />
-            </button>
+            <Show
+              when={selecting()}
+              fallback={
+                <>
+                  <button type="button" class="icon-btn" title="Back" onClick={() => setView("main")}>
+                    <IconBack />
+                  </button>
+                  <h1>Recordings</h1>
+                  <button type="button" class="head-btn push" disabled={!library()?.length} onClick={() => setSelecting(true)}>
+                    Select
+                  </button>
+                  <button type="button" class="icon-btn" title="Open folder" onClick={() => currentFolder() && api.openPath(currentFolder()).catch(() => {})}>
+                    <IconFolder />
+                  </button>
+                </>
+              }
+            >
+              <button type="button" class="icon-btn" title="Done (Esc)" aria-label="Leave selection" onClick={endSelecting}>
+                <IconX />
+              </button>
+              <h1 aria-live="polite">{picked().size ? `${picked().size} selected` : "Select items"}</h1>
+              <button
+                type="button"
+                class="head-btn push"
+                onClick={() => setPicked(allPicked() ? new Set<string>() : selectAll(libraryPaths()))}
+              >
+                {allPicked() ? "Clear" : "Select all"}
+              </button>
+            </Show>
           </header>
           <Show when={library()} fallback={<p class="empty">Loading…</p>}>
             <Show
@@ -951,29 +1153,50 @@ export default function App() {
                 </div>
               }
             >
-              <ul class="rec-list">
+              <ul class="rec-list" classList={{ selecting: selecting() }}>
                 <For each={library()!}>
-                  {(r) => (
-                    <li class="item">
-                      <button type="button" class="item-main" title={r.path} onClick={() => api.openPath(r.path).catch((e) => setError(e.message))}>
-                        <span class="take-name">{r.name.replace(/\.(mp4|m4a|png)$/i, "")}</span>
-                        <small>
-                          {r.kind === "screenshot" ? "Screenshot · " : r.kind === "audio" ? "Audio · " : ""}
-                          {r.duration_ms != null ? `${formatTimecode(r.duration_ms).main} · ` : ""}
-                          {formatBytes(r.size_bytes)} · {formatDate(r.modified)}
-                        </small>
-                      </button>
-                      <button type="button" class="icon-btn" title={r.kind === "screenshot" ? "Open" : "Play"} onClick={() => api.openPath(r.path).catch((e) => setError(e.message))}>
-                        <IconPlay />
-                      </button>
-                      <button type="button" class="icon-btn" title="Show in folder" onClick={() => api.revealPath(r.path).catch((e) => setError(e.message))}>
-                        <IconFolder />
-                      </button>
-                      <button type="button" class="icon-btn danger" title="Delete" onClick={() => void deleteItem(r)}>
-                        <IconTrash />
-                      </button>
-                    </li>
-                  )}
+                  {(r) => {
+                    const isPicked = () => picked().has(r.path);
+                    return (
+                      <li class="item" classList={{ picked: selecting() && isPicked() }}>
+                        <button
+                          type="button"
+                          class="item-main"
+                          title={r.path}
+                          role={selecting() ? "checkbox" : undefined}
+                          aria-checked={selecting() ? isPicked() : undefined}
+                          onClick={() => (selecting() ? setPicked((p) => toggleSelected(p, r.path)) : api.openPath(r.path).catch((e) => setError(e.message)))}
+                        >
+                          <Show when={selecting()}>
+                            <span class="check" aria-hidden="true">
+                              <Show when={isPicked()}>
+                                <IconCheck />
+                              </Show>
+                            </span>
+                          </Show>
+                          <span class="item-text">
+                            <span class="take-name">{r.name.replace(/\.(mp4|m4a|png)$/i, "")}</span>
+                            <small>
+                              {r.kind === "screenshot" ? "Screenshot · " : r.kind === "audio" ? "Audio · " : ""}
+                              {r.duration_ms != null ? `${formatTimecode(r.duration_ms).main} · ` : ""}
+                              {formatBytes(r.size_bytes)} · {formatDate(r.modified)}
+                            </small>
+                          </span>
+                        </button>
+                        <Show when={!selecting()}>
+                          <button type="button" class="icon-btn" title={r.kind === "screenshot" ? "Open" : "Play"} onClick={() => api.openPath(r.path).catch((e) => setError(e.message))}>
+                            <IconPlay />
+                          </button>
+                          <button type="button" class="icon-btn" title="Show in folder" onClick={() => api.revealPath(r.path).catch((e) => setError(e.message))}>
+                            <IconFolder />
+                          </button>
+                          <button type="button" class="icon-btn danger" title="Delete" onClick={() => void deleteItem(r)}>
+                            <IconTrash />
+                          </button>
+                        </Show>
+                      </li>
+                    );
+                  }}
                 </For>
               </ul>
             </Show>
@@ -983,6 +1206,14 @@ export default function App() {
               <span>{error()}</span>
               <button type="button" class="x" aria-label="Dismiss" onClick={() => setError(null)}>
                 <IconX />
+              </button>
+            </div>
+          </Show>
+          <Show when={selecting()}>
+            <div class="select-bar">
+              <button type="button" class="btn danger" disabled={!picked().size} onClick={() => void deletePicked()}>
+                <IconTrash />
+                Delete ({picked().size})
               </button>
             </div>
           </Show>
@@ -998,13 +1229,12 @@ export default function App() {
             <h1>Settings</h1>
           </header>
 
-          <Section title="Video" gate={gates().video}>
+          <Section title="Recording">
             <div class="field">
               <span class="label">Quality</span>
               <Choice
                 label="Quality"
                 value={prefs.quality}
-                disabled={!gates().video.on}
                 options={[
                   { value: "low", label: "Small file" },
                   { value: "medium", label: "Balanced" },
@@ -1019,7 +1249,6 @@ export default function App() {
               <Choice
                 label="Frame rate"
                 value={prefs.fps}
-                disabled={!gates().video.on}
                 options={[
                   { value: 15, label: "15" },
                   { value: 30, label: "30" },
@@ -1034,7 +1263,6 @@ export default function App() {
               <Choice
                 label="Encoder"
                 value={prefs.encoder}
-                disabled={!gates().video.on}
                 options={[
                   { value: "auto", label: "Auto" },
                   { value: "gpu", label: "GPU" },
@@ -1053,29 +1281,40 @@ export default function App() {
               </small>
             </div>
 
-            <div class="row plain">
-              <span class="ic">
-                <IconCursor />
-              </span>
-              <span class="text">
-                Mouse pointer
-                <small>{gates().cursor.on || prefs.mode === "audio" ? (prefs.cursor ? "Shown in videos and screenshots" : "Hidden") : gates().cursor.why}</small>
-              </span>
-              <Switch label="Mouse pointer" checked={prefs.cursor} disabled={!gates().cursor.on} onChange={(v) => save("cursor", v)} />
-            </div>
+            <ToggleRow
+              icon={<IconCursor />}
+              label="Mouse pointer"
+              note={!cursorToggle() ? "Hiding the pointer needs Windows 10 version 2004 or newer." : prefs.cursor ? "Shown in videos and screenshots." : "Hidden in videos and screenshots."}
+              checked={prefs.cursor}
+              disabled={!cursorToggle()}
+              onChange={(v) => save("cursor", v)}
+            />
+            <ToggleRow
+              label="Hide Rekko in recordings"
+              note="Keeps this window out of videos and screenshots."
+              checked={prefs.hideSelf}
+              onChange={(v) => {
+                save("hideSelf", v);
+                void api.setExcludeFromCapture(v);
+              }}
+            />
           </Section>
 
-          <Section title="Camera" gate={gates().cameraSetup}>
+          <Section title="Audio">
+            <ToggleRow
+              icon={<IconMic />}
+              label="Microphone enhancement"
+              note="Reduces background noise and evens out the volume."
+              checked={prefs.micEnhance}
+              onChange={(v) => save("micEnhance", v)}
+            />
+          </Section>
+
+          <Section title="Camera">
             <div class="field">
-              <span class="label">Camera</span>
+              <span class="label">Device</span>
               <label class="select">
-                <select
-                  aria-label="Camera"
-                  value={selectedCamera()}
-                  disabled={!gates().cameraSetup.on}
-                  onMouseDown={() => void refreshCameras()}
-                  onChange={(e) => save("cameraId", e.currentTarget.value)}
-                >
+                <select aria-label="Camera" value={selectedCamera()} onMouseDown={() => void refreshCameras()} onChange={(e) => save("cameraId", e.currentTarget.value)}>
                   <Show when={cameras()?.length} fallback={<option value="">No camera found</option>}>
                     <For each={cameras()!}>{(c) => <option value={c.id}>{c.name}</option>}</For>
                   </Show>
@@ -1083,11 +1322,10 @@ export default function App() {
               </label>
             </div>
             <div class="field">
-              <span class="label">Position</span>
+              <span class="label">Corner</span>
               <Choice
-                label="Camera position"
+                label="Camera corner"
                 value={prefs.cameraCorner}
-                disabled={!gates().cameraSetup.on}
                 options={[
                   { value: "top-left", label: "↖", title: "Top left" },
                   { value: "top-right", label: "↗", title: "Top right" },
@@ -1102,7 +1340,6 @@ export default function App() {
               <Choice
                 label="Camera size"
                 value={prefs.cameraSize}
-                disabled={!gates().cameraSetup.on}
                 options={[
                   { value: "small", label: "Small" },
                   { value: "medium", label: "Medium" },
@@ -1110,6 +1347,23 @@ export default function App() {
                 ]}
                 onChange={(v) => save("cameraSize", v)}
               />
+              <small class="note">Turn on Camera on the main screen to add it to screen recordings.</small>
+            </div>
+          </Section>
+
+          <Section title="Screenshots">
+            <div class="field">
+              <span class="label">Screenshot shortcut takes</span>
+              <Choice
+                label="Screenshot shortcut takes"
+                value={prefs.shotShortcut}
+                options={[
+                  { value: "full", label: "Full screen" },
+                  { value: "area", label: "Select area" },
+                ]}
+                onChange={(v) => save("shotShortcut", v)}
+              />
+              <small class="note">The screenshot button always lets you choose.</small>
             </div>
           </Section>
 
@@ -1161,28 +1415,32 @@ export default function App() {
             </For>
           </Section>
 
-          <div class="row plain">
-            <span class="text">
-              Hide this window in recordings
-              <small>Windows 10 2004 or newer</small>
-            </span>
-            <Switch
-              label="Hide this window in recordings"
-              checked={prefs.hideSelf}
-              onChange={(v) => {
-                save("hideSelf", v);
-                void api.setExcludeFromCapture(v);
-              }}
-            />
-          </div>
-
-          <p class="about">
-            Rekko {info()?.version ?? ""} · Record with {prefs.recordShortcut}, screenshot with {prefs.screenshotShortcut}
-            <br />
-            <button type="button" class="link" onClick={() => api.openLogFolder().catch(() => {})}>
+          <Section title="About">
+            <div class="about">
+              <div class="about-text">
+                <span class="about-name">
+                  Rekko <span class="about-ver">{info()?.version ? `v${info()!.version}` : ""}</span>
+                </span>
+                <button type="button" class="link" title={LICENSE_URL} onClick={() => api.openUrl(LICENSE_URL).catch((e) => setError(e.message))}>
+                  Licensed under AGPL-3.0
+                </button>
+              </div>
+              <button type="button" class="icon-btn" title="Rekko on GitHub" aria-label="Open Rekko on GitHub" onClick={() => api.openUrl(REPO_URL).catch((e) => setError(e.message))}>
+                <IconGitHub />
+              </button>
+            </div>
+            <button type="button" class="link about-log" onClick={() => api.openLogFolder().catch(() => {})}>
               Show log file
             </button>
-          </p>
+          </Section>
+          <Show when={error()}>
+            <div class="banner error" role="alert">
+              <span>{error()}</span>
+              <button type="button" class="x" aria-label="Dismiss" onClick={() => setError(null)}>
+                <IconX />
+              </button>
+            </div>
+          </Show>
         </section>
       </Show>
 

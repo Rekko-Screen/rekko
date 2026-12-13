@@ -1,0 +1,168 @@
+// Live microphone / system sound levels, before and during recording.
+// CONTRACT (owned by the audio work): keep these exports and props.
+
+import { createEffect, createMemo, createSignal, on, onCleanup, onMount, type JSX } from "solid-js";
+import { api, type Levels } from "./api";
+import { HOT_LEVEL, POLL_MS, TRACE_LENGTH, maskLevels, pushLevel, traceBars } from "./levels";
+
+const SILENT: Levels = { mic: 0, system: 0 };
+
+/**
+ * Keeps the audio inputs open for the meters while `want().mic` or
+ * `want().system` is on, and returns the latest levels (0..1).
+ */
+export function createLiveLevels(want: () => { mic: boolean; system: boolean }): () => Levels {
+  const [levels, setLevels] = createSignal<Levels>(SILENT, {
+    equals: (a, b) => a.mic === b.mic && a.system === b.system,
+  });
+  const mic = createMemo(() => want().mic);
+  const system = createMemo(() => want().system);
+
+  // Preview changes go to the backend one at a time, in order, so a quick
+  // on/off can't leave the devices open.
+  let queue: Promise<void> = Promise.resolve();
+  const sendPreview = (m: boolean, s: boolean) => {
+    queue = queue.then(() => api.setAudioPreview(m, s)).catch(() => undefined);
+  };
+
+  let timer: ReturnType<typeof setInterval> | undefined;
+  let busy = false;
+  let alive = true;
+  const poll = async () => {
+    if (busy) return;
+    busy = true;
+    try {
+      const l = await api.audioLevels();
+      if (alive && timer !== undefined) setLevels(maskLevels(l, { mic: mic(), system: system() }));
+    } catch {
+      // Not available (no backend, or not Windows): the meters stay flat.
+    } finally {
+      busy = false;
+    }
+  };
+  const stopPolling = () => {
+    if (timer !== undefined) clearInterval(timer);
+    timer = undefined;
+  };
+
+  createEffect(
+    on([mic, system], ([m, s]) => {
+      sendPreview(m, s);
+      if (m || s) {
+        if (timer === undefined) timer = setInterval(poll, POLL_MS);
+        setLevels((l) => maskLevels(l, { mic: m, system: s }));
+      } else {
+        stopPolling();
+        setLevels(SILENT);
+      }
+    }),
+  );
+
+  onCleanup(() => {
+    alive = false;
+    stopPolling();
+    sendPreview(false, false);
+  });
+
+  return levels;
+}
+
+function cssVar(el: Element, name: string, fallback: string) {
+  return getComputedStyle(el).getPropertyValue(name).trim() || fallback;
+}
+
+/** A small scrolling level trace (recent history), drawn in the row. */
+export function LevelTrace(props: { level: number; on: boolean; label: string }): JSX.Element {
+  let box!: HTMLDivElement;
+  let canvas!: HTMLCanvasElement;
+  let history: number[] = [];
+
+  const draw = () => {
+    const ctx = canvas?.getContext("2d");
+    if (!ctx) return;
+    const dpr = window.devicePixelRatio || 1;
+    const w = Math.max(1, Math.round(box.clientWidth * dpr));
+    const h = Math.max(1, Math.round(box.clientHeight * dpr));
+    if (canvas.width !== w || canvas.height !== h) {
+      canvas.width = w;
+      canvas.height = h;
+    }
+    ctx.clearRect(0, 0, w, h);
+    const mid = h / 2;
+    const line = Math.max(1, Math.round(dpr));
+
+    // Flat centre line: the trace's resting state (and all of it when off).
+    ctx.globalAlpha = 1;
+    ctx.fillStyle = cssVar(box, "--line", "#2e2e33");
+    ctx.fillRect(0, Math.round(mid - line / 2), w, line);
+    if (!props.on) return;
+
+    const green = cssVar(box, "--green", "#5ad17a");
+    const amber = cssVar(box, "--amber", "#f2b14b");
+    const bars = traceBars(history, TRACE_LENGTH);
+    const slot = w / TRACE_LENGTH;
+    const gap = slot > 3 * dpr ? Math.round(dpr) : 0;
+    const start = TRACE_LENGTH - history.length;
+    bars.forEach((height, i) => {
+      if (height <= 0) return;
+      const x = Math.round(i * slot);
+      const bw = Math.max(1, Math.round((i + 1) * slot) - x - gap);
+      const bh = Math.max(line, Math.round(height * (h - 2)));
+      // Older bars fade out to the left.
+      ctx.globalAlpha = 0.35 + (0.65 * (i + 1)) / TRACE_LENGTH;
+      ctx.fillStyle = history[i - start] >= HOT_LEVEL ? amber : green;
+      ctx.fillRect(x, Math.round(mid - bh / 2), bw, bh);
+    });
+    ctx.globalAlpha = 1;
+  };
+
+  onMount(() => {
+    const tick = setInterval(() => {
+      if (!props.on) return;
+      history = pushLevel(history, props.level);
+      draw();
+    }, POLL_MS);
+    const resize = new ResizeObserver(() => draw());
+    resize.observe(box);
+    draw();
+    onCleanup(() => {
+      clearInterval(tick);
+      resize.disconnect();
+    });
+  });
+
+  // Turned off: forget the history and rest on the flat line.
+  createEffect(
+    on(
+      () => props.on,
+      (isOn) => {
+        if (!isOn) history = [];
+        if (canvas) draw();
+      },
+      { defer: true },
+    ),
+  );
+
+  return (
+    <div
+      ref={box}
+      class="trace"
+      role="img"
+      aria-label={props.label}
+      title={props.label}
+      data-on={props.on ? "true" : "false"}
+      style={{
+        position: "relative",
+        flex: "var(--trace-flex, 1 1 auto)",
+        "min-width": "0",
+        height: "var(--trace-height, 18px)",
+      }}
+    >
+      <canvas
+        ref={canvas}
+        aria-hidden="true"
+        style={{ position: "absolute", inset: "0", width: "100%", height: "100%", display: "block" }}
+      />
+    </div>
+  );
+}

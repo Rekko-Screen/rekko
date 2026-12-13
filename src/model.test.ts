@@ -1,25 +1,26 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { DEFAULT_PREFS, availability, libraryFolders, normalizePrefs, recordOptions, type Env, type Prefs } from "./model.ts";
+import { DEFAULT_PREFS, availability, libraryFolders, normalizePrefs, recordOptions, screenshotSource, type Env, type Prefs } from "./model.ts";
 
-const env: Env = { busy: false, shooting: false, cameras: 1, cursorToggle: true, captureSupported: true, hasSource: true };
+const env: Env = { busy: false, shooting: false, cameras: 1, captureSupported: true, hasSource: true };
 const prefs = (p: Partial<Prefs> = {}): Prefs => ({ ...DEFAULT_PREFS, videoDir: "V", audioDir: "A", screenshotDir: "S", ...p });
 const screen = { kind: "monitor", id: "1" } as const;
 
-test("defaults: everything usable except camera setup", () => {
+test("defaults: everything usable", () => {
   const a = availability(prefs(), env);
-  for (const k of ["source", "mic", "system", "camera", "cursor", "video", "screenshot", "record"] as const) assert.ok(a[k].on, k);
-  assert.equal(a.cameraSetup.on, false);
-  assert.equal(a.cameraSetup.why, "Turn on Camera to set it up.");
-  assert.ok(availability(prefs({ camera: true }), env).cameraSetup.on);
+  for (const k of ["source", "mic", "system", "camera", "screenshot", "record"] as const) assert.ok(a[k].on, k);
 });
 
-test("audio only turns off everything about video", () => {
+test("the main screen only gates its own controls", () => {
+  // Video, pointer and camera setup live in Settings, which never locks them.
+  assert.deepEqual(Object.keys(availability(prefs(), env)).sort(), ["camera", "mic", "record", "screenshot", "source", "system"]);
+});
+
+test("audio only turns off the camera but not screenshots", () => {
   const a = availability(prefs({ mode: "audio", camera: true }), env);
-  for (const k of ["camera", "cameraSetup", "cursor", "video", "screenshot"] as const) {
-    assert.equal(a[k].on, false, k);
-    assert.ok(a[k].why, k);
-  }
+  assert.equal(a.camera.on, false);
+  assert.equal(a.camera.why, "Audio-only recordings have no video.");
+  assert.ok(a.screenshot.on, "screenshots take the primary screen in audio-only mode");
   assert.ok(a.mic.on && a.system.on && a.record.on);
 });
 
@@ -33,23 +34,30 @@ test("audio only needs a microphone or system sound", () => {
 });
 
 test("no camera, old Windows and no source", () => {
-  const a = availability(prefs({ camera: true }), { ...env, cameras: 0, cursorToggle: false });
+  const a = availability(prefs({ camera: true }), { ...env, cameras: 0 });
   assert.equal(a.camera.why, "No camera found.");
-  assert.equal(a.cameraSetup.on, false);
-  assert.equal(a.cursor.on, false);
   assert.ok(availability(prefs(), { ...env, cameras: null }).camera.on, "unknown camera count still allows the switch");
-  const b = availability(prefs(), { ...env, hasSource: false, captureSupported: true });
+  const b = availability(prefs(), { ...env, hasSource: false });
   assert.equal(b.record.on, false);
-  assert.equal(b.screenshot.on, false);
+  assert.ok(b.screenshot.on, "a screenshot doesn't need a picked source");
   const c = availability(prefs({ mode: "audio", mic: true }), { ...env, captureSupported: false });
   assert.ok(c.record.on, "audio recording doesn't need screen capture");
+  assert.equal(c.screenshot.on, false);
+  assert.equal(c.screenshot.why, "Screenshots need Windows 10 version 1903 or newer.");
 });
 
-test("while recording, settings lock but screenshots still work", () => {
+test("while recording, inputs lock but screenshots still work", () => {
   const a = availability(prefs({ camera: true }), { ...env, busy: true });
-  for (const k of ["source", "mic", "system", "camera", "cameraSetup", "cursor", "video"] as const) assert.equal(a[k].on, false, k);
+  for (const k of ["source", "mic", "system", "camera"] as const) assert.equal(a[k].on, false, k);
   assert.ok(a.screenshot.on);
   assert.equal(availability(prefs(), { ...env, shooting: true }).screenshot.on, false);
+});
+
+test("screenshots use the picked source, or the primary screen in audio-only mode", () => {
+  const win = { kind: "window", id: "7" } as const;
+  assert.deepEqual(screenshotSource(prefs(), win), win);
+  assert.equal(screenshotSource(prefs(), null), null);
+  assert.equal(screenshotSource(prefs({ mode: "audio" }), win), null);
 });
 
 test("record options only carry what applies", () => {
@@ -70,6 +78,12 @@ test("record options only carry what applies", () => {
   assert.equal(a.output_dir, "A");
 });
 
+test("microphone enhancement follows the setting", () => {
+  assert.equal(recordOptions(prefs(), screen, 1).audio.enhance, true);
+  assert.equal(recordOptions(prefs({ micEnhance: false, mic: true }), screen, 1).audio.enhance, false);
+  assert.equal(recordOptions(prefs({ mode: "audio", micEnhance: false, mic: true }), null, 1).audio.enhance, false);
+});
+
 test("loads old and broken settings", () => {
   const old = normalizePrefs({ fps: 60, quality: "low", mic: true, outputDir: "D:\\Clips", encoder: "cpu" });
   assert.equal(old.videoDir, "D:\\Clips");
@@ -77,6 +91,8 @@ test("loads old and broken settings", () => {
   assert.equal(old.mode, "screen");
   assert.equal(old.recordShortcut, "Alt+R");
   assert.equal(old.camera, false);
+  assert.equal(old.micEnhance, true);
+  assert.equal(old.shotShortcut, "full");
 
   const bad = normalizePrefs({ fps: 25, mode: "video", cameraCorner: "middle", recordShortcut: "Win+X", mic: "yes" });
   assert.equal(bad.fps, 30);
@@ -84,6 +100,10 @@ test("loads old and broken settings", () => {
   assert.equal(bad.cameraCorner, "bottom-right");
   assert.equal(bad.recordShortcut, "Alt+R");
   assert.equal(bad.mic, false);
+  assert.equal(normalizePrefs({ shotShortcut: "window", micEnhance: 1 }).shotShortcut, "full");
+  assert.equal(normalizePrefs({ micEnhance: 1 }).micEnhance, true);
+  assert.equal(normalizePrefs({ shotShortcut: "area", micEnhance: false }).shotShortcut, "area");
+  assert.equal(normalizePrefs({ micEnhance: false }).micEnhance, false);
 
   const same = normalizePrefs({ recordShortcut: "Ctrl+Alt+9", screenshotShortcut: "ctrl+alt+9" });
   assert.equal(same.recordShortcut, "Alt+R");
