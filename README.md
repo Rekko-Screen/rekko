@@ -8,7 +8,7 @@
 
 Record a full screen or a single window to MP4 (H.264 + AAC), with system sound and microphone, in a small and fast desktop app.
 
-[![License: MIT](https://img.shields.io/github/license/toscani-tenekeu/rekko?color=blue)](LICENSE)
+[![License: AGPL-3.0](https://img.shields.io/github/license/toscani-tenekeu/rekko?color=blue)](LICENSE)
 [![Version](https://img.shields.io/badge/version-0.2.4-informational)](https://github.com/toscani-tenekeu/rekko)
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-0078D6?logo=windows&logoColor=white)](#requirements)
 [![Rust](https://img.shields.io/badge/Rust-1.85%2B-000000?logo=rust&logoColor=white)](https://www.rust-lang.org/)
@@ -294,7 +294,7 @@ how to report them privately.
 
 ## License
 
-Rekko is released under the [MIT License](LICENSE).
+Rekko is released under the [GNU Affero General Public License v3.0 or later](LICENSE) (AGPL-3.0-or-later).
 
 The vendored copy of [windows-capture](src-tauri/vendor/windows-capture) keeps its own MIT license
 ([LICENCE](src-tauri/vendor/windows-capture/LICENCE)).
