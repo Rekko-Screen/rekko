@@ -312,3 +312,15 @@ export function resetPrefs(p: Prefs, dirs: { video: string; audio: string; scree
     gpuBad: p.gpuBad,
   };
 }
+
+/** True when `latest` (a release tag like "v0.7.0") is newer than `current` (like "0.6.0"). */
+export function isNewer(latest: string, current: string): boolean {
+  if (!latest.trim() || !current.trim()) return false;
+  const parts = (v: string) => v.trim().replace(/^v/i, "").split(/[.-]/).slice(0, 3).map((n) => parseInt(n, 10) || 0);
+  const a = parts(latest);
+  const b = parts(current);
+  for (let i = 0; i < 3; i++) {
+    if ((a[i] ?? 0) !== (b[i] ?? 0)) return (a[i] ?? 0) > (b[i] ?? 0);
+  }
+  return false;
+}

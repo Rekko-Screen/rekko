@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
+  isNewer,
   AUDIO_FORMATS,
   DEFAULT_PREFS,
   RESOLUTIONS,
@@ -227,4 +228,12 @@ test("reset all settings keeps the default folders and the GPU finding", () => {
   const kept = resetPrefs(changed, null);
   assert.equal(kept.videoDir, "V");
   assert.equal(kept.fps, DEFAULT_PREFS.fps);
+});
+
+test("isNewer compares a release tag with the app version", () => {
+  assert.equal(isNewer("v0.7.0", "0.6.0"), true);
+  assert.equal(isNewer("v0.6.0", "0.6.0"), false);
+  assert.equal(isNewer("v0.5.9", "0.6.0"), false);
+  assert.equal(isNewer("v1.0.0", "0.10.3"), true);
+  assert.equal(isNewer("", "0.6.0"), false);
 });

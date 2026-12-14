@@ -179,6 +179,8 @@ export const api = {
   openPath: (path: string) => call<void>("open_path", { path }),
   /** Opens a page of the Rekko GitHub repository in the browser. */
   openUrl: (url: string) => call<void>("open_url", { url }),
+  /** Rekko's newest release on GitHub: its tag and download. */
+  checkUpdate: () => call<{ tag: string; url: string }>("check_update"),
   revealPath: (path: string) => call<void>("reveal_path", { path }),
   openLogFolder: () => call<void>("open_log_folder"),
   setExcludeFromCapture: (exclude: boolean) => call<boolean>("set_exclude_from_capture", { exclude }),

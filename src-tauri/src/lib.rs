@@ -38,6 +38,7 @@ mod screenshot;
 mod snip;
 #[cfg(windows)]
 mod snip_overlay;
+mod update;
 
 use parking_lot::Mutex;
 use serde::Serialize;
@@ -478,6 +479,7 @@ pub fn run() {
         recording_status,
         open_path,
         open_url,
+        update::check_update,
         reveal_path,
         open_log_folder,
         set_exclude_from_capture,
@@ -489,6 +491,7 @@ pub fn run() {
         set_shortcuts,
         open_path,
         open_url,
+        update::check_update,
         reveal_path,
         open_log_folder,
         set_exclude_from_capture,

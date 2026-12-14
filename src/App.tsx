@@ -40,6 +40,7 @@ import {
   cameraInUse,
   folderFor,
   formatProblem,
+  isNewer,
   libraryFolders,
   normalizePrefs,
   recordOptions,
@@ -190,6 +191,11 @@ const IconArea = () => (
 const IconCheck = () => (
   <Icon>
     <path d="M4.5 10.5l3.5 3.5 7.5-8" />
+  </Icon>
+);
+const IconDownload = () => (
+  <Icon>
+    <path d="M10 3v9.5M6.5 9L10 12.5 13.5 9M4 16.5h12" />
   </Icon>
 );
 /** The GitHub mark, drawn as an outline like the other icons. */
@@ -628,6 +634,28 @@ export default function App() {
   }
 
   /** Shows the in-app confirm dialog; resolves true if the user agrees. */
+  /** Asks GitHub for a newer Rekko and offers to download it. At launch it stays quiet unless there is one. */
+  async function checkUpdate(manual: boolean) {
+    try {
+      const u = await api.checkUpdate();
+      const current = info()?.version ?? "";
+      if (!isNewer(u.tag, current)) {
+        if (manual) setNotice("Rekko is up to date.");
+        return;
+      }
+      if (!manual && localStorage.getItem("rekko.skipUpdate") === u.tag) return;
+      const go = await ask({
+        title: `Rekko ${u.tag.replace(/^v/i, "")} is out`,
+        body: `You have ${current}. Download the new version, then run it to update.`,
+        ok: "Download",
+      });
+      if (go) await api.openUrl(u.url);
+      else localStorage.setItem("rekko.skipUpdate", u.tag);
+    } catch (e) {
+      if (manual) setError(`Couldn't check for updates: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
+
   function ask(req: Omit<ConfirmReq, "resolve">): Promise<boolean> {
     confirmReq()?.resolve(false);
     return new Promise((resolve) =>
@@ -1049,6 +1077,7 @@ export default function App() {
     }
     await Promise.all([refreshSources(), refreshDevices(), refreshCameras()]);
     setInfo(await api.appInfo().catch(() => null));
+    void checkUpdate(false);
     // The GPU self-test runs in the background at launch; pick up its result.
     // So does the output format check.
     for (let i = 0; i < 60 && (info()?.gpu_encoder?.state === "pending" || info()?.formats === null); i++) {
@@ -1666,6 +1695,9 @@ export default function App() {
                   Licensed under AGPL-3.0
                 </button>
               </div>
+              <button type="button" class="icon-btn" title="Check for updates" aria-label="Check for updates" onClick={() => void checkUpdate(true)}>
+                <IconDownload />
+              </button>
               <button type="button" class="icon-btn" title="Show log file" aria-label="Show log file" onClick={() => api.openLogFolder().catch(() => {})}>
                 <IconLog />
               </button>

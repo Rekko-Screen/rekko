@@ -4,6 +4,16 @@ All notable changes to Rekko are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [0.7.0] - 2026-12-14
+
+Download `Rekko_0.7.0_x64.exe` (single file) or `Rekko_0.7.0_x64_portable.zip` (unzip and run
+`Rekko.exe`). No installation needed; Windows 10 1903+ or Windows 11 (64-bit) with WebView2.
+
+### Added
+
+- **Update check.** At launch Rekko asks GitHub for its newest release and, when there is a newer
+  one, offers to download it. Settings → About → the download button checks on demand.
+
 ## [0.6.0] - 2026-12-13
 
 Download `Rekko_0.6.0_x64.exe` (single file) or `Rekko_0.6.0_x64_portable.zip` (unzip and run
