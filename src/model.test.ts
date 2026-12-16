@@ -254,13 +254,18 @@ test("isNewer compares a release tag with the app version", () => {
 });
 
 test("countdown and delete-without-asking settings", () => {
-  // Both are off by default, including for settings saved before they existed.
-  assert.equal(DEFAULT_PREFS.countdown, 0);
+  // A 3-second countdown by default; deleting asks first by default.
+  assert.equal(DEFAULT_PREFS.recordCountdown, 3);
   assert.equal(DEFAULT_PREFS.deleteWithoutAsking, false);
-  assert.equal(normalizePrefs({ fps: 60 }).countdown, 0);
+  assert.equal(normalizePrefs({ fps: 60 }).recordCountdown, 3);
   assert.equal(normalizePrefs({ fps: 60 }).deleteWithoutAsking, false);
-  for (const s of [3, 5, 10]) assert.equal(normalizePrefs({ countdown: s }).countdown, s);
-  for (const bad of [4, -3, "5", null, 99]) assert.equal(normalizePrefs({ countdown: bad }).countdown, 0);
+  for (const s of [0, 3, 5, 10]) assert.equal(normalizePrefs({ recordCountdown: s }).recordCountdown, s);
+  for (const bad of [4, -3, "5", null, 99]) assert.equal(normalizePrefs({ recordCountdown: bad }).recordCountdown, 3);
+  // 0.9.0 saved "countdown", off by default: off becomes the new 3 s default, a picked count carries over.
+  assert.equal(normalizePrefs({ countdown: 0 }).recordCountdown, 3);
+  assert.equal(normalizePrefs({ countdown: 10 }).recordCountdown, 10);
+  assert.equal(normalizePrefs({ countdown: 5, recordCountdown: 0 }).recordCountdown, 0);
+  assert.equal("countdown" in normalizePrefs({ countdown: 5 }), false);
   assert.equal(normalizePrefs({ deleteWithoutAsking: true }).deleteWithoutAsking, true);
   assert.equal(normalizePrefs({ deleteWithoutAsking: "yes" }).deleteWithoutAsking, false);
 });

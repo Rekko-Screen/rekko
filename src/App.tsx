@@ -838,6 +838,18 @@ export default function App() {
         setStatus(s);
         setPaused(s.paused);
         if (s.notice) setNotice(s.notice);
+        if (armed) {
+          // Prepared and waiting for the countdown to reach zero.
+          if (s.state === "ended") return void (await cancelCountdown(s.error ?? "Recording stopped before it started."));
+          if (s.ready && phase() === "starting") void runCountdown();
+          if (s.state === "recording") {
+            armed = false;
+            countdownSent = false;
+            setCount(0);
+            setPhase("recording");
+          }
+          return;
+        }
         if (s.state === "recording" && phase() === "starting") setPhase("recording");
         if (s.state === "ended" && (phase() === "recording" || phase() === "starting")) {
           // The recorded window was closed (or recording can't go on): save what we have.
@@ -855,41 +867,50 @@ export default function App() {
 
   /** Seconds left in the countdown before recording. */
   const [count, setCount] = createSignal(0);
-  let countTimer: number | undefined;
-  function clearCountdown() {
-    if (countTimer !== undefined) window.clearInterval(countTimer);
-    countTimer = undefined;
-    setCount(0);
-  }
-  onCleanup(clearCountdown);
+  /**
+   * True while a recording is prepared but held until the countdown ends.
+   * Capture, encoder and audio get ready first, so the recording starts
+   * right at zero instead of a few seconds after it.
+   */
+  let armed = false;
+  let countdownSent = false;
 
   /** Starts recording, after the countdown when one is set. */
   function beginRecording() {
-    const secs = prefs.countdown;
-    if (!secs) return void startRecording();
-    const gate = gates().record;
-    if (!gate.on) {
-      setError(gate.why ?? "Can't record right now.");
-      return;
-    }
-    setError(null);
-    setCount(secs);
+    const secs = prefs.recordCountdown;
+    void startRecording(secs > 0);
+  }
+
+  /** The prepared recording is ready: show the countdown on the screen. */
+  async function runCountdown() {
+    if (countdownSent) return;
+    countdownSent = true;
+    setCount(prefs.recordCountdown);
     setPhase("counting");
-    countTimer = window.setInterval(() => {
-      if (count() > 1) return void setCount(count() - 1);
-      clearCountdown();
-      setPhase("idle");
-      void startRecording();
-    }, 1000);
+    try {
+      await api.startCountdown(prefs.recordCountdown, audioOnly() ? null : selected());
+    } catch (e) {
+      await cancelCountdown();
+      setError((e as Error).message);
+    }
   }
 
-  function cancelCountdown() {
-    if (phase() !== "counting") return;
-    clearCountdown();
+  /** Stops the countdown and throws away the prepared recording. */
+  async function cancelCountdown(reason?: string | null) {
+    if (!armed) return;
+    armed = false;
+    countdownSent = false;
+    stopPolling();
+    setPhase("stopping");
+    await api.cancelCountdown().catch(() => undefined);
+    await api.discard().catch(() => undefined);
+    setCount(0);
+    setStatus(null);
     setPhase("idle");
+    if (reason) setError(reason);
   }
 
-  async function startRecording() {
+  async function startRecording(withCountdown = false) {
     const gate = gates().record;
     if (!gate.on) {
       setError(gate.why ?? "Can't record right now.");
@@ -900,12 +921,15 @@ export default function App() {
     setStatus(null);
     setPaused(false);
     setLast(null);
+    armed = withCountdown;
+    countdownSent = false;
     setPhase("starting");
     try {
-      const res = await api.start(recordOptions(prefs, selected(), cameraCount(), info()?.formats));
+      const res = await api.start({ ...recordOptions(prefs, selected(), cameraCount(), info()?.formats), armed: withCountdown });
       setDevices((d) => ({ mic: res.devices.mic ?? d.mic, system: res.devices.system ?? d.system }));
       startPolling();
     } catch (e) {
+      armed = false;
       setPhase("idle");
       setError((e as Error).message);
     }
@@ -1086,7 +1110,7 @@ export default function App() {
   function toggle() {
     if (confirmReq()) return;
     if (phase() === "idle") beginRecording();
-    else if (phase() === "counting") cancelCountdown();
+    else if (armed && (phase() === "counting" || phase() === "starting")) void cancelCountdown();
     else if (phase() === "recording" || phase() === "starting") void stopRecording();
   }
 
@@ -1113,11 +1137,28 @@ export default function App() {
       if (position) save("cameraPosition", position);
     });
     onCleanup(unlistenBubble);
+    // The countdown on the screen: keep the number on the record button in step.
+    const unlistenCount = await listen<number>("countdown", (e) => {
+      if (phase() === "counting") setCount(e.payload);
+    });
+    onCleanup(unlistenCount);
+    // The countdown ended: at zero the recording has started (polling shows it); if it was cancelled, throw it away.
+    const unlistenDone = await listen<boolean>("countdown-done", (e) => {
+      if (e.payload) {
+        if (armed && phase() === "counting") {
+          armed = false;
+          countdownSent = false;
+          setCount(0);
+          setPhase("recording");
+        }
+      } else if (armed && phase() === "counting") void cancelCountdown();
+    });
+    onCleanup(unlistenDone);
     // Esc cancels the countdown, or leaves selection mode in the recordings list (the confirm dialog handles its own Esc).
     const onEsc = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !e.defaultPrevented && phase() === "counting") {
+      if (e.key === "Escape" && !e.defaultPrevented && armed && (phase() === "counting" || phase() === "starting")) {
         e.preventDefault();
-        cancelCountdown();
+        void cancelCountdown();
         return;
       }
       if (e.key === "Escape" && !e.defaultPrevented && !confirmReq() && view() === "library" && selecting()) {
@@ -1179,7 +1220,7 @@ export default function App() {
       case "counting":
         return `Starting in ${count()} · click or press Esc to cancel`;
       case "starting":
-        return "Starting…";
+        return armed ? "Getting ready…" : "Starting…";
       case "stopping":
         return "Saving…";
       case "restarting":
@@ -1618,12 +1659,12 @@ export default function App() {
               <span class="label">Countdown</span>
               <Choice
                 label="Countdown"
-                value={prefs.countdown}
+                value={prefs.recordCountdown}
                 options={COUNTDOWNS.map((s) => ({ value: s, label: s ? `${s} s` : "Off", title: s ? `Count down ${s} seconds before recording` : "Start recording at once" }))}
-                onChange={(v) => save("countdown", v)}
+                onChange={(v) => save("recordCountdown", v)}
               />
               <small class="note">
-                {prefs.countdown ? "Counts down before recording starts. Click record or press Esc to cancel." : "Recording starts as soon as you click record."}
+                {prefs.recordCountdown ? "Rekko gets ready first, then counts down on your screen. Recording starts at zero. Click record or press Esc to cancel." : "Recording starts as soon as you click record."}
               </small>
             </div>
 

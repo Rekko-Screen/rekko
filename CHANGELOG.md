@@ -4,6 +4,23 @@ All notable changes to Rekko are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [0.9.2] - 2026-12-16
+
+Download `Rekko_0.9.2_x64.exe` (single file) or `Rekko_0.9.2_x64_portable.zip` (unzip and run
+`Rekko.exe`). No installation needed; Windows 10 1903+ or Windows 11 (64-bit) with WebView2.
+
+### Changed
+
+- The countdown now shows big numbers in the middle of the screen being recorded, and dims that
+  screen a little while it counts, like other screen recorders. The numbers and the dimming are
+  never in the recording.
+- The countdown is 3 seconds by default. If you turned it on in 0.9.0, your choice is kept.
+
+### Fixed
+
+- Recording now starts exactly when the countdown reaches zero. Rekko gets the capture, encoder
+  and audio ready before counting down, instead of after, which used to add 2 to 3 seconds.
+
 ## [0.9.1] - 2026-12-16
 
 Download `Rekko_0.9.1_x64.exe` (single file) or `Rekko_0.9.1_x64_portable.zip` (unzip and run
