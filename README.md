@@ -43,10 +43,10 @@ code-signed yet: if SmartScreen warns, choose **More info → Run anyway**.
   with the mouse). A red outline marks a recorded area and stays out of the video.
 - **Formats:** MP4 (H.264, default), MP4 (HEVC) or WMV for video; M4A (default), MP3, WAV, FLAC
   or WMA for audio only. Formats this PC can't write are greyed out.
-- **Sound:** microphone, system sound or both, with microphone enhancement (rumble filter, noise
-  reduction, automatic level) and live level traces, or **audio only**.
-- **Camera bubble:** a round, mirrored camera picture in the corner you choose, shown live on
-  screen as soon as the camera is on.
+- **Sound:** microphone, system sound or both, with optional microphone enhancement (rumble filter,
+  noise reduction, automatic level) and live level traces, or **audio only**.
+- **Camera bubble (beta):** a round, mirrored camera picture in the corner you choose, or
+  anywhere you drag it, shown live on screen as soon as the camera is on.
 - **Screenshots:** full screen, window or a selected area to PNG, also while recording.
 - **Quality:** Original or 2160p down to 144p, 15/30/60 FPS, GPU or CPU encoding with automatic
   fallback.
@@ -83,7 +83,7 @@ Merging a new version into `master` publishes the release automatically. See
 - Windows 10 (1903+) and 11 only.
 - A UAC prompt appears at each launch, since Rekko runs as administrator.
 - Builds aren't code-signed yet, so SmartScreen may warn.
-- Planned: code-signed builds, and a camera bubble you can drag anywhere in the video.
+- Planned: code-signed builds.
 
 ## Troubleshooting
 

@@ -198,6 +198,9 @@ pub struct CameraOptions {
     pub device: Option<String>,
     pub corner: CameraCorner,
     pub size: CameraSize,
+    /// Where the user dragged the bubble; in its corner when missing.
+    #[serde(default)]
+    pub position: Option<overlay::Spot>,
 }
 
 impl CameraOptions {
@@ -824,7 +827,8 @@ impl Shared {
     /// `w × h` frame. Rebuilt only when the camera delivers a new picture.
     fn camera_tile(&self, w: u32, h: u32) -> Option<(Arc<Tile>, Placement)> {
         let (corner, size) = self.plan.camera?;
-        let place = overlay::placement(w as usize, h as usize, corner, size)?;
+        // Follows the bubble live when the user drags it during a recording.
+        let place = overlay::placement_at(w as usize, h as usize, corner, size, overlay::spot())?;
         let picture = self.camera.lock().as_ref()?.latest()?;
         let mut cache = self.tile.lock();
         if let Some((seq, d, tile)) = cache.as_ref() {
@@ -1388,6 +1392,7 @@ impl Session {
         // anything starts. A camera already open for the preview is reused.
         let camera_name = match &camera_opts {
             Some(c) => {
+                overlay::set_spot(c.position);
                 let cam = camera::shared(c.device.clone())?;
                 let name = cam.name.clone();
                 *shared.camera.lock() = Some(cam);

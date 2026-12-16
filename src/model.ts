@@ -6,6 +6,8 @@ import type {
   AudioFormat,
   BubbleOptions,
   CameraCorner,
+  CameraOptions,
+  CameraPosition,
   CameraSize,
   EncoderPref,
   FormatStatus,
@@ -33,6 +35,8 @@ export type Prefs = {
   cameraId: string;
   cameraCorner: CameraCorner;
   cameraSize: CameraSize;
+  /** Where the user dragged the camera bubble; null keeps it in its corner. */
+  cameraPosition: CameraPosition | null;
   hideSelf: boolean;
   videoDir: string;
   audioDir: string;
@@ -68,6 +72,7 @@ export const DEFAULT_PREFS: Prefs = {
   cameraId: "",
   cameraCorner: "bottom-right",
   cameraSize: "medium",
+  cameraPosition: null,
   hideSelf: true,
   videoDir: "",
   audioDir: "",
@@ -77,7 +82,7 @@ export const DEFAULT_PREFS: Prefs = {
   recordShortcut: DEFAULT_SHORTCUTS.record,
   screenshotShortcut: DEFAULT_SHORTCUTS.screenshot,
   shotShortcut: "full",
-  micEnhance: true,
+  micEnhance: false,
   videoFormat: "mp4",
   audioFormat: "m4a",
 };
@@ -123,6 +128,15 @@ const oneOf = <T>(v: unknown, allowed: readonly T[], fallback: T): T => (allowed
 const bool = (v: unknown, fallback: boolean) => (typeof v === "boolean" ? v : fallback);
 const str = (v: unknown, fallback: string) => (typeof v === "string" ? v : fallback);
 
+/** A dragged camera position with both shares in 0..1, or null when it isn't one. */
+export function cameraPosition(v: unknown): CameraPosition | null {
+  if (!v || typeof v !== "object") return null;
+  const { x, y } = v as Record<string, unknown>;
+  if (typeof x !== "number" || typeof y !== "number" || !Number.isFinite(x) || !Number.isFinite(y)) return null;
+  const share = (n: number) => Math.min(1, Math.max(0, n));
+  return { x: share(x), y: share(y) };
+}
+
 /**
  * Reads saved settings, filling gaps with defaults and dropping bad values.
  * Settings saved by 0.2 (one `outputDir`) become the video folder; the old
@@ -143,6 +157,7 @@ export function normalizePrefs(raw: unknown): Prefs {
     cameraId: str(o.cameraId, d.cameraId),
     cameraCorner: oneOf(o.cameraCorner, ["top-left", "top-right", "bottom-left", "bottom-right"] as const, d.cameraCorner),
     cameraSize: oneOf(o.cameraSize, ["small", "medium", "large"] as const, d.cameraSize),
+    cameraPosition: cameraPosition(o.cameraPosition),
     hideSelf: bool(o.hideSelf, d.hideSelf),
     videoDir: str(o.videoDir, str(o.outputDir, d.videoDir)),
     audioDir: str(o.audioDir, d.audioDir),
@@ -260,7 +275,12 @@ export function cameraInUse(p: Prefs, cameras: number | null): boolean {
 /** The on-screen camera bubble to show, or null to hide it: on whenever the camera is, recording or not. */
 export function bubbleOptions(p: Prefs, cameras: number | null, source: SourceSel | null): BubbleOptions | null {
   if (!cameraInUse(p, cameras)) return null;
-  return { device: p.cameraId || null, corner: p.cameraCorner, size: p.cameraSize, source };
+  return { ...cameraOptions(p), source };
+}
+
+/** The camera bubble's settings, as the recorder and the on-screen bubble take them. */
+function cameraOptions(p: Prefs): CameraOptions {
+  return { device: p.cameraId || null, corner: p.cameraCorner, size: p.cameraSize, position: p.cameraPosition };
 }
 
 /** Where a new file of this kind is saved. */
@@ -278,7 +298,7 @@ export function recordOptions(p: Prefs, source: SourceSel | null, cameras: numbe
     resolution: p.resolution,
     audio: { mic: p.mic, system: p.system, enhance: p.micEnhance },
     cursor: audio ? false : p.cursor,
-    camera: cameraInUse(p, cameras) ? { device: p.cameraId || null, corner: p.cameraCorner, size: p.cameraSize } : null,
+    camera: cameraInUse(p, cameras) ? cameraOptions(p) : null,
     output_dir: folderFor(p, audio ? "audio" : "video"),
     encoder: p.encoder,
     gpu_known_bad: p.gpuBad,

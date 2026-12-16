@@ -123,7 +123,9 @@ test("record options only carry what applies", () => {
   const v = recordOptions(prefs({ camera: true, cameraId: "cam1", cameraCorner: "top-left" }), screen, 1);
   assert.equal(v.mode, "screen");
   assert.deepEqual(v.source, screen);
-  assert.deepEqual(v.camera, { device: "cam1", corner: "top-left", size: "medium" });
+  assert.deepEqual(v.camera, { device: "cam1", corner: "top-left", size: "medium", position: null });
+  const moved = recordOptions(prefs({ camera: true, cameraPosition: { x: 0.25, y: 1 } }), screen, 1);
+  assert.deepEqual(moved.camera?.position, { x: 0.25, y: 1 });
   assert.equal(v.output_dir, "V");
 
   const noCam = recordOptions(prefs({ camera: true }), screen, 0);
@@ -138,7 +140,9 @@ test("record options only carry what applies", () => {
 });
 
 test("microphone enhancement follows the setting", () => {
-  assert.equal(recordOptions(prefs(), screen, 1).audio.enhance, true);
+  // Off by default; on only when the user turns it on.
+  assert.equal(recordOptions(prefs(), screen, 1).audio.enhance, false);
+  assert.equal(recordOptions(prefs({ micEnhance: true, mic: true }), screen, 1).audio.enhance, true);
   assert.equal(recordOptions(prefs({ micEnhance: false, mic: true }), screen, 1).audio.enhance, false);
   assert.equal(recordOptions(prefs({ mode: "audio", micEnhance: false, mic: true }), null, 1).audio.enhance, false);
 });
@@ -150,7 +154,9 @@ test("loads old and broken settings", () => {
   assert.equal(old.mode, "screen");
   assert.equal(old.recordShortcut, "Alt+R");
   assert.equal(old.camera, false);
-  assert.equal(old.micEnhance, true);
+  // Microphone enhancement is off unless turned on.
+  assert.equal(old.micEnhance, false);
+  assert.equal(old.cameraPosition, null);
   assert.equal(old.shotShortcut, "full");
   // The old quality setting is gone: every value becomes the original resolution.
   assert.equal(old.resolution, "original");
@@ -164,9 +170,16 @@ test("loads old and broken settings", () => {
   assert.equal(bad.recordShortcut, "Alt+R");
   assert.equal(bad.mic, false);
   assert.equal(normalizePrefs({ shotShortcut: "window", micEnhance: 1 }).shotShortcut, "full");
-  assert.equal(normalizePrefs({ micEnhance: 1 }).micEnhance, true);
+  assert.equal(normalizePrefs({ micEnhance: 1 }).micEnhance, false);
   assert.equal(normalizePrefs({ shotShortcut: "area", micEnhance: false }).shotShortcut, "area");
   assert.equal(normalizePrefs({ micEnhance: false }).micEnhance, false);
+  assert.equal(normalizePrefs({ micEnhance: true }).micEnhance, true);
+  // A dragged camera position is kept inside 0..1; anything else puts the camera back in its corner.
+  assert.deepEqual(normalizePrefs({ cameraPosition: { x: 0.3, y: 0.7 } }).cameraPosition, { x: 0.3, y: 0.7 });
+  assert.deepEqual(normalizePrefs({ cameraPosition: { x: -2, y: 4 } }).cameraPosition, { x: 0, y: 1 });
+  for (const cameraPosition of [null, "top", { x: "1", y: 0 }, { x: NaN, y: 0 }, { x: 0.5 }]) {
+    assert.equal(normalizePrefs({ cameraPosition }).cameraPosition, null);
+  }
 
   const same = normalizePrefs({ recordShortcut: "Ctrl+Alt+9", screenshotShortcut: "ctrl+alt+9" });
   assert.equal(same.recordShortcut, "Alt+R");
@@ -185,8 +198,10 @@ test("the camera bubble shows whenever the camera is on, recording or not", () =
     device: "cam1",
     corner: "bottom-right",
     size: "large",
+    position: null,
     source: screen,
   });
+  assert.deepEqual(bubbleOptions(prefs({ camera: true, cameraPosition: { x: 0.5, y: 0.1 } }), 1, screen)?.position, { x: 0.5, y: 0.1 });
   assert.equal(bubbleOptions(prefs({ camera: true }), 1, null)?.device, null);
   assert.equal(bubbleOptions(prefs({ camera: false }), 1, screen), null);
   assert.equal(bubbleOptions(prefs({ camera: true }), 0, screen), null);

@@ -444,6 +444,9 @@ pub fn run() {
         )
         .manage(AppState::default())
         .setup(move |app| {
+            // The camera bubble tells the UI where the user dragged it.
+            #[cfg(windows)]
+            camera_bubble::init(app.handle().clone());
             // Shortcuts are registered by the UI (set_shortcuts) once it has
             // loaded the user's settings.
             // Check the GPU encoder in the background (takes ~1 s) so a broken
