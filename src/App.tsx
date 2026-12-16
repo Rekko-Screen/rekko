@@ -30,6 +30,7 @@ import { bubbleQueue } from "./bubbleQueue.ts";
 import { LevelTrace, createLiveLevels } from "./LiveAudio";
 import {
   AUDIO_FORMATS,
+  COUNTDOWNS,
   DEFAULT_PREFS,
   PREFS_KEY,
   RESOLUTIONS,
@@ -62,7 +63,8 @@ const CAMERA_BETA_NOTICE = "Camera is in beta. Turning it on may reduce video sm
 const REPO_URL = "https://github.com/toscani-tenekeu/rekko";
 const LICENSE_URL = `${REPO_URL}/blob/master/LICENSE`;
 
-type Phase = "idle" | "starting" | "recording" | "stopping" | "restarting";
+/** "counting" is the countdown before a recording starts (see the Countdown setting). */
+type Phase = "idle" | "counting" | "starting" | "recording" | "stopping" | "restarting";
 
 /** Restarting a take longer than this asks first. */
 const RESTART_CONFIRM_MS = 60_000;
@@ -847,6 +849,42 @@ export default function App() {
     pollTimer = undefined;
   }
 
+  /** Seconds left in the countdown before recording. */
+  const [count, setCount] = createSignal(0);
+  let countTimer: number | undefined;
+  function clearCountdown() {
+    if (countTimer !== undefined) window.clearInterval(countTimer);
+    countTimer = undefined;
+    setCount(0);
+  }
+  onCleanup(clearCountdown);
+
+  /** Starts recording, after the countdown when one is set. */
+  function beginRecording() {
+    const secs = prefs.countdown;
+    if (!secs) return void startRecording();
+    const gate = gates().record;
+    if (!gate.on) {
+      setError(gate.why ?? "Can't record right now.");
+      return;
+    }
+    setError(null);
+    setCount(secs);
+    setPhase("counting");
+    countTimer = window.setInterval(() => {
+      if (count() > 1) return void setCount(count() - 1);
+      clearCountdown();
+      setPhase("idle");
+      void startRecording();
+    }, 1000);
+  }
+
+  function cancelCountdown() {
+    if (phase() !== "counting") return;
+    clearCountdown();
+    setPhase("idle");
+  }
+
   async function startRecording() {
     const gate = gates().record;
     if (!gate.on) {
@@ -930,6 +968,7 @@ export default function App() {
 
   /** Asks before deleting; `label` names a single item. */
   function confirmDelete(count: number, label?: string): Promise<boolean> {
+    if (prefs.deleteWithoutAsking) return Promise.resolve(true);
     const one = label !== undefined;
     return ask({
       title: one ? "Delete recording?" : `Delete ${count} files?`,
@@ -1042,7 +1081,8 @@ export default function App() {
 
   function toggle() {
     if (confirmReq()) return;
-    if (phase() === "idle") void startRecording();
+    if (phase() === "idle") beginRecording();
+    else if (phase() === "counting") cancelCountdown();
     else if (phase() === "recording" || phase() === "starting") void stopRecording();
   }
 
@@ -1069,8 +1109,13 @@ export default function App() {
       if (position) save("cameraPosition", position);
     });
     onCleanup(unlistenBubble);
-    // Esc leaves selection mode in the recordings list (the confirm dialog handles its own Esc).
+    // Esc cancels the countdown, or leaves selection mode in the recordings list (the confirm dialog handles its own Esc).
     const onEsc = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !e.defaultPrevented && phase() === "counting") {
+        e.preventDefault();
+        cancelCountdown();
+        return;
+      }
       if (e.key === "Escape" && !e.defaultPrevented && !confirmReq() && view() === "library" && selecting()) {
         e.preventDefault();
         endSelecting();
@@ -1127,6 +1172,8 @@ export default function App() {
 
   const caption = () => {
     switch (phase()) {
+      case "counting":
+        return `Starting in ${count()} · click or press Esc to cancel`;
       case "starting":
         return "Starting…";
       case "stopping":
@@ -1146,7 +1193,7 @@ export default function App() {
   };
 
   return (
-    <div class="app" classList={{ rec: recording(), starting: phase() === "starting" || phase() === "restarting", paused: paused() && phase() === "recording" }}>
+    <div class="app" classList={{ rec: recording(), counting: phase() === "counting", starting: phase() === "starting" || phase() === "restarting", paused: paused() && phase() === "recording" }}>
       <Show when={view() === "main"}>
         <main class="main">
           <Show when={unsupported() && !audioOnly()}>
@@ -1287,11 +1334,15 @@ export default function App() {
               <button
                 type="button"
                 class="rec-btn"
-                aria-label={recording() ? "Stop recording" : "Start recording"}
+                aria-label={recording() ? "Stop recording" : phase() === "counting" ? "Cancel countdown" : "Start recording"}
                 disabled={phase() === "stopping" || phase() === "restarting" || (phase() === "idle" && !gates().record.on)}
                 onClick={toggle}
               >
-                <span class="core" />
+                <span class="core">
+                  <Show when={phase() === "counting"}>
+                    <span class="count">{count()}</span>
+                  </Show>
+                </span>
               </button>
               <button
                 type="button"
@@ -1560,6 +1611,19 @@ export default function App() {
             </div>
 
             <div class="field">
+              <span class="label">Countdown</span>
+              <Choice
+                label="Countdown"
+                value={prefs.countdown}
+                options={COUNTDOWNS.map((s) => ({ value: s, label: s ? `${s} s` : "Off", title: s ? `Count down ${s} seconds before recording` : "Start recording at once" }))}
+                onChange={(v) => save("countdown", v)}
+              />
+              <small class="note">
+                {prefs.countdown ? "Counts down before recording starts. Click record or press Esc to cancel." : "Recording starts as soon as you click record."}
+              </small>
+            </div>
+
+            <div class="field">
               <span class="label">Encoder</span>
               <Choice
                 label="Encoder"
@@ -1710,6 +1774,12 @@ export default function App() {
                 </div>
               )}
             </For>
+            <ToggleRow
+              label="Delete without asking"
+              note={prefs.deleteWithoutAsking ? "Deleted files go straight to the Recycle Bin, with no question first." : "Asks before moving files to the Recycle Bin."}
+              checked={prefs.deleteWithoutAsking}
+              onChange={(v) => save("deleteWithoutAsking", v)}
+            />
           </Section>
 
           <Section title="About">

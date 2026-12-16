@@ -54,7 +54,15 @@ export type Prefs = {
   videoFormat: VideoFormat;
   /** File format of audio-only recordings. */
   audioFormat: AudioFormat;
+  /** Seconds to count down before a recording starts; 0 starts at once. */
+  countdown: Countdown;
+  /** Delete recordings and screenshots without asking first. */
+  deleteWithoutAsking: boolean;
 };
+
+/** Countdown choices before recording, in seconds; 0 is off. */
+export const COUNTDOWNS = [0, 3, 5, 10] as const;
+export type Countdown = (typeof COUNTDOWNS)[number];
 
 /** A screenshot of the whole screen (or window), or of an area the user drags out. */
 export type ShotKind = "full" | "area";
@@ -85,6 +93,8 @@ export const DEFAULT_PREFS: Prefs = {
   micEnhance: false,
   videoFormat: "mp4",
   audioFormat: "m4a",
+  countdown: 0,
+  deleteWithoutAsking: false,
 };
 
 type FormatInfo<T> = { id: T; label: string; note: string };
@@ -170,6 +180,8 @@ export function normalizePrefs(raw: unknown): Prefs {
     micEnhance: bool(o.micEnhance, d.micEnhance),
     videoFormat: oneOf(o.videoFormat, VIDEO_FORMATS.map((f) => f.id), d.videoFormat),
     audioFormat: oneOf(o.audioFormat, AUDIO_FORMATS.map((f) => f.id), d.audioFormat),
+    countdown: oneOf(o.countdown, COUNTDOWNS, d.countdown),
+    deleteWithoutAsking: bool(o.deleteWithoutAsking, d.deleteWithoutAsking),
   };
   if (normalizeShortcut(p.recordShortcut) === normalizeShortcut(p.screenshotShortcut)) {
     p.recordShortcut = d.recordShortcut;

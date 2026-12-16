@@ -4,6 +4,19 @@ All notable changes to Rekko are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [0.9.0] - 2026-12-16
+
+Download `Rekko_0.9.0_x64.exe` (single file) or `Rekko_0.9.0_x64_portable.zip` (unzip and run
+`Rekko.exe`). No installation needed; Windows 10 1903+ or Windows 11 (64-bit) with WebView2.
+
+### Added
+
+- **Countdown before recording** (Settings → Recording): off, 3, 5 or 10 seconds. The record
+  button shows the seconds left; click it again, press the record shortcut or press Esc to cancel.
+  Off by default.
+- **Delete without asking** (Settings → Save to): deleted recordings and screenshots go straight
+  to the Recycle Bin, with no question first. Off by default.
+
 ## [0.8.0] - 2026-12-16
 
 Download `Rekko_0.8.0_x64.exe` (single file) or `Rekko_0.8.0_x64_portable.zip` (unzip and run
