@@ -17,7 +17,7 @@
   <img src="https://img.shields.io/github/v/release/toscani-tenekeu/rekko?label=Download%20for%20Windows&style=for-the-badge&logo=windows&logoColor=white&color=e5484d&labelColor=1f2328" alt="Download Rekko for Windows" height="48">
 </a>
 
-<sub>Portable · nothing to install · Windows 10 and 11, 64-bit</sub>
+<sub>Installer or portable zip · Windows 10 and 11, 64-bit</sub>
 
 </div>
 
