@@ -4,6 +4,18 @@ All notable changes to Rekko are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [0.9.4] - 2026-12-16
+
+Download `Rekko_0.9.4_x64_Setup.exe` (installer) or `Rekko_0.9.4_x64_portable.zip` (unzip and
+run `Rekko.exe`, no installation). Windows 10 1903+ or Windows 11 (64-bit) with WebView2.
+
+### Changed
+
+- `Rekko_<version>_x64_Setup.exe` is now a real installer. It installs Rekko for your Windows
+  account, adds it to the Start menu, puts a Rekko icon on the desktop, and adds an uninstaller
+  (Windows Settings → Apps). Running a newer installer updates Rekko in place.
+- The portable zip is unchanged: unzip it anywhere and run `Rekko.exe`.
+
 ## [0.9.3] - 2026-12-16
 
 Download `Rekko_0.9.3_x64.exe` (single file) or `Rekko_0.9.3_x64_portable.zip` (unzip and run

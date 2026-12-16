@@ -63,10 +63,13 @@ jobs:
         working-directory: src-tauri
         run: cargo test --locked
 
-      - name: Build the app
-        run: npx tauri build --no-bundle
+      # The installer (NSIS): installs Rekko for the current user, with a
+      # Start menu entry, a desktop shortcut and an uninstaller. The same
+      # build's rekko.exe goes in the portable zip.
+      - name: Build the app and the installer
+        run: npx tauri build --bundles nsis
 
-      - name: Package the exe and the portable zip
+      - name: Package the installer and the portable zip
         id: exe
         shell: pwsh
         run: |
@@ -74,7 +77,9 @@ jobs:
           $exe = "Rekko_${version}_x64_Setup.exe"
           $zip = "Rekko_${version}_x64_portable.zip"
           New-Item -ItemType Directory -Force release, portable | Out-Null
-          Copy-Item src-tauri/target/release/rekko.exe "release/$exe"
+          $setup = Get-ChildItem src-tauri/target/release/bundle/nsis/*-setup.exe
+          if (@($setup).Count -ne 1) { throw "Expected one NSIS installer, found $(@($setup).Count)." }
+          Copy-Item $setup.FullName "release/$exe"
           Copy-Item src-tauri/target/release/rekko.exe portable/Rekko.exe
           Copy-Item LICENSE portable/LICENSE.txt
           Compress-Archive -Path portable/* -DestinationPath "release/$zip" -Force
