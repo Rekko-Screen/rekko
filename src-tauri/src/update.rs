@@ -1,29 +1,47 @@
 //! Update check: asks GitHub for Rekko's newest release, so the app can offer
 //! to download it. Only Rekko's own release pages are ever handed back.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use tauri::{AppHandle, Emitter};
+#[cfg(windows)]
+use tauri::Manager;
 
 const LATEST: &str = "https://api.github.com/repos/toscani-tenekeu/rekko/releases/latest";
 const RELEASES: &str = "https://github.com/toscani-tenekeu/rekko/releases/";
+/// Downloads are only ever taken from Rekko's own release files.
+const DOWNLOADS: &str = "https://github.com/toscani-tenekeu/rekko/releases/download/";
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Latest {
     /// The release tag, like "v0.7.0".
     pub tag: String,
     /// The download (the .exe) or, without one, the release page.
     pub url: String,
+    /// The installer (`..._Setup.exe`, or the plain .exe of older releases).
+    pub setup: Option<String>,
+    /// The portable zip.
+    pub portable: Option<String>,
+    /// This copy of Rekko was put there by the installer (it has an uninstaller
+    /// next to it), so an update runs the new installer; otherwise the exe is
+    /// swapped for the one in the portable zip.
+    pub installed: bool,
 }
 
-/// Picks the release's download from GitHub's answer.
+/// Picks the release's downloads from GitHub's answer.
 pub fn parse(body: &str) -> Result<Latest, String> {
     let v: serde_json::Value = serde_json::from_str(body).map_err(|e| e.to_string())?;
     let tag = v["tag_name"].as_str().unwrap_or_default().to_string();
-    let exe = v["assets"]
+    let assets: Vec<&str> = v["assets"]
         .as_array()
         .into_iter()
         .flatten()
         .filter_map(|a| a["browser_download_url"].as_str())
-        .find(|u| u.ends_with(".exe") && !u.contains("portable"));
+        .filter(|u| u.starts_with(DOWNLOADS))
+        .collect();
+    let exe = assets.iter().find(|u| u.ends_with(".exe") && !u.contains("portable")).copied();
+    let zip = assets.iter().find(|u| u.ends_with("_portable.zip")).copied();
     let page = v["html_url"].as_str();
     let url = [exe, page]
         .into_iter()
@@ -34,7 +52,21 @@ pub fn parse(body: &str) -> Result<Latest, String> {
     if tag.is_empty() {
         return Err("GitHub gave no version for the newest release.".into());
     }
-    Ok(Latest { tag, url })
+    Ok(Latest {
+        tag,
+        url,
+        setup: exe.map(str::to_string),
+        portable: zip.map(str::to_string),
+        installed: installed(),
+    })
+}
+
+/// True when this copy of Rekko came from the installer.
+fn installed() -> bool {
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.join("uninstall.exe").is_file()))
+        .unwrap_or(false)
 }
 
 #[tauri::command]
@@ -52,6 +84,132 @@ pub async fn check_update() -> Result<Latest, String> {
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+/// Downloads the newest version and installs it, then closes Rekko.
+/// An installed copy runs the new installer quietly (it restarts Rekko when
+/// done); a portable copy swaps its own exe for the new one and restarts.
+#[tauri::command]
+pub async fn install_update(app: AppHandle, latest: Latest) -> Result<(), String> {
+    #[cfg(windows)]
+    if app.state::<crate::AppState>().session.lock().is_some() {
+        return Err("Finish the recording first.".into());
+    }
+    let progress = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let on_progress = |pct: u32| {
+            let _ = progress.emit("update-progress", pct);
+        };
+        if installed() {
+            let url = latest.setup.ok_or("This release has no installer.")?;
+            let setup = download(&url, "Rekko_Setup.exe", on_progress)?;
+            log::info!("update: running the installer for {}", latest.tag);
+            // /P: passive (progress only), /UPDATE: keep the user's shortcuts as
+            // they are, /R: start Rekko again when done.
+            std::process::Command::new(&setup)
+                .args(["/P", "/UPDATE", "/R"])
+                .spawn()
+                .map_err(|e| format!("Couldn't start the installer: {e}"))?;
+        } else {
+            let url = latest.portable.ok_or("This release has no portable zip.")?;
+            let zip = download(&url, "Rekko_portable.zip", on_progress)?;
+            let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+            swap_exe(&zip, &exe)?;
+            log::info!("update: replaced {} with {}", exe.display(), latest.tag);
+            std::process::Command::new(&exe)
+                .spawn()
+                .map_err(|e| format!("Updated, but couldn't restart Rekko: {e}"))?;
+        }
+        Ok::<_, String>(())
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    app.exit(0);
+    Ok(())
+}
+
+/// Saves a release file in a temporary folder, reporting progress in percent.
+fn download(url: &str, name: &str, mut on_progress: impl FnMut(u32)) -> Result<PathBuf, String> {
+    if !url.starts_with(DOWNLOADS) {
+        return Err("That download isn't one of Rekko's releases.".into());
+    }
+    let res = ureq::get(url)
+        .set("User-Agent", "Rekko")
+        .timeout(std::time::Duration::from_secs(600))
+        .call()
+        .map_err(|e| format!("Couldn't download the update: {e}"))?;
+    let total: u64 = res.header("Content-Length").and_then(|v| v.parse().ok()).unwrap_or(0);
+    let dir = std::env::temp_dir().join("rekko-update");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let path = dir.join(name);
+    let mut file = std::fs::File::create(&path).map_err(|e| e.to_string())?;
+    let mut reader = res.into_reader();
+    let mut buf = vec![0u8; 64 * 1024];
+    let (mut got, mut last) = (0u64, u32::MAX);
+    loop {
+        let n = reader.read(&mut buf).map_err(|e| format!("The download stopped: {e}"))?;
+        if n == 0 {
+            break;
+        }
+        file.write_all(&buf[..n]).map_err(|e| e.to_string())?;
+        got += n as u64;
+        if let Some(pct) = (got * 100).checked_div(total) {
+            let pct = pct.min(100) as u32;
+            if pct != last {
+                last = pct;
+                on_progress(pct);
+            }
+        }
+    }
+    file.flush().map_err(|e| e.to_string())?;
+    if (total > 0 && got != total) || got < 1024 * 1024 {
+        return Err("The download is incomplete. Try again.".into());
+    }
+    Ok(path)
+}
+
+/// Puts the zip's Rekko.exe where `exe` is. A running exe can't be
+/// overwritten but can be renamed, so the old one moves aside to `.old` and
+/// is deleted at the next start (see `clean_old`).
+fn swap_exe(zip: &Path, exe: &Path) -> Result<(), String> {
+    let dir = zip.parent().ok_or("No temporary folder.")?.join("portable");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    // Windows 10 1803+ has tar.exe, which reads zip files.
+    let mut tar = std::process::Command::new("tar");
+    tar.arg("-xf").arg(zip).arg("-C").arg(&dir);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        tar.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    let ok = tar.status().map(|s| s.success()).unwrap_or(false);
+    let new = dir.join("Rekko.exe");
+    if !ok || !new.is_file() {
+        return Err("Couldn't unpack the update.".into());
+    }
+    let old = old_path(exe);
+    let _ = std::fs::remove_file(&old);
+    std::fs::rename(exe, &old).map_err(|e| format!("Couldn't replace Rekko: {e}"))?;
+    if let Err(e) = std::fs::copy(&new, exe) {
+        let _ = std::fs::rename(&old, exe);
+        return Err(format!("Couldn't replace Rekko: {e}"));
+    }
+    Ok(())
+}
+
+fn old_path(exe: &Path) -> PathBuf {
+    let mut p = exe.as_os_str().to_owned();
+    p.push(".old");
+    PathBuf::from(p)
+}
+
+/// Deletes what an update left behind: the previous exe and the downloads.
+pub fn clean_old() {
+    if let Ok(exe) = std::env::current_exe() {
+        let _ = std::fs::remove_file(old_path(&exe));
+    }
+    let _ = std::fs::remove_dir_all(std::env::temp_dir().join("rekko-update"));
 }
 
 #[cfg(test)]
@@ -73,7 +231,10 @@ mod tests {
         let body = r#"{"tag_name":"v0.9.3","html_url":"https://github.com/toscani-tenekeu/rekko/releases/tag/v0.9.3",
           "assets":[{"browser_download_url":"https://github.com/toscani-tenekeu/rekko/releases/download/v0.9.3/Rekko_0.9.3_x64_Setup.exe"},
                     {"browser_download_url":"https://github.com/toscani-tenekeu/rekko/releases/download/v0.9.3/Rekko_0.9.3_x64_portable.zip"}]}"#;
-        assert!(parse(body).unwrap().url.ends_with("Rekko_0.9.3_x64_Setup.exe"));
+        let l = parse(body).unwrap();
+        assert!(l.url.ends_with("Rekko_0.9.3_x64_Setup.exe"));
+        assert_eq!(l.setup.as_deref(), Some("https://github.com/toscani-tenekeu/rekko/releases/download/v0.9.3/Rekko_0.9.3_x64_Setup.exe"));
+        assert_eq!(l.portable.as_deref(), Some("https://github.com/toscani-tenekeu/rekko/releases/download/v0.9.3/Rekko_0.9.3_x64_portable.zip"));
     }
 
     #[test]

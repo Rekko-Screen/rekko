@@ -1065,3 +1065,35 @@ html[data-keyboard] .source:has(select:focus) {
 .key-error {
   grid-column: 1 / -1;
 }
+
+/* ---------- updates ---------- */
+.banner.update .link {
+  flex: none;
+  align-self: center;
+  font-size: 12px;
+  font-weight: 600;
+}
+.banner.update .link:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.update-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.update-row .note {
+  flex: 1;
+  margin: 0;
+}
+.update-row .btn {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.update-row .btn svg {
+  width: 14px;
+  height: 14px;
+}

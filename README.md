@@ -57,6 +57,7 @@ code-signed yet: if SmartScreen warns, choose **More info → Run anyway**.
 - **Recordings list:** open, show in folder, or select several and delete them (optionally without asking).
 - **Crash-safe:** an MP4 or M4A recording stays playable even if the app or the encoder stops.
 - **Settings** in icon tabs, with one button to reset them all to default.
+- **Updates:** a notice when a new version is out, one-click install, or automatic updates (off by default).
 
 Files go to `Videos\Rekko`, `Music\Rekko` and `Pictures\Rekko`; change them in Settings.
 

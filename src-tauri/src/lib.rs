@@ -498,6 +498,8 @@ pub fn run() {
         )
         .manage(AppState::default())
         .setup(move |app| {
+            // Remove what a finished update left behind.
+            std::thread::spawn(update::clean_old);
             // The camera bubble tells the UI where the user dragged it.
             #[cfg(windows)]
             camera_bubble::init(app.handle().clone());
@@ -539,6 +541,7 @@ pub fn run() {
         open_path,
         open_url,
         update::check_update,
+        update::install_update,
         reveal_path,
         open_log_folder,
         set_exclude_from_capture,
@@ -551,6 +554,7 @@ pub fn run() {
         open_path,
         open_url,
         update::check_update,
+        update::install_update,
         reveal_path,
         open_log_folder,
         set_exclude_from_capture,

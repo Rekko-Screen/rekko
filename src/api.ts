@@ -17,6 +17,9 @@ export type WindowInfo = {
   height: number;
 };
 
+/** The newest release on GitHub. `installed`: this copy came from the installer (else it is portable). */
+export type Latest = { tag: string; url: string; setup: string | null; portable: string | null; installed: boolean };
+
 export type Sources = { monitors: MonitorInfo[]; windows: WindowInfo[] };
 
 /** Part of a screen: physical pixels relative to the top-left corner of the screen `monitor`. */
@@ -192,7 +195,9 @@ export const api = {
   /** Opens a page of the Rekko GitHub repository in the browser. */
   openUrl: (url: string) => call<void>("open_url", { url }),
   /** Rekko's newest release on GitHub: its tag and download. */
-  checkUpdate: () => call<{ tag: string; url: string }>("check_update"),
+  checkUpdate: () => call<Latest>("check_update"),
+  /** Downloads and installs `latest`, then Rekko closes and starts again. Progress: the "update-progress" event (percent). */
+  installUpdate: (latest: Latest) => call<void>("install_update", { latest }),
   revealPath: (path: string) => call<void>("reveal_path", { path }),
   openLogFolder: () => call<void>("open_log_folder"),
   setExcludeFromCapture: (exclude: boolean) => call<boolean>("set_exclude_from_capture", { exclude }),

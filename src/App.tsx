@@ -18,6 +18,7 @@ import {
   type CameraInfo,
   type Finished,
   type FormatStatus,
+  type Latest,
   type Recording,
   type Resolution,
   type Shot,
@@ -657,27 +658,75 @@ export default function App() {
   }
 
   /** Shows the in-app confirm dialog; resolves true if the user agrees. */
-  /** Asks GitHub for a newer Rekko and offers to download it. At launch it stays quiet unless there is one. */
+  /** The newest release when it is newer than this Rekko. */
+  const [newVersion, setNewVersion] = createSignal<Latest | null>(null);
+  /** Download progress (percent) while an update installs. */
+  const [updating, setUpdating] = createSignal<number | null>(null);
+  const [checkingUpdate, setCheckingUpdate] = createSignal(false);
+  /** The result of the last manual check, shown in Settings. */
+  const [updateMsg, setUpdateMsg] = createSignal<string | null>(null);
+  /** The "new version" banner was closed for this version. */
+  const [updateHidden, setUpdateHidden] = createSignal(false);
+  const newTag = () => newVersion()?.tag.replace(/^v/i, "") ?? "";
+
+  /** Asks GitHub for a newer Rekko. At launch it stays quiet unless there is one. */
   async function checkUpdate(manual: boolean) {
+    if (checkingUpdate()) return;
+    setCheckingUpdate(true);
+    if (manual) setUpdateMsg(null);
     try {
       const u = await api.checkUpdate();
-      const current = info()?.version ?? "";
-      if (!isNewer(u.tag, current)) {
-        if (manual) setNotice("Rekko is up to date.");
+      if (!isNewer(u.tag, info()?.version ?? "")) {
+        setNewVersion(null);
+        if (manual) setUpdateMsg("Rekko is up to date.");
         return;
       }
-      if (!manual && localStorage.getItem("rekko.skipUpdate") === u.tag) return;
-      const go = await ask({
-        title: `Rekko ${u.tag.replace(/^v/i, "")} is out`,
-        body: `You have ${current}. Download the new version, then run it to update.`,
-        ok: "Download",
-      });
-      if (go) await api.openUrl(u.url);
-      else localStorage.setItem("rekko.skipUpdate", u.tag);
+      setNewVersion(u);
+      setUpdateHidden(!manual && localStorage.getItem("rekko.skipUpdate") === u.tag);
     } catch (e) {
-      if (manual) setError(`Couldn't check for updates: ${e instanceof Error ? e.message : String(e)}`);
+      if (manual) setUpdateMsg(`Couldn't check for updates: ${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setCheckingUpdate(false);
     }
   }
+
+  /** Downloads and installs the new version; Rekko then closes and starts again. Never during a recording. */
+  async function installUpdate() {
+    const u = newVersion();
+    if (!u || updating() !== null || phase() !== "idle") return;
+    setUpdating(0);
+    setUpdateMsg(null);
+    try {
+      await api.installUpdate(u);
+    } catch (e) {
+      setUpdating(null);
+      const msg = `Couldn't install the update: ${e instanceof Error ? e.message : String(e)}`;
+      setUpdateMsg(msg);
+      setError(msg);
+    }
+  }
+
+  function hideUpdate() {
+    const u = newVersion();
+    if (u) localStorage.setItem("rekko.skipUpdate", u.tag);
+    setUpdateHidden(true);
+  }
+
+  // Automatic updates: install as soon as Rekko isn't recording. One try per launch.
+  let autoTried = false;
+  createEffect(() => {
+    if (!prefs.autoUpdate || !newVersion() || phase() !== "idle" || autoTried) return;
+    autoTried = true;
+    void installUpdate();
+  });
+
+  /** What Settings says about updates. */
+  const updateStatus = () => {
+    const pct = updating();
+    if (pct !== null) return `Downloading Rekko ${newTag()}… ${pct}%`;
+    if (newVersion()) return phase() === "idle" ? `Rekko ${newTag()} is available.` : `Rekko ${newTag()} is available. You can install it once the recording is over.`;
+    return updateMsg() ?? (checkingUpdate() ? "Checking…" : `You have Rekko ${info()?.version ?? ""}.`);
+  };
 
   function ask(req: Omit<ConfirmReq, "resolve">): Promise<boolean> {
     confirmReq()?.resolve(false);
@@ -1137,6 +1186,8 @@ export default function App() {
       if (position) save("cameraPosition", position);
     });
     onCleanup(unlistenBubble);
+    const unlistenUpdate = await listen<number>("update-progress", (e) => setUpdating(e.payload));
+    onCleanup(unlistenUpdate);
     // The countdown on the screen: keep the number on the record button in step.
     const unlistenCount = await listen<number>("countdown", (e) => {
       if (phase() === "counting") setCount(e.payload);
@@ -1191,6 +1242,9 @@ export default function App() {
     await Promise.all([refreshSources(), refreshDevices(), refreshCameras()]);
     setInfo(await api.appInfo().catch(() => null));
     void checkUpdate(false);
+    // Look again every 6 hours while Rekko stays open.
+    const updateTimer = window.setInterval(() => void checkUpdate(false), 6 * 60 * 60 * 1000);
+    onCleanup(() => window.clearInterval(updateTimer));
     // The GPU self-test runs in the background at launch; pick up its result.
     // So does the output format check.
     for (let i = 0; i < 60 && (info()?.gpu_encoder?.state === "pending" || info()?.formats === null); i++) {
@@ -1258,6 +1312,19 @@ export default function App() {
               <button type="button" class="x" aria-label="Dismiss" onClick={() => setNotice(null)}>
                 <IconX />
               </button>
+            </div>
+          </Show>
+          <Show when={newVersion() && (!updateHidden() || updating() !== null)}>
+            <div class="banner update" role="status">
+              <span>{updating() !== null ? `Updating to Rekko ${newTag()}… ${updating()}%. Rekko restarts when it's done.` : `Rekko ${newTag()} is available.`}</span>
+              <Show when={updating() === null}>
+                <button type="button" class="link" disabled={phase() !== "idle"} title={phase() !== "idle" ? "Available once the recording is over" : undefined} onClick={() => void installUpdate()}>
+                  Install
+                </button>
+                <button type="button" class="x" aria-label="Dismiss" onClick={hideUpdate}>
+                  <IconX />
+                </button>
+              </Show>
             </div>
           </Show>
           <Show when={toast() && !error()}>
@@ -1837,9 +1904,6 @@ export default function App() {
                   Licensed under AGPL-3.0
                 </button>
               </div>
-              <button type="button" class="icon-btn" title="Check for updates" aria-label="Check for updates" onClick={() => void checkUpdate(true)}>
-                <IconDownload />
-              </button>
               <button type="button" class="icon-btn" title="Show log file" aria-label="Show log file" onClick={() => api.openLogFolder().catch(() => {})}>
                 <IconLog />
               </button>
@@ -1847,6 +1911,32 @@ export default function App() {
                 <IconGitHub />
               </button>
             </div>
+            <div class="field">
+              <span class="label">Updates</span>
+              <div class="update-row">
+                <small class="note" role="status">{updateStatus()}</small>
+                <Show
+                  when={newVersion()}
+                  fallback={
+                    <button type="button" class="btn" disabled={checkingUpdate()} onClick={() => void checkUpdate(true)}>
+                      <IconDownload />
+                      Check for updates
+                    </button>
+                  }
+                >
+                  <button type="button" class="btn primary" disabled={updating() !== null || phase() !== "idle"} onClick={() => void installUpdate()}>
+                    <IconDownload />
+                    Install {newTag()}
+                  </button>
+                </Show>
+              </div>
+            </div>
+            <ToggleRow
+              label="Install updates automatically"
+              note={prefs.autoUpdate ? "New versions download and install on their own when you aren't recording. Rekko restarts by itself." : "Rekko tells you when a new version is out, and you choose when to install it."}
+              checked={prefs.autoUpdate}
+              onChange={(v) => save("autoUpdate", v)}
+            />
           </Section>
           <Show when={error()}>
             <div class="banner error" role="alert">

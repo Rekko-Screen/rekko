@@ -62,6 +62,8 @@ export type Prefs = {
   recordCountdown: Countdown;
   /** Delete recordings and screenshots without asking first. */
   deleteWithoutAsking: boolean;
+  /** Download and install new versions on their own (when not recording). Off: only say a new version is out. */
+  autoUpdate: boolean;
 };
 
 /** Countdown choices before recording, in seconds; 0 is off. */
@@ -99,6 +101,7 @@ export const DEFAULT_PREFS: Prefs = {
   audioFormat: "m4a",
   recordCountdown: 3,
   deleteWithoutAsking: false,
+  autoUpdate: false,
 };
 
 type FormatInfo<T> = { id: T; label: string; note: string };
@@ -186,6 +189,7 @@ export function normalizePrefs(raw: unknown): Prefs {
     audioFormat: oneOf(o.audioFormat, AUDIO_FORMATS.map((f) => f.id), d.audioFormat),
     recordCountdown: oneOf(o.recordCountdown, COUNTDOWNS, o.countdown ? oneOf(o.countdown, COUNTDOWNS, d.recordCountdown) : d.recordCountdown),
     deleteWithoutAsking: bool(o.deleteWithoutAsking, d.deleteWithoutAsking),
+    autoUpdate: bool(o.autoUpdate, d.autoUpdate),
   };
   if (normalizeShortcut(p.recordShortcut) === normalizeShortcut(p.screenshotShortcut)) {
     p.recordShortcut = d.recordShortcut;
