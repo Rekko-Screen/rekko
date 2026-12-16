@@ -71,7 +71,7 @@ jobs:
         shell: pwsh
         run: |
           $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
-          $exe = "Rekko_${version}_x64.exe"
+          $exe = "Rekko_${version}_x64_Setup.exe"
           $zip = "Rekko_${version}_x64_portable.zip"
           New-Item -ItemType Directory -Force release, portable | Out-Null
           Copy-Item src-tauri/target/release/rekko.exe "release/$exe"

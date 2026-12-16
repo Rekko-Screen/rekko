@@ -69,6 +69,14 @@ mod tests {
     }
 
     #[test]
+    fn picks_the_setup_exe_of_the_release() {
+        let body = r#"{"tag_name":"v0.9.3","html_url":"https://github.com/toscani-tenekeu/rekko/releases/tag/v0.9.3",
+          "assets":[{"browser_download_url":"https://github.com/toscani-tenekeu/rekko/releases/download/v0.9.3/Rekko_0.9.3_x64_Setup.exe"},
+                    {"browser_download_url":"https://github.com/toscani-tenekeu/rekko/releases/download/v0.9.3/Rekko_0.9.3_x64_portable.zip"}]}"#;
+        assert!(parse(body).unwrap().url.ends_with("Rekko_0.9.3_x64_Setup.exe"));
+    }
+
+    #[test]
     fn never_hands_back_another_site() {
         let body = r#"{"tag_name":"v9","html_url":"https://example.com/x","assets":[{"browser_download_url":"https://example.com/a.exe"}]}"#;
         assert!(parse(body).is_err());

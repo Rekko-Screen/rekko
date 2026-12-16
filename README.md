@@ -31,7 +31,7 @@
 
 From the [latest release](https://github.com/toscani-tenekeu/rekko/releases/latest), take either:
 
-- `Rekko_<version>_x64.exe`: one file, just run it.
+- `Rekko_<version>_x64_Setup.exe`: one file, just run it.
 - `Rekko_<version>_x64_portable.zip`: unzip anywhere and run `Rekko.exe`.
 
 Rekko starts as administrator, so Windows asks for permission (UAC) at each launch. The exe isn't
