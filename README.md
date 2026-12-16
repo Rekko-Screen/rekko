@@ -52,7 +52,7 @@ code-signed yet: if SmartScreen warns, choose **More info → Run anyway**.
   fallback.
 - **Pause, resume and start over** while recording.
 - **Global shortcuts:** `Alt+R` start/stop, `Alt+P` screenshot; both can be changed.
-- **Countdown:** optional 3, 5 or 10 seconds before recording starts, cancelable.
+- **Countdown:** 3 seconds by default (off, 3, 5 or 10), shown big on the screen being recorded with the screen dimmed. Rekko gets ready first, so recording starts exactly at zero. Cancelable.
 - **Recordings list:** open, show in folder, or select several and delete them (optionally without asking).
 - **Crash-safe:** an MP4 or M4A recording stays playable even if the app or the encoder stops.
 - **Settings** in icon tabs, with one button to reset them all to default.

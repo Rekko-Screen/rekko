@@ -246,6 +246,10 @@ pub struct RecordOptions {
     /// File format of audio-only recordings (M4A by default).
     #[serde(default)]
     pub audio_format: AudioFormat,
+    /// Get everything ready (capture, camera, sound, encoder) but write
+    /// nothing until `Session::go`, which the countdown calls at zero.
+    #[serde(default)]
+    pub armed: bool,
 }
 
 #[derive(Serialize, Clone)]
@@ -299,6 +303,9 @@ pub struct Status {
     pub mic_level: f32,
     pub system_level: f32,
     pub paused: bool,
+    /// Everything is ready to write (the encoder is open); an armed
+    /// recording waits for `go` from here.
+    pub ready: bool,
 }
 
 impl Status {
@@ -318,6 +325,7 @@ impl Status {
             mic_level: 0.0,
             system_level: 0.0,
             paused: false,
+            ready: false,
         }
     }
 }
@@ -662,6 +670,10 @@ pub struct Shared {
     pub gpu_failed: AtomicBool,
     pub levels: Levels,
     pub paused: AtomicBool,
+    /// Prepared but not writing yet (see `RecordOptions::armed`).
+    pub armed: AtomicBool,
+    /// The encoder is open and the recording can write.
+    ready: AtomicBool,
     /// When the current pause began, and the total of earlier pauses.
     pause: Mutex<(Option<Instant>, Duration)>,
     /// Discarding (restart): skip converting files that are about to be deleted.
@@ -740,6 +752,8 @@ impl Shared {
             gpu_failed: AtomicBool::new(false),
             levels: Levels::default(),
             paused: AtomicBool::new(false),
+            armed: AtomicBool::new(false),
+            ready: AtomicBool::new(false),
             pause: Mutex::new((None, Duration::ZERO)),
             discard: AtomicBool::new(false),
             camera: Mutex::new(None),
@@ -800,7 +814,10 @@ impl Shared {
             }
             Err(e) => return Err(e),
         }
-        self.first_frame_at.lock().get_or_insert_with(Instant::now);
+        self.ready.store(true, Ordering::SeqCst);
+        if !self.armed.load(Ordering::SeqCst) {
+            self.first_frame_at.lock().get_or_insert_with(Instant::now);
+        }
         Ok(())
     }
 
@@ -819,7 +836,10 @@ impl Shared {
             });
         let mut slot = self.slot.lock();
         self.open_writer(&mut slot)?;
-        self.first_frame_at.lock().get_or_insert_with(Instant::now);
+        self.ready.store(true, Ordering::SeqCst);
+        if !self.armed.load(Ordering::SeqCst) {
+            self.first_frame_at.lock().get_or_insert_with(Instant::now);
+        }
         Ok(())
     }
 
@@ -1043,6 +1063,10 @@ impl GraphicsCaptureApiHandler for Handler {
         if shared.stopping.load(Ordering::SeqCst) || shared.paused.load(Ordering::SeqCst) {
             return Ok(());
         }
+        // Armed and the encoder already open: wait for the countdown.
+        if shared.armed.load(Ordering::SeqCst) && shared.ready.load(Ordering::SeqCst) {
+            return Ok(());
+        }
         let ts = frame.timestamp()?.Duration;
         if self.last_ts.is_some_and(|last| ts - last < self.min_interval) {
             return Ok(()); // pace to the requested FPS
@@ -1121,6 +1145,10 @@ impl GraphicsCaptureApiHandler for Handler {
                 return Err(msg.into());
             }
         }
+        // Armed: the first frame only opened the encoder; nothing is written yet.
+        if shared.armed.load(Ordering::SeqCst) {
+            return Ok(());
+        }
 
         if let Some(reason) = shared.check_health(slot) {
             shared.failover(slot, &reason)?;
@@ -1163,6 +1191,7 @@ fn ticker(shared: Arc<Shared>, stop: Arc<AtomicBool>) {
         if shared.stopping.load(Ordering::SeqCst)
             || shared.fatal.load(Ordering::SeqCst)
             || shared.paused.load(Ordering::SeqCst)
+            || shared.armed.load(Ordering::SeqCst)
         {
             continue;
         }
@@ -1387,6 +1416,7 @@ impl Session {
             encoding,
         };
         let shared = Arc::new(Shared::new(plan, hardware));
+        shared.armed.store(opts.armed, Ordering::SeqCst);
 
         // Open the camera and audio first so device errors surface before
         // anything starts. A camera already open for the preview is reused.
@@ -1487,7 +1517,31 @@ impl Session {
             encoder: encoder_label(self.shared.hardware.load(Ordering::SeqCst)),
             mic_level: Levels::get(&self.shared.levels.mic),
             system_level: Levels::get(&self.shared.levels.system),
+            ready: self.shared.ready.load(Ordering::SeqCst),
         }
+    }
+
+    /// Starts writing an armed recording, now: the video and sound begin at
+    /// this instant (the countdown reaching zero).
+    pub fn go(&self) {
+        let mut guard = self.shared.slot.lock();
+        let slot = &mut *guard;
+        if !self.shared.armed.load(Ordering::SeqCst) {
+            return;
+        }
+        let now = Instant::now();
+        if slot.writer.is_some() {
+            // A fresh timeline from now; the audio pump starts over with it.
+            slot.epoch = Some(now);
+            slot.origin_ts = None;
+            slot.pacer.reset();
+            slot.progress.1 = now;
+            slot.last_write = None;
+            slot.generation += 1;
+            *self.shared.first_frame_at.lock() = Some(now);
+        }
+        self.shared.armed.store(false, Ordering::SeqCst);
+        log::info!("countdown over: recording");
     }
 
     /// Pauses: frames and sound are ignored until `resume`, and the paused

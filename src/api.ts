@@ -67,6 +67,8 @@ export type RecordOptions = {
   gpu_known_bad: boolean;
   video_format: VideoFormat;
   audio_format: AudioFormat;
+  /** Get ready but write nothing until the countdown reaches zero. */
+  armed?: boolean;
 };
 
 export type StartInfo = { path: string; devices: AudioDevices; camera: string | null; encoder: "gpu" | "cpu" };
@@ -103,6 +105,8 @@ export type Status = {
   mic_level: number;
   system_level: number;
   paused: boolean;
+  /** The encoder is open: an armed recording can start its countdown. */
+  ready: boolean;
 };
 
 export type Recording = {
@@ -179,6 +183,9 @@ export const api = {
   status: () => call<Status>("recording_status"),
   pause: (paused: boolean) => call<void>("pause_recording", { paused }),
   discard: () => call<void>("discard_recording"),
+  /** Counts down on the recorded screen, then starts writing an armed recording. */
+  startCountdown: (seconds: number, source: SourceSel | null) => call<void>("start_countdown", { seconds, source }),
+  cancelCountdown: () => call<void>("cancel_countdown"),
   listRecordings: (dirs: string[]) => call<Recording[]>("list_recordings", { dirs }),
   deleteRecordings: (paths: string[]) => call<void>("delete_recordings", { paths }),
   openPath: (path: string) => call<void>("open_path", { path }),

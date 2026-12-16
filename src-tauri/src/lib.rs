@@ -10,6 +10,8 @@ mod camera;
 mod camera_bubble;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod camera_hub;
+#[cfg(windows)]
+mod countdown_overlay;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod dsp;
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -66,6 +68,9 @@ struct AppState {
     #[cfg(windows)]
     formats: recorder::FormatsCell,
     hotkeys: Mutex<Hotkeys>,
+    /// Set to stop the countdown that is running, if any.
+    #[cfg(windows)]
+    countdown: Mutex<Option<Arc<std::sync::atomic::AtomicBool>>>,
 }
 
 impl Default for AppState {
@@ -78,6 +83,8 @@ impl Default for AppState {
             #[cfg(windows)]
             formats: Default::default(),
             hotkeys: Mutex::new(Hotkeys::default()),
+            #[cfg(windows)]
+            countdown: Mutex::new(None),
         }
     }
 }
@@ -355,6 +362,53 @@ async fn delete_recordings(paths: Vec<String>) -> Result<(), String> {
         .map_err(|e| e.to_string())?
 }
 
+/// The countdown before an armed recording: big numbers on the recorded
+/// screen, then writing starts at zero. Emits `countdown` with the number
+/// shown, and `countdown-done` with whether the recording started.
+#[cfg(windows)]
+#[tauri::command]
+fn start_countdown(app: AppHandle, seconds: u32, source: Option<recorder::SourceSel>) -> Result<(), String> {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let state = app.state::<AppState>();
+    if state.session.lock().is_none() {
+        return Err("Not recording".into());
+    }
+    let cancel = Arc::new(AtomicBool::new(false));
+    if let Some(old) = state.countdown.lock().replace(cancel.clone()) {
+        old.store(true, Ordering::SeqCst);
+    }
+    let seconds = seconds.clamp(1, 60);
+    std::thread::Builder::new()
+        .name("rekko-countdown".into())
+        .spawn(move || {
+            let started = countdown_overlay::run(
+                seconds,
+                source.as_ref(),
+                &cancel,
+                |n| {
+                    let _ = app.emit("countdown", n);
+                },
+                || {
+                    if let Some(s) = app.state::<AppState>().session.lock().as_ref() {
+                        s.go();
+                    }
+                },
+            );
+            let _ = app.emit("countdown-done", started);
+        })
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
+/// Stops the countdown (the UI then throws the prepared recording away).
+#[cfg(windows)]
+#[tauri::command]
+fn cancel_countdown(state: State<'_, AppState>) {
+    if let Some(c) = state.countdown.lock().take() {
+        c.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
 #[cfg(windows)]
 #[tauri::command]
 fn recording_status(state: State<'_, AppState>) -> Status {
@@ -480,6 +534,8 @@ pub fn run() {
         list_recordings,
         delete_recordings,
         recording_status,
+        start_countdown,
+        cancel_countdown,
         open_path,
         open_url,
         update::check_update,

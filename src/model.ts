@@ -54,8 +54,12 @@ export type Prefs = {
   videoFormat: VideoFormat;
   /** File format of audio-only recordings. */
   audioFormat: AudioFormat;
-  /** Seconds to count down before a recording starts; 0 starts at once. */
-  countdown: Countdown;
+  /**
+   * Seconds to count down before a recording starts; 0 starts at once.
+   * Saved as `recordCountdown`: 0.9.0's `countdown` was off by default, so
+   * only a countdown someone picked there carries over.
+   */
+  recordCountdown: Countdown;
   /** Delete recordings and screenshots without asking first. */
   deleteWithoutAsking: boolean;
 };
@@ -93,7 +97,7 @@ export const DEFAULT_PREFS: Prefs = {
   micEnhance: false,
   videoFormat: "mp4",
   audioFormat: "m4a",
-  countdown: 0,
+  recordCountdown: 3,
   deleteWithoutAsking: false,
 };
 
@@ -180,7 +184,7 @@ export function normalizePrefs(raw: unknown): Prefs {
     micEnhance: bool(o.micEnhance, d.micEnhance),
     videoFormat: oneOf(o.videoFormat, VIDEO_FORMATS.map((f) => f.id), d.videoFormat),
     audioFormat: oneOf(o.audioFormat, AUDIO_FORMATS.map((f) => f.id), d.audioFormat),
-    countdown: oneOf(o.countdown, COUNTDOWNS, d.countdown),
+    recordCountdown: oneOf(o.recordCountdown, COUNTDOWNS, o.countdown ? oneOf(o.countdown, COUNTDOWNS, d.recordCountdown) : d.recordCountdown),
     deleteWithoutAsking: bool(o.deleteWithoutAsking, d.deleteWithoutAsking),
   };
   if (normalizeShortcut(p.recordShortcut) === normalizeShortcut(p.screenshotShortcut)) {

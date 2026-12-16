@@ -715,10 +715,12 @@ fn pump_thread(
         // Only a quick look under the writer lock: the video path needs it
         // for every frame, so all the mixing happens outside it.
         let paused = shared.paused.load(Ordering::SeqCst);
+        // Armed (waiting for the countdown) counts as not writing yet.
+        let armed = shared.armed.load(Ordering::SeqCst);
         let state = {
             let slot = shared.slot.lock();
             match (slot.epoch, slot.writer.is_some(), paused) {
-                (Some(epoch), true, false) => Some((slot.generation, epoch)),
+                (Some(epoch), true, false) if !armed => Some((slot.generation, epoch)),
                 _ => None,
             }
         };
