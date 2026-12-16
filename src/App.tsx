@@ -968,7 +968,7 @@ export default function App() {
     }
   }
 
-  /** Throws the current take away and starts a fresh one with the same settings. */
+  /** Throws the current take away and starts a fresh one with the same settings, after the countdown when one is set. */
   async function restart() {
     if (phase() !== "recording") return;
     if ((status()?.elapsed_ms ?? 0) > RESTART_CONFIRM_MS) {
@@ -991,7 +991,7 @@ export default function App() {
       return;
     }
     setPhase("idle");
-    await startRecording();
+    await startRecording(prefs.recordCountdown > 0);
   }
 
   /** Asks before deleting; `label` names a single item. */
