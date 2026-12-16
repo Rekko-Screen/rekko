@@ -43,8 +43,13 @@ export type GpuProbe = { state: "pending" } | { state: "ok" } | { state: "failed
 export type CameraCorner = "top-left" | "top-right" | "bottom-left" | "bottom-right";
 export type CameraSize = "small" | "medium" | "large";
 export type CameraInfo = { id: string; name: string };
-export type CameraOptions = { device: string | null; corner: CameraCorner; size: CameraSize };
-/** The on-screen camera bubble: camera settings plus what is being recorded (the bubble sits in its corner). */
+/**
+ * Where the user dragged the camera bubble: its top-left as a share (0 to 1) of the room it can
+ * move in, across and down, so it lands in the same spot at any size. null: in its corner.
+ */
+export type CameraPosition = { x: number; y: number };
+export type CameraOptions = { device: string | null; corner: CameraCorner; size: CameraSize; position: CameraPosition | null };
+/** The on-screen camera bubble: camera settings plus what is being recorded (the bubble sits on it). */
 export type BubbleOptions = CameraOptions & { source: SourceSel | null };
 
 export type RecordOptions = {

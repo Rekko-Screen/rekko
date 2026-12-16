@@ -38,6 +38,7 @@ import {
   availability,
   bubbleOptions,
   cameraInUse,
+  cameraPosition,
   folderFor,
   formatProblem,
   isNewer,
@@ -55,6 +56,8 @@ import {
 import { allSelected, prune, selectAll, selectedPaths, toggle as toggleSelected } from "./selection.ts";
 import { DEFAULT_SHORTCUTS, conflict, fromKeyPress } from "./shortcuts.ts";
 import { tabKeyTarget, tabSlug } from "./tabs.ts";
+
+const CAMERA_BETA_NOTICE = "Camera is in beta. Turning it on may reduce video smoothness.";
 
 const REPO_URL = "https://github.com/toscani-tenekeu/rekko";
 const LICENSE_URL = `${REPO_URL}/blob/master/LICENSE`;
@@ -111,6 +114,14 @@ const IconCursor = () => (
     <path d="M5 3.5l10 6-4.3 1.1L8.5 15z" />
   </Icon>
 );
+/** "Camera" with its Beta tag. */
+const CameraTitle = () => (
+  <span class="title">
+    Camera
+    <span class="beta">Beta</span>
+  </span>
+);
+
 const IconCamera = () => (
   <Icon>
     <rect x="2.5" y="5.5" width="10.5" height="9" rx="2" />
@@ -605,6 +616,12 @@ export default function App() {
   );
   const cursorToggle = () => info()?.capabilities?.cursor_toggle !== false;
   const showCamera = () => cameraInUse(prefs, cameraCount());
+  /** The camera switch. The camera is still in beta, so turning it on says what that means. */
+  const setCamera = (on: boolean) => {
+    save("camera", on);
+    if (on) setNotice(CAMERA_BETA_NOTICE);
+    else if (notice() === CAMERA_BETA_NOTICE) setNotice(null);
+  };
 
   /** The live camera bubble on screen: shown whenever the camera is on, before and during a recording. */
   const bubble = bubbleQueue<BubbleOptions>(api.cameraBubble, (m) => setError(m));
@@ -1046,6 +1063,12 @@ export default function App() {
       if (!confirmReq()) void takeScreenshot(prefs.shotShortcut);
     });
     onCleanup(unlistenShot);
+    // The user dropped the camera bubble somewhere new: keep it there next time.
+    const unlistenBubble = await listen<{ x: number; y: number }>("camera-bubble-moved", (e) => {
+      const position = cameraPosition(e.payload);
+      if (position) save("cameraPosition", position);
+    });
+    onCleanup(unlistenBubble);
     // Esc leaves selection mode in the recordings list (the confirm dialog handles its own Esc).
     const onEsc = (e: KeyboardEvent) => {
       if (e.key === "Escape" && !e.defaultPrevented && !confirmReq() && view() === "library" && selecting()) {
@@ -1233,16 +1256,16 @@ export default function App() {
                   when={showCamera()}
                   fallback={
                     <>
-                      Camera
+                      <CameraTitle />
                       <small>{!gates().camera.on && !busy() ? gates().camera.why : "Off"}</small>
                     </>
                   }
                 >
-                  Camera
+                  <CameraTitle />
                   <small>{cameraName()}</small>
                 </Show>
               </span>
-              <Switch label="Camera" checked={showCamera()} disabled={!gates().camera.on} onChange={(v) => save("camera", v)} />
+              <Switch label="Camera" checked={showCamera()} disabled={!gates().camera.on} onChange={setCamera} />
             </div>
           </div>
 
@@ -1618,7 +1641,11 @@ export default function App() {
                   { value: "bottom-left", label: "↙", title: "Bottom left" },
                   { value: "bottom-right", label: "↘", title: "Bottom right" },
                 ]}
-                onChange={(v) => save("cameraCorner", v)}
+                onChange={(v) => {
+                  // Picking a corner moves a dragged camera back into that corner.
+                  save("cameraPosition", null);
+                  save("cameraCorner", v);
+                }}
               />
             </div>
             <div class="field">
@@ -1633,7 +1660,7 @@ export default function App() {
                 ]}
                 onChange={(v) => save("cameraSize", v)}
               />
-              <small class="note">Turn on Camera on the main screen to add it to screen recordings.</small>
+              <small class="note">Turn on Camera on the main screen to add it to screen recordings. Drag the camera circle to move it anywhere; picking a corner puts it back.</small>
             </div>
           </Section>
 

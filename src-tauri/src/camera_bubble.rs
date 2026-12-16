@@ -1,21 +1,29 @@
 //! On-screen camera bubble: the round live camera picture, shown on screen
 //! as soon as the camera is switched on, before and during a recording.
 //!
-//! It is a small borderless, always-on-top, click-through layered window that
-//! sits where the recorder draws its bubble into the video (same corner, same
-//! size, from `overlay::placement`). The window is excluded from screen
-//! capture, so a screen recording shows the recorder's bubble only, never two.
+//! It is a small borderless, always-on-top layered window that sits where the
+//! recorder draws its bubble into the video (same place, same size, from
+//! `overlay::placement_at`). The window is excluded from screen capture, so a
+//! screen recording shows the recorder's bubble only, never two.
+//!
+//! The user can drag the bubble anywhere inside what is being recorded, before
+//! or during a recording. The new spot is shared with the recorder at once
+//! (`overlay::set_spot`), so the video follows, and sent to the UI
+//! (`camera-bubble-moved`) to be saved with the settings. Outside the circle
+//! the window lets clicks through.
 //!
 //! The bubble holds the shared camera (`camera::shared`), the same one the
 //! recorder takes, so the camera is opened once and the light stays steady.
 
+use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
 use serde::Deserialize;
+use tauri::{AppHandle, Emitter};
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS};
@@ -24,17 +32,20 @@ use windows::Win32::Graphics::Gdi::{
     BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, DIB_RGB_COLORS, HBITMAP, HDC, HGDIOBJ,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, IsIconic, IsWindow, IsWindowVisible,
-    PeekMessageW, RegisterClassW, SetWindowDisplayAffinity, ShowWindow, TranslateMessage, UpdateLayeredWindow,
-    HTTRANSPARENT, MSG, PM_REMOVE, SW_HIDE, SW_SHOWNOACTIVATE, ULW_ALPHA, WDA_EXCLUDEFROMCAPTURE, WM_NCHITTEST,
-    WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetCursorPos, GetWindowRect, IsIconic, IsWindow,
+    IsWindowVisible, LoadCursorW, MsgWaitForMultipleObjects, PeekMessageW, RegisterClassW, SetWindowDisplayAffinity,
+    ShowWindow, TranslateMessage, UpdateLayeredWindow, HTCLIENT, HTTRANSPARENT, IDC_SIZEALL, MA_NOACTIVATE, MSG,
+    PM_REMOVE, QS_ALLINPUT, SW_HIDE, SW_SHOWNOACTIVATE, ULW_ALPHA, WDA_EXCLUDEFROMCAPTURE, WM_CAPTURECHANGED,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_NCHITTEST, WNDCLASSW, WS_EX_LAYERED,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 use windows_capture::monitor::Monitor;
 
 use crate::bubble_image::{Renderer, Source};
 use crate::camera::{self, Camera};
-use crate::overlay;
+use crate::overlay::{self, Spot};
 use crate::recorder::{parse_handle, CameraOptions, SourceSel};
 use crate::screenshot::{monitor_bounds, primary_monitor, Bounds};
 
@@ -85,6 +96,15 @@ impl Drop for Running {
 }
 
 static BUBBLE: Mutex<Option<Running>> = Mutex::new(None);
+/// Tells the UI where the user dropped the bubble (set at startup).
+static APP: OnceLock<AppHandle> = OnceLock::new();
+/// The user is dragging the bubble: the UI's (older) spot must not undo it.
+static DRAGGING: AtomicBool = AtomicBool::new(false);
+
+/// Lets the bubble tell the UI where the user dragged it.
+pub fn init(app: AppHandle) {
+    let _ = APP.set(app);
+}
 /// One `set` at a time (opening a camera can take a few seconds).
 static SERIAL: Mutex<()> = Mutex::new(());
 
@@ -104,6 +124,9 @@ fn set(options: Option<BubbleOptions>) -> Result<(), String> {
         drop(old);
         return Ok(());
     };
+    if !DRAGGING.load(Ordering::SeqCst) {
+        overlay::set_spot(options.camera.position);
+    }
     let layout = Layout { camera: options.camera.clone(), source: options.source };
     {
         let slot = BUBBLE.lock();
@@ -145,9 +168,106 @@ pub fn shutdown() {
 
 const CLASS: PCWSTR = w!("RekkoCameraBubble");
 
+/// Dragging, kept by the bubble's own thread (the window procedure runs there).
+#[derive(Default)]
+struct Drag {
+    /// What the bubble sits on and its diameter, from the last `place`.
+    room: Option<(Bounds, usize)>,
+    /// Cursor offset from the bubble's top-left while a drag is under way.
+    grab: Option<(i32, i32)>,
+    /// The spot changed: the bubble should be drawn there at once.
+    moved: bool,
+}
+
+thread_local! {
+    static DRAG: RefCell<Drag> = RefCell::default();
+}
+
+fn cursor() -> Option<POINT> {
+    let mut p = POINT::default();
+    unsafe { GetCursorPos(&mut p) }.ok().map(|_| p)
+}
+
+fn window_rect(hwnd: HWND) -> Option<RECT> {
+    let mut r = RECT::default();
+    unsafe { GetWindowRect(hwnd, &mut r) }.ok().map(|_| r)
+}
+
+/// The cursor is on the round picture (not the see-through corners of its square).
+fn on_circle(hwnd: HWND) -> bool {
+    let (Some(p), Some(r)) = (cursor(), window_rect(hwnd)) else { return false };
+    let rad = (r.right - r.left) as f64 / 2.0;
+    let (dx, dy) = (p.x as f64 - (r.left as f64 + rad), p.y as f64 - (r.top as f64 + rad));
+    rad > 0.0 && dx * dx + dy * dy <= rad * rad
+}
+
+/// Moves the bubble so the grabbed point stays under the cursor, kept fully
+/// inside what is being recorded.
+fn drag_to(p: POINT) {
+    let spot = DRAG.with_borrow(|d| {
+        let ((t, size), (gx, gy)) = (d.room?, d.grab?);
+        let (x, y) = ((p.x - gx - t.x) as f64, (p.y - gy - t.y) as f64);
+        Some(Spot::from_pixels(t.width as usize, t.height as usize, size, x, y))
+    });
+    if let Some(spot) = spot.filter(|s| overlay::spot() != Some(*s)) {
+        overlay::set_spot(Some(spot));
+        DRAG.with_borrow_mut(|d| d.moved = true);
+    }
+}
+
+/// The drag is over: the UI saves the new spot.
+fn end_drag() {
+    let was = DRAG.with_borrow_mut(|d| d.grab.take()).is_some();
+    if was {
+        DRAGGING.store(false, Ordering::SeqCst);
+        if let (Some(app), Some(spot)) = (APP.get(), overlay::spot()) {
+            let _ = app.emit("camera-bubble-moved", spot);
+        }
+        log::info!("camera bubble moved to {:?}", overlay::spot());
+    }
+}
+
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-    if msg == WM_NCHITTEST {
-        return LRESULT(HTTRANSPARENT as isize);
+    match msg {
+        // Only the circle catches the mouse; clicks around it go to what's below.
+        WM_NCHITTEST => {
+            let hit = if on_circle(hwnd) { HTCLIENT as isize } else { HTTRANSPARENT as isize };
+            return LRESULT(hit);
+        }
+        // Never take the focus from the app being recorded.
+        WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
+        WM_LBUTTONDOWN => {
+            if let (Some(p), Some(r)) = (cursor(), window_rect(hwnd)) {
+                DRAG.with_borrow_mut(|d| d.grab = Some((p.x - r.left, p.y - r.top)));
+                DRAGGING.store(true, Ordering::SeqCst);
+                unsafe {
+                    SetCapture(hwnd);
+                }
+            }
+            return LRESULT(0);
+        }
+        WM_MOUSEMOVE => {
+            if let Some(p) = cursor().filter(|_| DRAG.with_borrow(|d| d.grab.is_some())) {
+                drag_to(p);
+            }
+            return LRESULT(0);
+        }
+        WM_LBUTTONUP => {
+            if let Some(p) = cursor().filter(|_| DRAG.with_borrow(|d| d.grab.is_some())) {
+                drag_to(p);
+            }
+            end_drag();
+            unsafe {
+                let _ = ReleaseCapture();
+            }
+            return LRESULT(0);
+        }
+        // Capture lost (another window took it, Alt+Tab): keep where it got to.
+        WM_CAPTURECHANGED => {
+            end_drag();
+            return LRESULT(0);
+        }
+        _ => {}
     }
     unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
 }
@@ -159,12 +279,14 @@ fn create_window() -> Result<HWND, String> {
         let class = WNDCLASSW {
             lpfnWndProc: Some(wndproc),
             hInstance: instance.into(),
+            // The four-way arrow says the bubble can be moved.
+            hCursor: LoadCursorW(None, IDC_SIZEALL).unwrap_or_default(),
             lpszClassName: CLASS,
             ..Default::default()
         };
         RegisterClassW(&class);
         CreateWindowExW(
-            WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT,
+            WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
             CLASS,
             w!("Rekko camera"),
             WS_POPUP,
@@ -307,18 +429,24 @@ fn target(source: Option<&SourceSel>) -> Option<Bounds> {
     }
 }
 
-/// Screen position and diameter of the bubble for `layout`.
+/// Screen position and diameter of the bubble for `layout`: in its corner, or
+/// where the user dragged it. Remembers what it sits on, for dragging.
 fn place(layout: &Layout) -> Option<(i32, i32, usize)> {
-    let t = target(layout.source.as_ref())?;
-    let (corner, size) = layout.camera.bubble();
-    let p = overlay::placement(t.width as usize, t.height as usize, corner, size)?;
+    let spot = target(layout.source.as_ref()).and_then(|t| {
+        let (corner, size) = layout.camera.bubble();
+        let p = overlay::placement_at(t.width as usize, t.height as usize, corner, size, overlay::spot())?;
+        Some((t, p))
+    });
+    DRAG.with_borrow_mut(|d| d.room = spot.map(|(t, p)| (t, p.d)));
+    let (t, p) = spot?;
     Some((t.x + p.x as i32, t.y + p.y as i32, p.d))
 }
 
-fn pump(hwnd: HWND) {
+/// Handles all waiting messages of this thread (only the bubble's window lives here).
+fn pump() {
     unsafe {
         let mut msg = MSG::default();
-        while PeekMessageW(&mut msg, Some(hwnd), 0, 0, PM_REMOVE).as_bool() {
+        while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
@@ -350,9 +478,11 @@ fn run(mut cam: Arc<Camera>, device: Option<String>, layout: Arc<Mutex<Layout>>,
     let mut retried_at = Instant::now();
 
     while !stop.load(Ordering::SeqCst) {
-        pump(hwnd);
+        let frame_start = Instant::now();
+        pump();
 
-        if placed_at.elapsed() >= PLACE_EVERY {
+        let moved = DRAG.with_borrow_mut(|d| std::mem::take(&mut d.moved));
+        if moved || placed_at.elapsed() >= PLACE_EVERY {
             placed_at = Instant::now();
             let current = layout.lock().clone();
             spot = place(&current);
@@ -403,12 +533,20 @@ fn run(mut cam: Arc<Camera>, device: Option<String>, layout: Arc<Mutex<Layout>>,
                 }
             }
         }
-        std::thread::sleep(FRAME);
+        // Wait for the next picture, but wake at once for the mouse so a
+        // drag follows the pointer smoothly.
+        let wait = FRAME.saturating_sub(frame_start.elapsed()).as_millis() as u32;
+        if wait > 0 {
+            unsafe {
+                MsgWaitForMultipleObjects(None, false, wait, QS_ALLINPUT);
+            }
+        }
     }
 
+    end_drag();
     drop(canvas);
     unsafe {
         let _ = DestroyWindow(hwnd);
     }
-    pump(hwnd);
+    pump();
 }

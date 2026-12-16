@@ -4,6 +4,9 @@
 //! Platform independent so it can be unit-tested anywhere; `camera.rs`
 //! delivers the webcam pictures and `recorder.rs` decides when to blend.
 
+use parking_lot::Mutex;
+use serde::{Deserialize, Serialize};
+
 use crate::nv12::{bgra_to_nv12, Matrix};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -61,6 +64,52 @@ pub fn placement(w: usize, h: usize, corner: Corner, size: BubbleSize) -> Option
     let x = if left { margin } else { (w - margin - d) & !1 };
     let y = if top { margin } else { (h - margin - d) & !1 };
     Some(Placement { x, y, d })
+}
+
+/// Where the user dragged the bubble: its top-left corner as a share (0 to 1)
+/// of the room the bubble can move in, across and down. 0 is flush with the
+/// left or top edge, 1 with the right or bottom edge, so the bubble lands in
+/// the same spot at any frame size and always stays fully inside.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Spot {
+    pub x: f64,
+    pub y: f64,
+}
+
+impl Spot {
+    /// Both shares in 0..=1 (a bad value counts as 0).
+    pub fn clamped(self) -> Self {
+        let c = |v: f64| if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.0 };
+        Spot { x: c(self.x), y: c(self.y) }
+    }
+
+    /// The spot of a bubble of diameter `d` whose top-left is `(x, y)` pixels
+    /// inside a `w × h` frame (values outside the frame are pulled in).
+    pub fn from_pixels(w: usize, h: usize, d: usize, x: f64, y: f64) -> Self {
+        let share = |v: f64, room: usize| if room == 0 { 0.0 } else { v / room as f64 };
+        Spot { x: share(x, w.saturating_sub(d)), y: share(y, h.saturating_sub(d)) }.clamped()
+    }
+}
+
+/// The spot the user dragged the bubble to, shared by the on-screen bubble
+/// and the recorder so the video always matches the screen. `None`: the
+/// bubble sits in its corner.
+static SPOT: Mutex<Option<Spot>> = Mutex::new(None);
+
+pub fn spot() -> Option<Spot> {
+    *SPOT.lock()
+}
+
+pub fn set_spot(spot: Option<Spot>) {
+    *SPOT.lock() = spot.map(Spot::clamped);
+}
+
+/// Like [`placement`], but at `spot` when the user dragged the bubble there.
+pub fn placement_at(w: usize, h: usize, corner: Corner, size: BubbleSize, spot: Option<Spot>) -> Option<Placement> {
+    let p = placement(w, h, corner, size)?;
+    let Some(s) = spot.map(Spot::clamped) else { return Some(p) };
+    let at = |share: f64, room: usize| ((share * room as f64).round() as usize).min(room) & !1;
+    Some(Placement { x: at(s.x, w - p.d), y: at(s.y, h - p.d), d: p.d })
 }
 
 /// A round camera picture, ready to blend: `d × d` NV12 plus coverage.
@@ -193,6 +242,40 @@ mod tests {
         assert_eq!((p.x, p.y), (32, 32));
         // Too small for a bubble.
         assert!(placement(200, 150, Corner::TopLeft, BubbleSize::Small).is_none());
+    }
+
+    #[test]
+    fn placement_at_follows_the_spot_and_stays_inside() {
+        let corner = Corner::BottomRight;
+        let size = BubbleSize::Medium;
+        assert_eq!(placement_at(1920, 1080, corner, size, None), placement(1920, 1080, corner, size));
+        let p = placement_at(1920, 1080, corner, size, Some(Spot { x: 0.0, y: 0.0 })).unwrap();
+        assert_eq!((p.x, p.y, p.d), (0, 0, 270));
+        let p = placement_at(1920, 1080, corner, size, Some(Spot { x: 1.0, y: 1.0 })).unwrap();
+        assert_eq!((p.x + p.d, p.y + p.d), (1920, 1080));
+        for s in [Spot { x: -3.0, y: 9.0 }, Spot { x: f64::NAN, y: 0.5 }, Spot { x: 0.37, y: 0.81 }] {
+            for (w, h) in [(1920, 1080), (1366, 768), (802, 1202)] {
+                let p = placement_at(w, h, corner, size, Some(s)).unwrap();
+                assert!(p.x % 2 == 0 && p.y % 2 == 0, "{p:?}");
+                assert!(p.x + p.d <= w && p.y + p.d <= h, "{p:?} in {w}x{h}");
+            }
+        }
+        // The same spot is the same place at another frame size (a scaled video).
+        let big = placement_at(1920, 1080, corner, size, Some(Spot { x: 0.5, y: 0.25 })).unwrap();
+        let small = placement_at(960, 540, corner, size, Some(Spot { x: 0.5, y: 0.25 })).unwrap();
+        assert!((big.x as i64 - 2 * small.x as i64).abs() <= 2 && (big.y as i64 - 2 * small.y as i64).abs() <= 2);
+    }
+
+    #[test]
+    fn spot_from_pixels_round_trips() {
+        let s = Spot::from_pixels(1920, 1080, 270, 825.0, 405.0);
+        assert!((s.x - 0.5).abs() < 1e-9 && (s.y - 0.5).abs() < 1e-9);
+        let p = placement_at(1920, 1080, Corner::TopLeft, BubbleSize::Medium, Some(s)).unwrap();
+        assert_eq!((p.x, p.y), (824, 404));
+        // Dragged past the edges: pulled back inside.
+        assert_eq!(Spot::from_pixels(1920, 1080, 270, -500.0, 5000.0), Spot { x: 0.0, y: 1.0 });
+        // No room to move: stays at 0.
+        assert_eq!(Spot::from_pixels(270, 270, 270, 10.0, 10.0), Spot { x: 0.0, y: 0.0 });
     }
 
     #[test]

@@ -4,6 +4,25 @@ All notable changes to Rekko are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [0.8.0] - 2026-12-16
+
+Download `Rekko_0.8.0_x64.exe` (single file) or `Rekko_0.8.0_x64_portable.zip` (unzip and run
+`Rekko.exe`). No installation needed; Windows 10 1903+ or Windows 11 (64-bit) with WebView2.
+
+### Added
+
+- **Move the camera circle.** Drag it with the mouse anywhere on what you're recording, before or
+  during a recording; the video follows. It always stays fully inside, and Rekko remembers the
+  spot next time. Picking a corner in Settings → Camera puts it back in that corner. Clicks
+  around the circle still go to the app below.
+- The camera switch has a **Beta** tag, and turning the camera on says that it is in beta and
+  may reduce video smoothness.
+
+### Changed
+
+- **Microphone enhancement is off by default** (Settings → Audio). Settings saved by an earlier
+  version keep their value.
+
 ## [0.7.0] - 2026-12-14
 
 Download `Rekko_0.7.0_x64.exe` (single file) or `Rekko_0.7.0_x64_portable.zip` (unzip and run
