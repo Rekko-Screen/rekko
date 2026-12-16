@@ -31,7 +31,8 @@
 
 From the [latest release](https://github.com/toscani-tenekeu/rekko/releases/latest), take either:
 
-- `Rekko_<version>_x64_Setup.exe`: one file, just run it.
+- `Rekko_<version>_x64_Setup.exe`: the installer. It installs Rekko for your account, adds it to
+  the Start menu and the desktop, and can be removed from Windows Settings → Apps.
 - `Rekko_<version>_x64_portable.zip`: unzip anywhere and run `Rekko.exe`.
 
 Rekko starts as administrator, so Windows asks for permission (UAC) at each launch. The exe isn't
@@ -56,6 +57,7 @@ code-signed yet: if SmartScreen warns, choose **More info → Run anyway**.
 - **Recordings list:** open, show in folder, or select several and delete them (optionally without asking).
 - **Crash-safe:** an MP4 or M4A recording stays playable even if the app or the encoder stops.
 - **Settings** in icon tabs, with one button to reset them all to default.
+- **Updates:** a notice when a new version is out, one-click install, or automatic updates (off by default).
 
 Files go to `Videos\Rekko`, `Music\Rekko` and `Pictures\Rekko`; change them in Settings.
 

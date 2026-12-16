@@ -269,3 +269,10 @@ test("countdown and delete-without-asking settings", () => {
   assert.equal(normalizePrefs({ deleteWithoutAsking: true }).deleteWithoutAsking, true);
   assert.equal(normalizePrefs({ deleteWithoutAsking: "yes" }).deleteWithoutAsking, false);
 });
+
+test("automatic updates are off unless turned on", () => {
+  assert.equal(DEFAULT_PREFS.autoUpdate, false);
+  assert.equal(normalizePrefs({ fps: 60 }).autoUpdate, false);
+  assert.equal(normalizePrefs({ autoUpdate: true }).autoUpdate, true);
+  assert.equal(normalizePrefs({ autoUpdate: 1 }).autoUpdate, false);
+});
