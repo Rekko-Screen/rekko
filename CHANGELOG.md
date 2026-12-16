@@ -4,6 +4,16 @@ All notable changes to Rekko are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [0.9.3] - 2026-12-16
+
+Download `Rekko_0.9.3_x64.exe` (single file) or `Rekko_0.9.3_x64_portable.zip` (unzip and run
+`Rekko.exe`). No installation needed; Windows 10 1903+ or Windows 11 (64-bit) with WebView2.
+
+### Fixed
+
+- Start over now shows the countdown again before the new recording starts, the same way as the
+  record button. With the countdown off, it starts over at once as before.
+
 ## [0.9.2] - 2026-12-16
 
 Download `Rekko_0.9.2_x64.exe` (single file) or `Rekko_0.9.2_x64_portable.zip` (unzip and run
