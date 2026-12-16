@@ -252,3 +252,15 @@ test("isNewer compares a release tag with the app version", () => {
   assert.equal(isNewer("v1.0.0", "0.10.3"), true);
   assert.equal(isNewer("", "0.6.0"), false);
 });
+
+test("countdown and delete-without-asking settings", () => {
+  // Both are off by default, including for settings saved before they existed.
+  assert.equal(DEFAULT_PREFS.countdown, 0);
+  assert.equal(DEFAULT_PREFS.deleteWithoutAsking, false);
+  assert.equal(normalizePrefs({ fps: 60 }).countdown, 0);
+  assert.equal(normalizePrefs({ fps: 60 }).deleteWithoutAsking, false);
+  for (const s of [3, 5, 10]) assert.equal(normalizePrefs({ countdown: s }).countdown, s);
+  for (const bad of [4, -3, "5", null, 99]) assert.equal(normalizePrefs({ countdown: bad }).countdown, 0);
+  assert.equal(normalizePrefs({ deleteWithoutAsking: true }).deleteWithoutAsking, true);
+  assert.equal(normalizePrefs({ deleteWithoutAsking: "yes" }).deleteWithoutAsking, false);
+});
