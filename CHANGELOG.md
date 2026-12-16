@@ -4,6 +4,17 @@ All notable changes to Rekko are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [0.9.1] - 2026-12-16
+
+Download `Rekko_0.9.1_x64.exe` (single file) or `Rekko_0.9.1_x64_portable.zip` (unzip and run
+`Rekko.exe`). No installation needed; Windows 10 1903+ or Windows 11 (64-bit) with WebView2.
+
+### Fixed
+
+- Turning the camera on no longer shows the beta notice as a banner that pushed the source and
+  audio rows into a smaller area. It now appears in a popup with an OK button, and nothing else
+  on the window moves.
+
 ## [0.9.0] - 2026-12-16
 
 Download `Rekko_0.9.0_x64.exe` (single file) or `Rekko_0.9.0_x64_portable.zip` (unzip and run

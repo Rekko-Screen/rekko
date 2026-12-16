@@ -58,7 +58,8 @@ import { allSelected, prune, selectAll, selectedPaths, toggle as toggleSelected 
 import { DEFAULT_SHORTCUTS, conflict, fromKeyPress } from "./shortcuts.ts";
 import { tabKeyTarget, tabSlug } from "./tabs.ts";
 
-const CAMERA_BETA_NOTICE = "Camera is in beta. Turning it on may reduce video smoothness.";
+/** Shown in a popup when the user turns the camera on. */
+const CAMERA_BETA = { title: "Camera is in beta", body: "Turning it on may reduce video smoothness." };
 
 const REPO_URL = "https://github.com/toscani-tenekeu/rekko";
 const LICENSE_URL = `${REPO_URL}/blob/master/LICENSE`;
@@ -494,6 +495,8 @@ type ConfirmReq = {
   body?: string;
   ok: string;
   danger?: boolean;
+  /** A message with only an OK button, no Cancel. */
+  alert?: boolean;
   resolve: (ok: boolean) => void;
 };
 
@@ -517,9 +520,11 @@ function ConfirmDialog(props: { req: ConfirmReq }) {
           <p>{props.req.body}</p>
         </Show>
         <div class="dialog-actions">
-          <button type="button" class="btn" onClick={() => done(false)}>
-            Cancel
-          </button>
+          <Show when={!props.req.alert}>
+            <button type="button" class="btn" onClick={() => done(false)}>
+              Cancel
+            </button>
+          </Show>
           <button type="button" class="btn" classList={{ danger: props.req.danger, primary: !props.req.danger }} ref={okBtn} onClick={() => done(true)}>
             {props.req.ok}
           </button>
@@ -618,11 +623,10 @@ export default function App() {
   );
   const cursorToggle = () => info()?.capabilities?.cursor_toggle !== false;
   const showCamera = () => cameraInUse(prefs, cameraCount());
-  /** The camera switch. The camera is still in beta, so turning it on says what that means. */
+  /** The camera switch. The camera is still in beta, so turning it on says what that means in a popup. */
   const setCamera = (on: boolean) => {
     save("camera", on);
-    if (on) setNotice(CAMERA_BETA_NOTICE);
-    else if (notice() === CAMERA_BETA_NOTICE) setNotice(null);
+    if (on) void ask({ ...CAMERA_BETA, ok: "OK", alert: true });
   };
 
   /** The live camera bubble on screen: shown whenever the camera is on, before and during a recording. */
