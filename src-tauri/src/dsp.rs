@@ -21,15 +21,133 @@ pub const RATE: u32 = 48_000;
 // Channel layouts
 // ---------------------------------------------------------------------------
 
-/// A microphone frame (any channel count) as one mono sample: the average of
-/// the channels. Microphone arrays deliver several capsules of the same voice;
-/// treating them as speaker channels (front left / right / centre) made the
-/// voice lopsided and comb-filtered.
-pub fn mic_mono(frame: &[f32]) -> f32 {
-    if frame.is_empty() {
-        return 0.0;
+/// Most channels a microphone frame is mixed from.
+pub const MIC_MAX_CHANNELS: usize = 8;
+
+/// Microphone frames (any channel count) to mono, without losing the voice.
+///
+/// Microphone arrays deliver several capsules of the same voice. Many laptop
+/// arrays send one of them with its polarity inverted: a plain average then
+/// cancels the voice and only a faint residue is left (Windows shows the
+/// microphone in use, other apps record it fine, Rekko got near silence).
+/// This follows how each channel relates to the loudest one, flips the ones
+/// that run in opposite phase, and leaves out channels that carry (almost)
+/// nothing, so a voice on one input of a stereo interface isn't halved.
+pub struct MicDownmix {
+    channels: usize,
+    /// Smoothing factor of the running statistics (~0.2 s).
+    alpha: f32,
+    /// Running mean of x_i * x_j (row-major, channels x channels).
+    stats: [f32; MIC_MAX_CHANNELS * MIC_MAX_CHANNELS],
+    /// Polarity applied to each channel (+1 or -1).
+    sign: [f32; MIC_MAX_CHANNELS],
+    /// Channel takes part in the mix.
+    used: [bool; MIC_MAX_CHANNELS],
+    /// Frames until the next look at the statistics.
+    countdown: usize,
+    /// Frames between two looks (10 ms).
+    every: usize,
+}
+
+impl MicDownmix {
+    pub fn new(channels: usize, rate: u32) -> Self {
+        let channels = channels.clamp(1, MIC_MAX_CHANNELS);
+        let rate = rate.max(1) as f32;
+        Self {
+            channels,
+            alpha: 1.0 - (-1.0 / (0.2 * rate)).exp(),
+            stats: [0.0; MIC_MAX_CHANNELS * MIC_MAX_CHANNELS],
+            sign: [1.0; MIC_MAX_CHANNELS],
+            used: [true; MIC_MAX_CHANNELS],
+            countdown: 0,
+            every: ((rate / 100.0) as usize).max(1),
+        }
     }
-    frame.iter().sum::<f32>() / frame.len() as f32
+
+    /// One frame of `channels` samples (extra samples are ignored, missing
+    /// ones read as silence) to one mono sample.
+    pub fn frame(&mut self, frame: &[f32]) -> f32 {
+        let n = self.channels;
+        if n == 1 {
+            return frame.first().copied().unwrap_or(0.0);
+        }
+        let x = |i: usize| frame.get(i).copied().unwrap_or(0.0);
+        let a = self.alpha;
+        for i in 0..n {
+            let xi = x(i);
+            for j in i..n {
+                let k = i * MIC_MAX_CHANNELS + j;
+                self.stats[k] += a * (xi * x(j) - self.stats[k]);
+            }
+        }
+        if self.countdown == 0 {
+            self.countdown = self.every;
+            self.decide();
+        }
+        self.countdown -= 1;
+
+        let mut sum = 0.0;
+        let mut count = 0usize;
+        for i in 0..n {
+            if self.used[i] {
+                sum += self.sign[i] * x(i);
+                count += 1;
+            }
+        }
+        if count == 0 { 0.0 } else { sum / count as f32 }
+    }
+
+    fn power(&self, i: usize) -> f32 {
+        self.stats[i * MIC_MAX_CHANNELS + i]
+    }
+
+    fn cross(&self, i: usize, j: usize) -> f32 {
+        let (a, b) = if i <= j { (i, j) } else { (j, i) };
+        self.stats[a * MIC_MAX_CHANNELS + b]
+    }
+
+    /// Picks the polarity of each channel and which ones are mixed in.
+    fn decide(&mut self) {
+        let n = self.channels;
+        let (loudest, max) =
+            (0..n).map(|i| (i, self.power(i))).fold((0, 0.0f32), |best, c| if c.1 > best.1 { c } else { best });
+        // Nothing heard yet: keep the plain average.
+        if max <= 1e-14 {
+            return;
+        }
+        for i in 0..n {
+            let p = self.power(i);
+            // Channels 20 dB below the loudest add only their noise.
+            self.used[i] = p >= max * 0.01;
+            if i == loudest {
+                self.sign[i] = 1.0;
+                continue;
+            }
+            let rho = self.cross(i, loudest) / (p * max).sqrt().max(1e-20);
+            // Hysteresis: unrelated channels (rho near 0) keep their polarity.
+            if rho < -0.3 {
+                self.sign[i] = -1.0;
+            } else if rho > 0.3 {
+                self.sign[i] = 1.0;
+            }
+        }
+    }
+
+    /// For the log: each channel's level (dBFS RMS), polarity and whether it
+    /// is mixed in.
+    pub fn describe(&self) -> String {
+        (0..self.channels)
+            .map(|i| {
+                let db = 10.0 * self.power(i).max(1e-20).log10();
+                format!(
+                    "ch{i} {db:.0} dB{}{}",
+                    if self.sign[i] < 0.0 { " inverted" } else { "" },
+                    if self.used[i] { "" } else { " (left out)" }
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
 }
 
 /// A playback frame (speaker layout) as stereo. Uses the usual Windows channel
@@ -821,12 +939,48 @@ mod tests {
         assert!(ctl.adjust() <= 1.0 + MAX_ADJUST);
     }
 
+    /// A voice: a few tones, like speech.
+    fn voice(t: usize) -> f32 {
+        let t = t as f32 / 48_000.0;
+        use std::f32::consts::PI as P;
+        0.3 * (2.0 * P * 220.0 * t).sin() + 0.1 * (2.0 * P * 660.0 * t).sin()
+    }
+
     #[test]
-    fn mic_downmix_averages_channels() {
-        assert_eq!(mic_mono(&[0.5]), 0.5);
-        assert_eq!(mic_mono(&[0.2, 0.4]), 0.3f32);
-        assert!((mic_mono(&[0.1, 0.2, 0.3, 0.4]) - 0.25).abs() < 1e-6);
-        assert_eq!(mic_mono(&[]), 0.0);
+    fn mic_downmix_keeps_a_voice_with_one_inverted_capsule() {
+        let mut m = MicDownmix::new(2, 48_000);
+        let out: Vec<f32> = (0..48_000).map(|t| m.frame(&[voice(t), -voice(t)])).collect();
+        let want: Vec<f32> = (0..48_000).map(voice).collect();
+        // After the first half second it sounds like the voice itself.
+        assert!((rms(&out[24_000..]) - rms(&want[24_000..])).abs() < 0.01, "{}", m.describe());
+        assert!(m.describe().contains("inverted"));
+    }
+
+    #[test]
+    fn mic_downmix_averages_matching_capsules() {
+        let mut m = MicDownmix::new(4, 48_000);
+        for t in 0..48_000 {
+            let v = voice(t);
+            let y = m.frame(&[v, v, v, v]);
+            if t > 100 {
+                assert!((y - v).abs() < 1e-5);
+            }
+        }
+    }
+
+    #[test]
+    fn mic_downmix_leaves_out_an_empty_input() {
+        let mut m = MicDownmix::new(2, 48_000);
+        let out: Vec<f32> = (0..48_000).map(|t| m.frame(&[0.0, voice(t)])).collect();
+        let want: Vec<f32> = (0..48_000).map(voice).collect();
+        assert!((rms(&out[24_000..]) - rms(&want[24_000..])).abs() < 0.01);
+    }
+
+    #[test]
+    fn mic_downmix_mono_passes_through() {
+        let mut m = MicDownmix::new(1, 48_000);
+        assert_eq!(m.frame(&[0.25]), 0.25);
+        assert_eq!(m.frame(&[]), 0.0);
     }
 
     #[test]
