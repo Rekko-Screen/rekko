@@ -45,7 +45,7 @@ import {
   formatProblem,
   isNewer,
   libraryFolders,
-  normalizePrefs,
+  launchPrefs,
   recordOptions,
   resetPrefs,
   resolutionLabel,
@@ -73,9 +73,9 @@ const RESTART_CONFIRM_MS = 60_000;
 
 function loadPrefs(): Prefs {
   try {
-    return normalizePrefs(JSON.parse(localStorage.getItem(PREFS_KEY) ?? "{}"));
+    return launchPrefs(JSON.parse(localStorage.getItem(PREFS_KEY) ?? "{}"));
   } catch {
-    return normalizePrefs({});
+    return launchPrefs({});
   }
 }
 

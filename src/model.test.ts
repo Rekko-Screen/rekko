@@ -11,6 +11,7 @@ import {
   bubbleOptions,
   formatProblem,
   libraryFolders,
+  launchPrefs,
   normalizePrefs,
   recordOptions,
   resetPrefs,
@@ -45,7 +46,7 @@ test("the main screen only gates its own controls", () => {
 });
 
 test("audio only turns off the camera but not screenshots", () => {
-  const a = availability(prefs({ mode: "audio", camera: true }), env);
+  const a = availability(prefs({ mode: "audio", camera: true, system: true }), env);
   assert.equal(a.camera.on, false);
   assert.equal(a.camera.why, "Audio-only recordings have no video.");
   assert.ok(a.screenshot.on, "screenshots take the primary screen in audio-only mode");
@@ -281,4 +282,13 @@ test("recording waits for a microphone that is still starting, only when it is o
   assert.equal(availability(prefs({ mic: true }), { ...env, micStarting: true }).record.on, false);
   assert.equal(availability(prefs({ mic: false }), { ...env, micStarting: true }).record.on, true);
   assert.equal(availability(prefs({ mic: true }), { ...env, micStarting: false }).record.on, true);
+});
+
+test("the app starts with the microphone, system sound and camera off", () => {
+  assert.equal(DEFAULT_PREFS.mic, false);
+  assert.equal(DEFAULT_PREFS.system, false);
+  assert.equal(DEFAULT_PREFS.camera, false);
+  const p = launchPrefs({ mic: true, system: true, camera: true, fps: 60 });
+  assert.deepEqual([p.mic, p.system, p.camera], [false, false, false]);
+  assert.equal(p.fps, 60, "other saved settings are kept");
 });

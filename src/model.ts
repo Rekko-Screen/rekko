@@ -80,7 +80,7 @@ export const DEFAULT_PREFS: Prefs = {
   fps: 30,
   resolution: "original",
   mic: false,
-  system: true,
+  system: false,
   cursor: true,
   camera: false,
   cameraId: "",
@@ -152,6 +152,14 @@ export function cameraPosition(v: unknown): CameraPosition | null {
   if (typeof x !== "number" || typeof y !== "number" || !Number.isFinite(x) || !Number.isFinite(y)) return null;
   const share = (n: number) => Math.min(1, Math.max(0, n));
   return { x: share(x), y: share(y) };
+}
+
+/**
+ * Settings for a fresh start of the app: the saved ones, with the microphone,
+ * system sound and camera off. Nothing listens or films until it is turned on.
+ */
+export function launchPrefs(raw: unknown): Prefs {
+  return { ...normalizePrefs(raw), mic: false, system: false, camera: false };
 }
 
 /**
