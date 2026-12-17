@@ -2,7 +2,13 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   isNewer,
+  activeShortcuts,
+  editsAfterRecording,
+  effectsOf,
+  shortcutClash,
   AUDIO_FORMATS,
+  SHORTCUT_KEYS,
+  SUBTITLE_LANGUAGES,
   DEFAULT_PREFS,
   RESOLUTIONS,
   VIDEO_FORMATS,
@@ -11,6 +17,7 @@ import {
   bubbleOptions,
   formatProblem,
   libraryFolders,
+  launchPrefs,
   normalizePrefs,
   recordOptions,
   resetPrefs,
@@ -21,6 +28,7 @@ import {
   type Prefs,
 } from "./model.ts";
 import type { AreaSel, Sources } from "./api.ts";
+import { readFileSync } from "node:fs";
 
 const env: Env = { busy: false, shooting: false, cameras: 1, captureSupported: true, hasSource: true };
 const prefs = (p: Partial<Prefs> = {}): Prefs => ({ ...DEFAULT_PREFS, videoDir: "V", audioDir: "A", screenshotDir: "S", ...p });
@@ -45,7 +53,7 @@ test("the main screen only gates its own controls", () => {
 });
 
 test("audio only turns off the camera but not screenshots", () => {
-  const a = availability(prefs({ mode: "audio", camera: true }), env);
+  const a = availability(prefs({ mode: "audio", camera: true, system: true }), env);
   assert.equal(a.camera.on, false);
   assert.equal(a.camera.why, "Audio-only recordings have no video.");
   assert.ok(a.screenshot.on, "screenshots take the primary screen in audio-only mode");
@@ -281,4 +289,115 @@ test("recording waits for a microphone that is still starting, only when it is o
   assert.equal(availability(prefs({ mic: true }), { ...env, micStarting: true }).record.on, false);
   assert.equal(availability(prefs({ mic: false }), { ...env, micStarting: true }).record.on, true);
   assert.equal(availability(prefs({ mic: true }), { ...env, micStarting: false }).record.on, true);
+});
+
+test("the app starts with the microphone, system sound and camera off", () => {
+  assert.equal(DEFAULT_PREFS.mic, false);
+  assert.equal(DEFAULT_PREFS.system, false);
+  assert.equal(DEFAULT_PREFS.camera, false);
+  const p = launchPrefs({ mic: true, system: true, camera: true, fps: 60 });
+  assert.deepEqual([p.mic, p.system, p.camera], [false, false, false]);
+  assert.equal(p.fps, 60, "other saved settings are kept");
+});
+
+const FEATURES = [
+  "cursorHighlight",
+  "keystrokes",
+  "drawing",
+  "layouts",
+  "chapters",
+  "redo",
+  "notes",
+  "cameraBlur",
+  "autoZoom",
+  "removeSilences",
+  "subtitles",
+  "intro",
+  "shortExport",
+] as const;
+
+test("every new feature is off by default and keeps its own saved switch", () => {
+  for (const f of FEATURES) assert.equal(DEFAULT_PREFS[f], false, f);
+  for (const f of FEATURES) {
+    const on = normalizePrefs({ [f]: true });
+    assert.equal(on[f], true, f);
+    for (const g of FEATURES) if (g !== f) assert.equal(on[g], false, `${f} turned ${g} on`);
+    assert.equal(normalizePrefs({ [f]: "yes" })[f], false, `${f} ignores a bad value`);
+  }
+  assert.equal(DEFAULT_PREFS.theme, "dark");
+  assert.equal(normalizePrefs({ theme: "light" }).theme, "light");
+  assert.equal(normalizePrefs({ theme: "system" }).theme, "system");
+  assert.equal(normalizePrefs({ theme: "pink" }).theme, "dark");
+});
+
+test("subtitle language and zoom level are checked when loaded", () => {
+  assert.equal(DEFAULT_PREFS.subtitleLanguage, "auto");
+  assert.equal(normalizePrefs({ subtitleLanguage: "fr" }).subtitleLanguage, "fr");
+  assert.equal(normalizePrefs({ subtitleLanguage: "xx" }).subtitleLanguage, "auto");
+  assert.equal(normalizePrefs({ zoomLevel: 2.5 }).zoomLevel, 2.5);
+  assert.equal(normalizePrefs({ zoomLevel: 9 }).zoomLevel, DEFAULT_PREFS.zoomLevel);
+  assert.equal(normalizePrefs({ introName: "x".repeat(200) }).introName.length, 60);
+});
+
+test("subtitle languages are the ones the backend accepts", () => {
+  const rust = readFileSync(new URL("../src-tauri/src/speech.rs", import.meta.url), "utf8");
+  const m = /pub const LANGUAGES: &\[&str\] = &\[([^\]]*)\]/.exec(rust);
+  assert.ok(m, "LANGUAGES found in speech.rs");
+  const backend = [...m[1].matchAll(/"([a-z]+)"/g)].map((x) => x[1]);
+  assert.deepEqual(SUBTITLE_LANGUAGES.map(([c]) => c), backend);
+});
+
+test("effects sent with a recording match the backend's fields", () => {
+  const rust = readFileSync(new URL("../src-tauri/src/effects.rs", import.meta.url), "utf8");
+  const body = /pub struct Effects \{([\s\S]*?)\n\}/.exec(rust)?.[1] ?? "";
+  const fields = [...body.matchAll(/pub (\w+):/g)].map((x) => x[1].replace(/_(\w)/g, (_, c: string) => c.toUpperCase()));
+  assert.ok(fields.length >= 10);
+  assert.deepEqual(Object.keys(effectsOf(DEFAULT_PREFS)).sort(), fields.sort());
+});
+
+test("record options carry the effects of screen recordings only", () => {
+  const p = prefs({ drawing: true, subtitles: true, subtitleLanguage: "fr", introName: "  Toscani  ", zoomLevel: 1.5 });
+  const v = recordOptions(p, screen, 1);
+  assert.equal(v.effects?.drawing, true);
+  assert.equal(v.effects?.subtitles, true);
+  assert.equal(v.effects?.subtitleLanguage, "fr");
+  assert.equal(v.effects?.introName, "Toscani");
+  assert.equal(v.effects?.zoomLevel, 1.5);
+  assert.equal(v.effects?.autoZoom, false);
+  assert.equal(recordOptions({ ...p, mode: "audio", mic: true }, screen, 1).effects, undefined);
+});
+
+test("a shortcut is registered only while its feature is on", () => {
+  const off = activeShortcuts(prefs());
+  assert.equal(off.record, DEFAULT_PREFS.recordShortcut);
+  assert.equal(off.screenshot, DEFAULT_PREFS.screenshotShortcut);
+  for (const a of ["draw", "layout", "chapter", "redo", "notes"] as const) assert.equal(off[a], null, a);
+  const on = activeShortcuts(prefs({ drawing: true, layouts: true, chapters: true, redo: true, notes: true }));
+  assert.equal(on.draw, DEFAULT_PREFS.drawShortcut);
+  assert.equal(on.layout, DEFAULT_PREFS.layoutShortcut);
+  assert.equal(on.chapter, DEFAULT_PREFS.chapterShortcut);
+  assert.equal(on.redo, DEFAULT_PREFS.redoShortcut);
+  assert.equal(on.notes, DEFAULT_PREFS.notesShortcut);
+  assert.equal(activeShortcuts(prefs({ layouts: true, mode: "audio" })).layout, null);
+});
+
+test("two actions can't share a shortcut", () => {
+  const p = prefs();
+  const defaults = SHORTCUT_KEYS.map((k) => p[k]);
+  assert.equal(new Set(defaults).size, defaults.length, "defaults are all different");
+  assert.match(shortcutClash(p, "drawShortcut", p.recordShortcut) ?? "", /Record/);
+  assert.equal(shortcutClash(p, "recordShortcut", p.recordShortcut), null, "its own shortcut is fine");
+  assert.equal(shortcutClash(p, "drawShortcut", "Ctrl+Alt+F9"), null);
+  // A saved clash puts every shortcut back to its default.
+  const loaded = normalizePrefs({ drawShortcut: DEFAULT_PREFS.recordShortcut });
+  assert.equal(loaded.drawShortcut, DEFAULT_PREFS.drawShortcut);
+});
+
+test("editing after recording only when an editing feature is on", () => {
+  assert.equal(editsAfterRecording(prefs()), false);
+  assert.equal(editsAfterRecording(prefs({ cursorHighlight: true, drawing: true, layouts: true })), false, "live effects need no editing");
+  for (const f of ["autoZoom", "removeSilences", "subtitles", "intro", "shortExport", "redo", "chapters"] as const) {
+    assert.equal(editsAfterRecording(prefs({ [f]: true })), true, f);
+  }
+  assert.equal(editsAfterRecording(prefs({ autoZoom: true, mode: "audio" })), false);
 });

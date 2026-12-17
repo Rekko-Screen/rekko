@@ -1,7 +1,15 @@
 // Global shortcuts: parsing, validation and capture from key presses.
 // The rules match src-tauri/src/hotkey.rs, which checks them again.
 
-export const DEFAULT_SHORTCUTS = { record: "Alt+R", screenshot: "Alt+P" } as const;
+export const DEFAULT_SHORTCUTS = {
+  record: "Alt+R",
+  screenshot: "Alt+P",
+  draw: "Alt+D",
+  layout: "Alt+L",
+  chapter: "Alt+M",
+  redo: "Alt+Z",
+  notes: "Alt+N",
+} as const;
 
 export type Combo = { ctrl: boolean; alt: boolean; shift: boolean; key: string };
 

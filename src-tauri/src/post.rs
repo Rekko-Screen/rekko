@@ -1,0 +1,855 @@
+//! Editing a recording after it stops: cuts (silences, "redo last
+//! sentence"), automatic zoom, shortcuts, subtitles, intro and outro, the
+//! vertical Short, the chapter list and the subtitle file.
+//!
+//! The recording is decoded frame by frame and encoded again at a constant
+//! frame rate. The edited video replaces the original only once it is
+//! complete; if anything fails, the original stays as it was.
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use serde::Serialize;
+
+use crate::compose::{self, Card, Layout, Rgba};
+use crate::edit_audio::{AudioCursor, AudioOut, Pieces, PER_MS};
+use crate::edit_plan::{self, At, Cue, Envelope, Timeline};
+use crate::effects::Effects;
+use crate::events::{BubbleAt, EventLog};
+use crate::formats::VideoFormat;
+use crate::keys;
+use crate::mf_reader::{self, AudioIn, VideoIn};
+use crate::mf_writer::{self, Mp4Writer, VideoFrame, WriterConfig, AUDIO_RATE, HNS_PER_SEC};
+use crate::nv12::Matrix;
+use crate::overlay;
+use crate::paint::{self, Canvas};
+use crate::speech;
+use crate::text::Fonts;
+use crate::zoom::{FollowTrack, View, ZoomTrack};
+
+/// Set to stop the editing in progress (the original is kept).
+pub static CANCEL: AtomicBool = AtomicBool::new(false);
+/// True while a recording is being edited.
+pub static BUSY: AtomicBool = AtomicBool::new(false);
+
+/// A finished recording to edit.
+pub struct Job {
+    pub path: PathBuf,
+    /// How the recording was encoded (size, frame rate, codecs).
+    pub config: WriterConfig,
+    pub duration_ms: u64,
+    pub log: EventLog,
+    pub effects: Effects,
+    /// Where the speech model lives.
+    pub data_dir: PathBuf,
+    /// This program (it runs speech recognition in a copy of itself).
+    pub exe: PathBuf,
+}
+
+/// What the editing made.
+#[derive(Serialize, Clone, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct Edited {
+    pub path: String,
+    /// The video itself was edited (not only a chapter list written).
+    pub edited: bool,
+    pub size_bytes: u64,
+    pub duration_ms: u64,
+    pub short_path: Option<String>,
+    pub chapters: Option<String>,
+    pub chapters_path: Option<String>,
+    pub subtitles_path: Option<String>,
+    /// Things that didn't work while the rest did.
+    pub warnings: Vec<String>,
+}
+
+const CANCELLED: &str = "Editing was stopped. The recording was kept as it was.";
+
+fn cancelled() -> Result<(), String> {
+    if CANCEL.load(Ordering::Relaxed) {
+        Err(CANCELLED.into())
+    } else {
+        Ok(())
+    }
+}
+
+fn stem(path: &Path) -> String {
+    path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "Recording".into())
+}
+
+fn sibling(path: &Path, name: String) -> PathBuf {
+    path.with_file_name(name)
+}
+
+fn file_size(p: &Path) -> u64 {
+    std::fs::metadata(p).map(|m| m.len()).unwrap_or(0)
+}
+
+/// Runs the editing. `progress` gets a short label and 0 to 100.
+pub fn run(job: Job, mut progress: impl FnMut(&str, u32)) -> Result<Edited, String> {
+    crate::recorder::ensure_com();
+    mf_writer::mf_startup()?;
+    below_normal_priority();
+    CANCEL.store(false, Ordering::Relaxed);
+    BUSY.store(true, Ordering::Relaxed);
+    let r = run_inner(&job, &mut progress);
+    BUSY.store(false, Ordering::Relaxed);
+    if let Err(e) = &r {
+        log::warn!("editing {} failed: {e}", job.path.display());
+    }
+    r
+}
+
+fn below_normal_priority() {
+    use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL};
+    // Editing runs in the background: a new recording comes first.
+    let _ = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL) };
+}
+
+fn run_inner(job: &Job, progress: &mut dyn FnMut(&str, u32)) -> Result<Edited, String> {
+    let fx = &job.effects;
+    let mut out = Edited { path: job.path.to_string_lossy().into_owned(), ..Default::default() };
+    let dur = job.duration_ms.max(1);
+
+    // 1. What to keep.
+    let wants_cuts = fx.remove_silences || (fx.redo && !job.log.redos.is_empty());
+    let mut env = Vec::new();
+    let mut has_audio = job.config.audio;
+    if wants_cuts && has_audio {
+        progress("Finding silences", 0);
+        let mut e = Envelope::new();
+        let mut last = 0;
+        has_audio = mf_reader::for_each_audio(&job.path, |pos, pcm| {
+            cancelled()?;
+            e.push(pcm);
+            let pct = (pos * 1000 / AUDIO_RATE as u64 * 100 / dur).min(100) as u32;
+            if pct != last {
+                last = pct;
+                progress("Finding silences", pct / 10);
+            }
+            Ok(())
+        })?;
+        env = e.finish();
+    }
+    let mut cuts = Vec::new();
+    if fx.redo {
+        cuts.extend(edit_plan::redo_cuts(&env, &job.log.redos, dur));
+    }
+    if fx.remove_silences {
+        if !has_audio || env.is_empty() {
+            out.warnings.push("Silences weren't removed: the recording has no sound.".into());
+        } else {
+            let silences = edit_plan::silence_cuts(&env, &job.log.activity(), dur);
+            let kept = Timeline::new(dur, &[cuts.as_slice(), silences.as_slice()].concat(), 0, 0).kept_ms();
+            if kept < 1000.min(dur) {
+                out.warnings.push("Silences weren't removed: almost nothing would be left.".into());
+            } else {
+                cuts.extend(silences);
+            }
+        }
+    }
+    let card_ms = if fx.has_intro() { compose::CARD_MS } else { 0 };
+    let mut timeline = Timeline::new(dur, &cuts, card_ms, card_ms);
+    if timeline.kept_ms() == 0 {
+        out.warnings.push("Nothing was cut: the cuts would have removed everything.".into());
+        timeline = Timeline::new(dur, &[], card_ms, card_ms);
+    }
+
+    // 2. Chapters (a text file; no editing needed for these alone).
+    if fx.chapters && !job.log.chapters.is_empty() {
+        let text = edit_plan::chapters_text(&job.log.chapters, &timeline);
+        let p = sibling(&job.path, format!("{} chapters.txt", stem(&job.path)));
+        match std::fs::write(&p, &text) {
+            Ok(()) => out.chapters_path = Some(p.to_string_lossy().into_owned()),
+            Err(e) => out.warnings.push(format!("Couldn't save the chapter list: {e}")),
+        }
+        out.chapters = Some(text);
+    }
+
+    if !fx.needs_edit(&job.log) || !job.config.video {
+        out.size_bytes = file_size(&job.path);
+        out.duration_ms = dur;
+        return Ok(out);
+    }
+    cancelled()?;
+
+    // 3. Subtitles.
+    let mut cues = Vec::new();
+    if fx.subtitles {
+        let weight = |p: u32| 10 + p * 30 / 100;
+        match subtitles(job, &timeline, &mut |p| progress("Writing subtitles", weight(p))) {
+            Ok(c) => cues = c,
+            Err(e) if e == CANCELLED => return Err(e),
+            Err(e) => out.warnings.push(e),
+        }
+        if !cues.is_empty() {
+            let p = sibling(&job.path, format!("{}.srt", stem(&job.path)));
+            match std::fs::write(&p, edit_plan::srt(&cues)) {
+                Ok(()) => out.subtitles_path = Some(p.to_string_lossy().into_owned()),
+                Err(e) => out.warnings.push(format!("Couldn't save the subtitle file: {e}")),
+            }
+        }
+    }
+    cancelled()?;
+
+    // 4. The video (and the Short).
+    let start = if fx.subtitles { 40 } else { 10 };
+    let rendered = render(job, &timeline, &cues, &mut out.warnings, &mut |p| {
+        progress("Editing the video", start + p * (100 - start) / 100)
+    })?;
+    out.edited = true;
+    out.path = rendered.path.to_string_lossy().into_owned();
+    out.size_bytes = file_size(&rendered.path);
+    out.duration_ms = mf_writer::duration_ms(&rendered.path).unwrap_or(timeline.output_ms());
+    out.short_path = rendered.short.map(|p| p.to_string_lossy().into_owned());
+    Ok(out)
+}
+
+// ---------------------------------------------------------------------------
+// Sound
+// ---------------------------------------------------------------------------
+
+impl Pieces for AudioIn {
+    fn next_piece(&mut self) -> Result<Option<(i64, Vec<i16>)>, String> {
+        self.next()
+    }
+}
+
+fn audio_cursor(path: &Path) -> Result<AudioCursor<AudioIn>, String> {
+    Ok(AudioCursor::new(AudioIn::open(path)?))
+}
+
+/// Speech recognition on the kept sound. Cue times are in the edited video.
+fn subtitles(job: &Job, timeline: &Timeline, progress: &mut dyn FnMut(u32)) -> Result<Vec<Cue>, String> {
+    let model = speech::model_path(&job.data_dir);
+    if !speech::model_ready(&model) {
+        return Err("No subtitles: the speech model isn't downloaded yet (Settings → Editing).".into());
+    }
+    if !job.config.audio {
+        return Err("No subtitles: the recording has no sound.".into());
+    }
+    let mut cursor = audio_cursor(&job.path)?;
+    if !cursor.has_input() {
+        return Err("No subtitles: the recording has no sound.".into());
+    }
+    let mut mono = speech::Downmix::default();
+    let mut piece = Vec::new();
+    let kept = timeline.kept_ms().max(1);
+    let mut done = 0;
+    for k in &timeline.keeps {
+        let mut src = k.src_start * PER_MS;
+        let end = k.src_end * PER_MS;
+        while src < end {
+            cancelled()?;
+            let n = (end - src).min(PER_MS * 1000);
+            cursor.take(src, n as usize, &mut piece)?;
+            mono.push(&piece);
+            src += n;
+            done += n / PER_MS;
+            progress((done * 10 / kept) as u32);
+        }
+    }
+    let file = std::env::temp_dir().join(format!("rekko-speech-{}-{}.f32", std::process::id(), chrono::Utc::now().timestamp_millis()));
+    speech::write_audio(&file, &mono.out).map_err(|e| format!("No subtitles: couldn't save the sound ({e})."))?;
+    drop(mono);
+    let said = speech::transcribe(&job.exe, &file, &model, job.effects.language(), |p| progress(10 + p * 90 / 100));
+    let _ = std::fs::remove_file(&file);
+    let said = said.map_err(|e| format!("No subtitles: {e}"))?;
+    cancelled()?;
+    let segments: Vec<(u64, u64, String)> = said
+        .into_iter()
+        .map(|s| (timeline.intro_ms + s.start.min(kept), timeline.intro_ms + s.end.min(kept), s.text))
+        .collect();
+    Ok(edit_plan::split_cues(&segments))
+}
+
+// ---------------------------------------------------------------------------
+// Pictures
+// ---------------------------------------------------------------------------
+
+/// The recording's frames, held until the next one is due.
+struct Frames {
+    input: VideoIn,
+    cur: Vec<u8>,
+    next: Vec<u8>,
+    next_ts: Option<i64>,
+}
+
+impl Frames {
+    fn open(path: &Path, w: usize, h: usize) -> Result<Self, String> {
+        let mut input = VideoIn::open(path, w, h)?;
+        let mut cur = Vec::new();
+        if input.next(&mut cur)?.is_none() {
+            return Err("the recording has no pictures".into());
+        }
+        let mut next = Vec::new();
+        let next_ts = input.next(&mut next)?;
+        Ok(Frames { input, cur, next, next_ts })
+    }
+
+    /// The frame showing at `hns`.
+    fn at(&mut self, hns: i64) -> Result<&[u8], String> {
+        while let Some(t) = self.next_ts {
+            if t > hns {
+                break;
+            }
+            std::mem::swap(&mut self.cur, &mut self.next);
+            self.next_ts = self.input.next(&mut self.next)?;
+        }
+        Ok(&self.cur)
+    }
+}
+
+/// Copies the square `b` of an NV12 frame and makes a round tile of
+/// diameter `d` from it.
+fn bubble_tile(src: &[u8], w: usize, h: usize, b: &BubbleAt, d: usize) -> Option<overlay::Tile> {
+    let s = b.d;
+    if s < 2 || s % 2 != 0 || b.x % 2 != 0 || b.y % 2 != 0 || b.x + s > w || b.y + s > h || src.len() < w * h * 3 / 2 {
+        return None;
+    }
+    let mut sq = vec![0u8; s * s * 3 / 2];
+    for r in 0..s {
+        sq[r * s..][..s].copy_from_slice(&src[(b.y + r) * w + b.x..][..s]);
+    }
+    for r in 0..s / 2 {
+        sq[s * s + r * s..][..s].copy_from_slice(&src[w * h + (b.y / 2 + r) * w + b.x..][..s]);
+    }
+    overlay::tile_from_nv12(&sq, s, s, d & !1, false)
+}
+
+/// Size of the vertical video for a `w × h` recording.
+pub fn short_size(h: usize) -> (usize, usize) {
+    let sh = h.min(1920) & !1;
+    ((sh * 9 / 16) & !1, sh)
+}
+
+/// The part of the recording the Short shows at a moment: x, y, width,
+/// height in pixels of the recording.
+fn short_crop(w: usize, h: usize, layout: Layout, follow: &FollowTrack, t: f64) -> (f32, f32, f32, f32) {
+    let want = h as f32 * 9.0 / 16.0;
+    if layout == Layout::Screen && (w as f32) > want {
+        let (left, width) = follow.at(t);
+        (left * w as f32, 0.0, width * w as f32, h as f32)
+    } else {
+        let (sw, sh) = short_size(h);
+        paint::cover_crop(w, h, sw, sh)
+    }
+}
+
+/// Where the bubble goes in the Short so it is never cut: pushed sideways
+/// into the part shown. None when it is already fully in view.
+fn short_bubble(b: &BubbleAt, crop: (f32, f32, f32, f32), scale: f32) -> Option<(usize, usize, usize)> {
+    let (x, d) = (b.x as f32, b.d as f32);
+    if x >= crop.0 && x + d <= crop.0 + crop.2 {
+        return None;
+    }
+    let bx = (x - crop.0).clamp(0.0, (crop.2 - d).max(0.0));
+    let by = b.y as f32 - crop.1;
+    let even = |v: f32| (v.max(0.0).round() as usize) & !1;
+    Some((even(bx * scale), even(by * scale), even(d * scale).max(2)))
+}
+
+/// Things drawn over the picture: shortcuts and the subtitle.
+struct Captions<'a> {
+    fonts: Option<&'a Fonts>,
+    keys: Option<&'a [(u64, String)]>,
+    cues: &'a [Cue],
+}
+
+impl Captions<'_> {
+    fn draw(&self, canvas: &mut Canvas, src_ms: Option<u64>, out_ms: u64, m: Matrix) {
+        let Some(fonts) = self.fonts else { return };
+        if let (Some(log), Some(t)) = (self.keys, src_ms) {
+            if let Some((text, age)) = keys::feed_at(log, t, compose::KEY_SHOW_MS) {
+                compose::draw_keys(canvas, fonts, &text, age, !self.cues.is_empty(), m);
+            }
+        }
+        if let Some(cue) = edit_plan::cue_at(self.cues, out_ms) {
+            compose::draw_subtitle(canvas, fonts, &cue.lines.join("\n"), m);
+        }
+    }
+}
+
+struct Rendered {
+    path: PathBuf,
+    short: Option<PathBuf>,
+}
+
+/// A writer for an edited file, removed again if it isn't finished.
+struct Output {
+    writer: Option<Mp4Writer>,
+    tmp: PathBuf,
+}
+
+impl Output {
+    fn create(tmp: PathBuf, cfg: &WriterConfig) -> Result<Self, String> {
+        let _ = std::fs::remove_file(&tmp);
+        Ok(Output { writer: Some(Mp4Writer::create(&tmp, cfg)?), tmp })
+    }
+
+    fn writer(&mut self) -> &mut Mp4Writer {
+        self.writer.as_mut().expect("writer open")
+    }
+
+    /// Finishes the file and makes it a regular MP4.
+    fn finish(mut self, end: i64) -> Result<PathBuf, String> {
+        let w = self.writer.take().expect("writer open");
+        let fragmented = w.fragmented;
+        w.finish(Some(end))?;
+        if fragmented {
+            crate::recorder::convert_to_regular(&self.tmp)?;
+        }
+        Ok(std::mem::take(&mut self.tmp))
+    }
+}
+
+impl Drop for Output {
+    fn drop(&mut self) {
+        if let Some(w) = self.writer.take() {
+            let _ = w.finish(None);
+        }
+        if !self.tmp.as_os_str().is_empty() {
+            let _ = std::fs::remove_file(&self.tmp);
+        }
+    }
+}
+
+fn render(
+    job: &Job,
+    timeline: &Timeline,
+    cues: &[Cue],
+    warnings: &mut Vec<String>,
+    progress: &mut dyn FnMut(u32),
+) -> Result<Rendered, String> {
+    let fx = &job.effects;
+    let cfg = job.config;
+    let (w, h) = (cfg.width as usize, cfg.height as usize);
+    if w < 2 || h < 2 || w % 2 != 0 || h % 2 != 0 {
+        return Err(format!("unexpected video size {w}×{h}"));
+    }
+    let fps = cfg.fps.clamp(1, 240) as u64;
+    let m = Matrix::for_height(h as u32);
+    let fonts = Fonts::system();
+    if fonts.is_none() && (fx.subtitles || fx.keys_in_edit() || fx.has_intro()) {
+        warnings.push("No font was found, so text was left out of the video.".into());
+    }
+    let fonts = fonts.as_deref();
+    let log = &job.log;
+    let dur = timeline.source_ms;
+
+    let zoom = if fx.auto_zoom { ZoomTrack::build(&log.zoom_points(), dur, fx.zoom()) } else { ZoomTrack::none() };
+    let (sw, sh) = short_size(h);
+    let follow = FollowTrack::build(&log.moves, dur, (h as f32 * 9.0 / 16.0 / w as f32).min(1.0));
+
+    let logo = if fx.has_intro() && !fx.intro_logo.trim().is_empty() {
+        match compose::load_logo(Path::new(fx.intro_logo.trim())) {
+            Ok(l) => Some(l),
+            Err(e) => {
+                warnings.push(e);
+                None
+            }
+        }
+    } else {
+        None
+    };
+    let fit_logo = |cw: usize, ch: usize| -> Option<Rgba> {
+        let (bw, bh) = compose::card_logo_box(cw, ch);
+        logo.as_ref().map(|l| l.fit(bw, bh))
+    };
+    let (logo_main, logo_short) = (fit_logo(w, h), fit_logo(sw, sh));
+    let name = fx.intro_name.trim();
+
+    let captions = Captions { fonts, keys: fx.keys_in_edit().then_some(log.shortcuts.as_slice()), cues };
+
+    let base = stem(&job.path);
+    let ext = cfg.encoding.ext;
+    let mut main = Output::create(sibling(&job.path, format!("{base}.editing.{ext}")), &cfg)?;
+    let mut short = if fx.short_export {
+        let mut sc = cfg;
+        sc.width = sw as u32;
+        sc.height = sh as u32;
+        sc.encoding = VideoFormat::Mp4.encoding();
+        let area = (sw * sh) as f64 / (w * h) as f64;
+        sc.bitrate = ((cfg.bitrate as f64 * area * 1.3) as u32).max(2_500_000);
+        match Output::create(sibling(&job.path, format!("{base} (Short).editing.mp4")), &sc) {
+            Ok(o) => Some(o),
+            Err(e) => {
+                warnings.push(format!("The vertical video couldn't be made: {e}"));
+                None
+            }
+        }
+    } else {
+        None
+    };
+
+    let mut frames = Frames::open(&job.path, w, h)?;
+    let mut audio = AudioOut::new(timeline, audio_cursor(&job.path)?);
+    let has_audio = cfg.audio;
+    let mut pcm = Vec::new();
+
+    let total_ms = timeline.output_ms();
+    let count = (total_ms * fps).div_ceil(1000).max(1);
+    let frame_hns = |i: u64| (i as i128 * HNS_PER_SEC as i128 / fps as i128) as i64;
+    let mut last_pct = u32::MAX;
+
+    for i in 0..count {
+        cancelled()?;
+        let out_ms_f = i as f64 * 1000.0 / fps as f64;
+        let out_ms = out_ms_f as u64;
+        let at = timeline.at(out_ms_f);
+
+        // The main video.
+        let frame = match at {
+            At::Source(src) => {
+                let s = src as u64;
+                let layout = log.layout_at(s);
+                let view = if layout == Layout::Screen { zoom.at(src) } else { View::FULL };
+                let cur = frames.at((src * 10_000.0) as i64)?;
+                let bubble = log.bubble_at_time(s);
+                VideoFrame::filled(w as u32, h as u32, |buf| {
+                    if view.scale > 1.001 {
+                        if let Some(mut c) = Canvas::new(buf, w, h) {
+                            c.draw_frame(cur, w, h, view.crop(w, h), 0, 0, w, h, false);
+                        }
+                        // The camera stays where and as big as it was.
+                        if let Some(b) = bubble.as_ref().filter(|_| layout == Layout::Screen) {
+                            if let Some(t) = bubble_tile(cur, w, h, b, b.d) {
+                                overlay::composite(buf, w, h, &t, b.x, b.y);
+                            }
+                        }
+                    } else {
+                        buf.copy_from_slice(&cur[..w * h * 3 / 2]);
+                    }
+                    if let Some(mut c) = Canvas::new(buf, w, h) {
+                        captions.draw(&mut c, Some(s), out_ms, m);
+                    }
+                })?
+            }
+            At::Intro(t) | At::Outro(t) => VideoFrame::filled(w as u32, h as u32, |buf| {
+                if let Some(mut c) = Canvas::new(buf, w, h) {
+                    let card = Card { name, logo: logo_main.as_ref() };
+                    compose::draw_card(&mut c, fonts, &card, t as f32, compose::CARD_MS as f32, m);
+                    captions.draw(&mut c, None, out_ms, m);
+                }
+            })?,
+        };
+        let time = frame_hns(i);
+        main.writer().write_video(&frame, time)?;
+
+        // The Short.
+        if let Some(out) = short.as_mut() {
+            let sm = Matrix::for_height(sh as u32);
+            let sframe = match at {
+                At::Source(src) => {
+                    let s = src as u64;
+                    let layout = log.layout_at(s);
+                    let cur = frames.at((src * 10_000.0) as i64)?;
+                    let crop = short_crop(w, h, layout, &follow, src);
+                    let bubble = log.bubble_at_time(s).filter(|_| layout == Layout::Screen);
+                    VideoFrame::filled(sw as u32, sh as u32, |buf| {
+                        if let Some(mut c) = Canvas::new(buf, sw, sh) {
+                            c.draw_frame(cur, w, h, crop, 0, 0, sw, sh, false);
+                        }
+                        if let Some(b) = bubble {
+                            if let Some((x, y, d)) = short_bubble(&b, crop, sh as f32 / crop.3) {
+                                if let Some(t) = bubble_tile(cur, w, h, &b, d) {
+                                    overlay::composite(buf, sw, sh, &t, x, y);
+                                }
+                            }
+                        }
+                        if let Some(mut c) = Canvas::new(buf, sw, sh) {
+                            captions.draw(&mut c, Some(s), out_ms, sm);
+                        }
+                    })?
+                }
+                At::Intro(t) | At::Outro(t) => VideoFrame::filled(sw as u32, sh as u32, |buf| {
+                    if let Some(mut c) = Canvas::new(buf, sw, sh) {
+                        let card = Card { name, logo: logo_short.as_ref() };
+                        compose::draw_card(&mut c, fonts, &card, t as f32, compose::CARD_MS as f32, sm);
+                        captions.draw(&mut c, None, out_ms, sm);
+                    }
+                })?,
+            };
+            out.writer().write_video(&sframe, time)?;
+        }
+
+        // Sound up to the end of this frame.
+        if has_audio {
+            let until = (i + 1) * AUDIO_RATE as u64 / fps;
+            audio.until(until, &mut pcm)?;
+            if !pcm.is_empty() {
+                main.writer().write_audio(&pcm)?;
+                if let Some(out) = short.as_mut() {
+                    out.writer().write_audio(&pcm)?;
+                }
+            }
+        }
+
+        let pct = (i * 100 / count) as u32;
+        if pct != last_pct {
+            last_pct = pct;
+            progress(pct);
+        }
+    }
+    if has_audio {
+        let total = audio.total();
+        audio.until(total, &mut pcm)?;
+        if !pcm.is_empty() {
+            main.writer().write_audio(&pcm)?;
+            if let Some(out) = short.as_mut() {
+                out.writer().write_audio(&pcm)?;
+            }
+        }
+    }
+    cancelled()?;
+
+    let end = (total_ms as i128 * HNS_PER_SEC as i128 / 1000) as i64;
+    let edited = main.finish(end)?;
+    check(&edited, total_ms)?;
+    let short_done = match short.take() {
+        Some(o) => match o.finish(end).and_then(|p| check(&p, total_ms).map(|()| p)) {
+            Ok(p) => {
+                let dst = sibling(&job.path, format!("{base} (Short).mp4"));
+                match std::fs::rename(&p, &dst) {
+                    Ok(()) => Some(dst),
+                    Err(e) => {
+                        let _ = std::fs::remove_file(&p);
+                        warnings.push(format!("The vertical video couldn't be saved: {e}"));
+                        None
+                    }
+                }
+            }
+            Err(e) => {
+                warnings.push(format!("The vertical video couldn't be made: {e}"));
+                None
+            }
+        },
+        None => None,
+    };
+
+    // Replace the original (Windows replaces the file in one step). If it
+    // is open in a player, keep both.
+    let path = match std::fs::rename(&edited, &job.path) {
+        Ok(()) => job.path.clone(),
+        Err(e) => {
+            log::warn!("couldn't replace {}: {e}", job.path.display());
+            let alt = sibling(&job.path, format!("{base} (edited).{ext}"));
+            std::fs::rename(&edited, &alt).map_err(|e| {
+                let _ = std::fs::remove_file(&edited);
+                format!("couldn't save the edited video: {e}")
+            })?;
+            warnings.push("The original recording was open elsewhere, so the edited video was saved next to it.".into());
+            alt
+        }
+    };
+    Ok(Rendered { path, short: short_done })
+}
+
+/// The edited file must play and be about as long as planned.
+fn check(path: &Path, expected_ms: u64) -> Result<(), String> {
+    match mf_writer::duration_ms(path) {
+        Some(d) if d + 2_000 >= expected_ms => Ok(()),
+        Some(d) => {
+            let _ = std::fs::remove_file(path);
+            Err(format!("the edited video is too short ({d} of {expected_ms} ms)"))
+        }
+        None => {
+            let _ = std::fs::remove_file(path);
+            Err("the edited video can't be read".into())
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn short_is_vertical_and_even() {
+        assert_eq!(short_size(1080), (606, 1080));
+        assert_eq!(short_size(2160), (1080, 1920));
+        let (w, h) = short_size(721);
+        assert!(w % 2 == 0 && h % 2 == 0 && h == 720);
+    }
+
+    #[test]
+    fn bubble_is_pushed_into_the_short() {
+        let b = BubbleAt { t: 0, x: 1700, y: 800, d: 200 };
+        // Fully in view: nothing to paste.
+        assert_eq!(short_bubble(&b, (1300.0, 0.0, 608.0, 1080.0), 1.0), None);
+        // To the right of the crop: pushed against its right edge.
+        let (x, y, d) = short_bubble(&b, (200.0, 0.0, 608.0, 1080.0), 1.0).unwrap();
+        assert_eq!((x, y, d), (408, 800, 200));
+        // Half out on the left: pushed to the left edge, scaled.
+        let (x, _, d) = short_bubble(&b, (1750.0, 0.0, 170.0, 1080.0), 0.5).unwrap();
+        assert_eq!((x, d), (0, 100));
+    }
+}
+
+/// The whole editing pass on a real file: written with Media Foundation,
+/// edited, read back. Runs on Windows only (the CI builds there).
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::*;
+    use crate::mf_writer::pattern_frame;
+
+    /// `CANCEL` is shared: these tests take turns.
+    static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    const W: u32 = 640;
+    const H: u32 = 360;
+    const FPS: u32 = 30;
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("rekko-post-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    /// Records `secs` seconds of a moving pattern, with a tone where `loud`.
+    fn record(path: &Path, secs: u32, loud: impl Fn(f64) -> bool) -> WriterConfig {
+        crate::recorder::ensure_com();
+        mf_writer::mf_startup().unwrap();
+        let cfg = WriterConfig {
+            width: W,
+            height: H,
+            fps: FPS,
+            bitrate: 2_000_000,
+            audio: true,
+            video: true,
+            hardware: false,
+            encoding: VideoFormat::Mp4.encoding(),
+        };
+        let mut w = Mp4Writer::create(path, &cfg).expect("Media Foundation can write an MP4");
+        let per = (AUDIO_RATE / FPS) as usize;
+        let mut n: u64 = 0;
+        for i in 0..secs * FPS {
+            w.write_video(&pattern_frame(W, H, i).unwrap(), i as i64 * HNS_PER_SEC / FPS as i64).unwrap();
+            let on = loud(i as f64 / FPS as f64);
+            let mut pcm = Vec::with_capacity(per * 4);
+            for _ in 0..per {
+                let s = if on { ((n as f64 * 440.0 * std::f64::consts::TAU / AUDIO_RATE as f64).sin() * 9000.0) as i16 } else { 0 };
+                n += 1;
+                pcm.extend_from_slice(&s.to_le_bytes());
+                pcm.extend_from_slice(&s.to_le_bytes());
+            }
+            w.write_audio(&pcm).unwrap();
+        }
+        w.finish(None).unwrap();
+        cfg
+    }
+
+    fn job(path: &Path, config: WriterConfig, log: EventLog, effects: Effects, dir: &Path) -> Job {
+        Job {
+            path: path.to_path_buf(),
+            config,
+            duration_ms: mf_writer::duration_ms(path).unwrap(),
+            log,
+            effects,
+            data_dir: dir.to_path_buf(),
+            exe: std::env::current_exe().unwrap(),
+        }
+    }
+
+    fn frames(path: &Path, w: usize, h: usize) -> usize {
+        let mut v = VideoIn::open(path, w, h).unwrap();
+        let mut buf = Vec::new();
+        let mut n = 0;
+        while v.next(&mut buf).unwrap().is_some() {
+            assert_eq!(buf.len(), w * h * 3 / 2);
+            n += 1;
+        }
+        n
+    }
+
+    #[test]
+    fn edits_a_real_recording() {
+        let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = temp_dir("full");
+        let path = dir.join("Take.mp4");
+        // Sound, 4 s of silence, sound.
+        let config = record(&path, 8, |t| !(2.0..6.0).contains(&t));
+        let before = mf_writer::duration_ms(&path).unwrap();
+        assert!((7900..=8100).contains(&before), "recorded {before} ms");
+
+        let mut log = EventLog::default();
+        log.click(1000, 0.3, 0.4, false);
+        log.typing(7000, 0.6, 0.5);
+        log.shortcut(7200, "Ctrl+S".into());
+        for t in (0..8000).step_by(100) {
+            log.mouse(t, 0.2 + t as f32 / 20000.0, 0.5);
+        }
+        log.chapters = vec![0, 6500];
+        let effects = Effects {
+            auto_zoom: true,
+            zoom_level: 2.0,
+            remove_silences: true,
+            keystrokes: true,
+            intro: true,
+            intro_name: "Rekko test".into(),
+            short_export: true,
+            chapters: true,
+            ..Effects::default()
+        };
+        let mut steps = Vec::new();
+        let out = run(job(&path, config, log, effects, &dir), |label, pct| steps.push((label.to_string(), pct))).unwrap();
+
+        assert!(out.edited, "{out:?}");
+        assert!(out.warnings.is_empty(), "{:?}", out.warnings);
+        assert!(!steps.is_empty() && steps.iter().all(|s| s.1 <= 100), "{steps:?}");
+        // About 3.5 s of silence cut, 2 × 2.5 s of intro and outro added.
+        let after = mf_writer::duration_ms(&path).unwrap();
+        assert!((8500..=11000).contains(&after), "edited video is {after} ms");
+        assert!(after.abs_diff(out.duration_ms) < 200, "{after} vs {}", out.duration_ms);
+        let n = frames(&path, W as usize, H as usize);
+        assert!(n as u64 >= after * FPS as u64 / 1000 * 9 / 10, "{n} frames for {after} ms");
+        assert!(mf_reader::for_each_audio(&path, |_, _| Ok(())).unwrap(), "the sound is kept");
+
+        // The video is about 10 s long, so the mark at 6.5 s breaks YouTube's
+        // 10 s rule and only the start is listed (edit_plan tests the rest).
+        let chapters = out.chapters.as_deref().unwrap();
+        assert_eq!(chapters, "0:00 Start\n");
+        assert!(Path::new(out.chapters_path.as_deref().unwrap()).exists());
+
+        let short = PathBuf::from(out.short_path.as_deref().unwrap());
+        let (sw, sh) = short_size(H as usize);
+        assert!(sh > sw);
+        assert!(frames(&short, sw, sh) > 0);
+        let short_ms = mf_writer::duration_ms(&short).unwrap();
+        assert!(short_ms.abs_diff(after) < 300, "short {short_ms} ms, video {after} ms");
+
+        // Nothing half-made is left behind.
+        let left: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.contains(".editing"))
+            .collect();
+        assert!(left.is_empty(), "{left:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn stopping_keeps_the_recording_as_it_was() {
+        let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = temp_dir("cancel");
+        let path = dir.join("Take.mp4");
+        let config = record(&path, 3, |_| true);
+        let size = std::fs::metadata(&path).unwrap().len();
+        let effects = Effects { auto_zoom: true, short_export: true, ..Effects::default() };
+        let mut log = EventLog::default();
+        log.click(500, 0.5, 0.5, false);
+        let r = run(job(&path, config, log, effects, &dir), |_, pct| {
+            if pct >= 20 {
+                CANCEL.store(true, Ordering::Relaxed);
+            }
+        });
+        assert_eq!(r.unwrap_err(), CANCELLED);
+        assert_eq!(std::fs::metadata(&path).unwrap().len(), size);
+        assert!(mf_writer::duration_ms(&path).is_some());
+        let others: Vec<_> = std::fs::read_dir(&dir).unwrap().filter_map(|e| e.ok()).map(|e| e.file_name()).collect();
+        assert_eq!(others.len(), 1, "{others:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

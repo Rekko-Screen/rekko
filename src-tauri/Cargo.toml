@@ -1,6 +1,6 @@
 [package]
 name = "rekko"
-version = "0.10.3"
+version = "0.11.0"
 description = "Screen recorder for Windows 10/11"
 license = "AGPL-3.0-or-later"
 repository = "https://github.com/toscani-tenekeu/rekko"
@@ -25,10 +25,22 @@ chrono = "0.4"
 parking_lot = "0.12"
 log = "0.4"
 ureq = "2"
+ab_glyph = "0.2"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+tract-onnx = "0.23"
+sha1_smol = "1"
+
+[features]
+default = ["subtitles"]
+# Automatic subtitles (whisper.cpp, compiled in). Needs CMake, a C++ compiler
+# and LLVM (libclang, for the bindings) to build. Build without it with
+# --no-default-features.
+subtitles = ["dep:whisper-rs"]
 
 [target.'cfg(windows)'.dependencies]
 windows-capture = "2.0.1"
 cpal = "0.18.2"
+whisper-rs = { version = "0.16", optional = true }
 windows = { version = "0.62", features = [
     "Win32_Foundation",
     "Win32_UI_WindowsAndMessaging",
@@ -44,6 +56,7 @@ windows = { version = "0.62", features = [
     "Win32_UI_Shell",
     "Win32_UI_HiDpi",
     "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_System_Threading",
 ] }
 
 [profile.release]
@@ -52,6 +65,13 @@ lto = true
 opt-level = "s"
 panic = "unwind"
 strip = true
+
+# The camera blur network runs on the CPU every frame: keep its maths fast.
+[profile.release.package.tract-linalg]
+opt-level = 3
+
+[profile.release.package.tract-core]
+opt-level = 3
 
 # Patched copy of windows-capture 2.0.1: see vendor/windows-capture/README.md.
 [patch.crates-io]

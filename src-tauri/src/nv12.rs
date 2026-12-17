@@ -57,6 +57,17 @@ impl Coeffs {
     }
 }
 
+/// The limited-range Y, U and V values of one RGB colour (for drawing
+/// shapes and text straight into NV12 frames).
+pub fn rgb_to_yuv(m: Matrix, r: u8, g: u8, b: u8) -> [u8; 3] {
+    let c = Coeffs::new(m);
+    let (r, g, b) = (r as i32, g as i32, b as i32);
+    let y = (c.yr * r + c.yg * g + c.yb * b + (16 << 16) + 32768) >> 16;
+    let u = (c.ur * r + c.ug * g + c.ub * b + (128 << 16) + 32768) >> 16;
+    let v = (c.vr * r + c.vg * g + c.vb * b + (128 << 16) + 32768) >> 16;
+    [y.clamp(16, 235) as u8, u.clamp(16, 240) as u8, v.clamp(16, 240) as u8]
+}
+
 /// Converts a band of BGRA rows into NV12.
 ///
 /// `src` holds `src_h` rows of `src_pitch` bytes (only `src_w * 4` used);
@@ -209,5 +220,22 @@ mod tests {
         let (yp, uvp) = b.split_at_mut(w * h);
         bgra_to_nv12_band(&src, w * 4, w, h, 0, w, yp, uvp, Coeffs::new(Matrix::Bt709));
         assert!(a == b);
+    }
+
+    #[test]
+    fn rgb_to_yuv_matches_frame_conversion() {
+        for m in [Matrix::Bt601, Matrix::Bt709] {
+            assert_eq!(rgb_to_yuv(m, 0, 0, 0), [16, 128, 128]);
+            assert_eq!(rgb_to_yuv(m, 255, 255, 255), [235, 128, 128]);
+            for &(r, g, b) in &[(255u8, 0u8, 0u8), (0, 255, 0), (0, 0, 255), (250, 200, 40), (12, 34, 56)] {
+                let src: Vec<u8> = [b, g, r, 255].repeat(4);
+                let mut dst = vec![0u8; 6];
+                bgra_to_nv12(&src, 8, 2, 2, 2, 2, &mut dst, m);
+                let yuv = rgb_to_yuv(m, r, g, b);
+                assert_eq!(dst[0], yuv[0]);
+                assert!((dst[4] as i32 - yuv[1] as i32).abs() <= 1, "{m:?} {r},{g},{b}: {dst:?} {yuv:?}");
+                assert!((dst[5] as i32 - yuv[2] as i32).abs() <= 1, "{m:?} {r},{g},{b}: {dst:?} {yuv:?}");
+            }
+        }
     }
 }

@@ -103,6 +103,28 @@ impl VideoFrame {
     }
 }
 
+impl VideoFrame {
+    /// A new `w × h` frame whose bytes `fill` writes.
+    pub fn filled(w: u32, h: u32, fill: impl FnOnce(&mut [u8])) -> Result<VideoFrame, String> {
+        new_frame(w, h, fill).map_err(|e| e.to_string())
+    }
+
+    /// Lets `f` read the frame's bytes (`len` of them at least).
+    pub fn read<R>(&self, len: usize, f: impl FnOnce(&[u8]) -> R) -> Result<R, String> {
+        unsafe {
+            let cur = self.buffer.GetCurrentLength().map_err(|e| e.to_string())?;
+            if (cur as usize) < len {
+                return Err("frame has the wrong size".into());
+            }
+            let mut src: *mut u8 = std::ptr::null_mut();
+            self.buffer.Lock(&mut src, None, None).map_err(|e| e.to_string())?;
+            let r = f(std::slice::from_raw_parts(src, cur as usize));
+            let _ = self.buffer.Unlock();
+            Ok(r)
+        }
+    }
+}
+
 /// A test-pattern frame (used by the encoder self-test).
 pub fn pattern_frame(w: u32, h: u32, i: u32) -> Result<VideoFrame, String> {
     new_frame(w, h, |d| {
@@ -353,7 +375,7 @@ fn audio_output(codec: AudioCodec) -> windows::core::Result<IMFMediaType> {
 }
 
 /// 48 kHz stereo 16-bit PCM: what the audio pump delivers.
-fn pcm_type() -> windows::core::Result<IMFMediaType> {
+pub(crate) fn pcm_type() -> windows::core::Result<IMFMediaType> {
     unsafe {
         let t = audio_type(&MFAudioFormat_PCM)?;
         t.SetUINT32(&MF_MT_AUDIO_BLOCK_ALIGNMENT, AUDIO_BLOCK_ALIGN)?;
