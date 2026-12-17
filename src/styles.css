@@ -1112,3 +1112,6 @@ html[data-keyboard] .source:has(select:focus) {
   border-top-color: currentColor;
   animation: spin 0.8s linear infinite;
 }
+.mic-issue {
+  color: var(--amber);
+}
