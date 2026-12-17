@@ -25,7 +25,7 @@ use crate::overlay;
 use crate::paint::{self, Canvas};
 use crate::speech;
 use crate::text::Fonts;
-use crate::zoom::{FollowTrack, View, ZoomTrack};
+use crate::zoom::{Focus, FollowTrack, View, ZoomTrack};
 
 /// Set to stop the editing in progress (the original is kept).
 pub static CANCEL: AtomicBool = AtomicBool::new(false);
@@ -300,9 +300,9 @@ impl Frames {
     }
 }
 
-/// Copies the square `b` of an NV12 frame and makes a round tile of
-/// diameter `d` from it.
-fn bubble_tile(src: &[u8], w: usize, h: usize, b: &BubbleAt, d: usize) -> Option<overlay::Tile> {
+/// Copies the square `b` of an NV12 frame and makes a tile of side `d` from
+/// it: round, or the portrait frame of a silhouette.
+fn bubble_tile(src: &[u8], w: usize, h: usize, b: &BubbleAt, d: usize, silhouette: bool) -> Option<overlay::Tile> {
     let s = b.d;
     if s < 2 || s % 2 != 0 || b.x % 2 != 0 || b.y % 2 != 0 || b.x + s > w || b.y + s > h || src.len() < w * h * 3 / 2 {
         return None;
@@ -314,7 +314,7 @@ fn bubble_tile(src: &[u8], w: usize, h: usize, b: &BubbleAt, d: usize) -> Option
     for r in 0..s / 2 {
         sq[s * s + r * s..][..s].copy_from_slice(&src[w * h + (b.y / 2 + r) * w + b.x..][..s]);
     }
-    overlay::tile_from_nv12(&sq, s, s, d & !1, false)
+    overlay::tile_from_nv12(&sq, s, s, d & !1, false).map(|t| if silhouette { t.portrait() } else { t })
 }
 
 /// Size of the vertical video for a `w × h` recording.
@@ -414,6 +414,49 @@ impl Drop for Output {
     }
 }
 
+/// Blends the last picture before a cut into the pictures after it, over
+/// `edit_plan::CROSSFADE_MS`, so a cut reads as a quick dissolve.
+#[derive(Default)]
+struct Fade {
+    last: Vec<u8>,
+    held: Vec<u8>,
+    k: Option<f32>,
+}
+
+impl Fade {
+    /// Before each frame of the recording: `since_cut` from the timeline.
+    fn begin(&mut self, since_cut: Option<f64>, frame_ms: f64) {
+        self.k = None;
+        let Some(t) = since_cut else { return };
+        if t < frame_ms && !self.last.is_empty() {
+            std::mem::swap(&mut self.held, &mut self.last);
+        }
+        let len = edit_plan::CROSSFADE_MS as f64;
+        if t < len && !self.held.is_empty() {
+            self.k = Some(((t + frame_ms) / (len + frame_ms)) as f32);
+        }
+    }
+
+    /// The finished frame: blended if a cut was just passed, then remembered.
+    fn end(&mut self, buf: &mut [u8]) {
+        if let Some(k) = self.k {
+            if self.held.len() == buf.len() {
+                blend(buf, &self.held, k);
+            }
+        }
+        self.last.clear();
+        self.last.extend_from_slice(buf);
+    }
+}
+
+/// `dst` becomes `from` × (1 − k) + `dst` × k, byte by byte (fine for NV12).
+fn blend(dst: &mut [u8], from: &[u8], k: f32) {
+    let k = (k.clamp(0.0, 1.0) * 256.0) as u32;
+    for (d, f) in dst.iter_mut().zip(from) {
+        *d = ((*f as u32 * (256 - k) + *d as u32 * k) >> 8) as u8;
+    }
+}
+
 fn render(
     job: &Job,
     timeline: &Timeline,
@@ -435,11 +478,16 @@ fn render(
     }
     let fonts = fonts.as_deref();
     let log = &job.log;
-    let dur = timeline.source_ms;
 
-    let zoom = if fx.auto_zoom { ZoomTrack::build(&log.zoom_points(), dur, fx.zoom()) } else { ZoomTrack::none() };
+    // Zoom and the Short's path follow the video as cut, so they glide across
+    // a cut instead of jumping to where they were in the recording.
+    let out_dur = timeline.output_ms();
+    let to_out = |pts: &[Focus]| -> Vec<Focus> {
+        pts.iter().filter_map(|f| timeline.to_output(f.t).map(|t| Focus { t, ..*f })).collect()
+    };
+    let zoom = if fx.auto_zoom { ZoomTrack::build(&to_out(&log.zoom_points()), out_dur, fx.zoom()) } else { ZoomTrack::none() };
     let (sw, sh) = short_size(h);
-    let follow = FollowTrack::build(&log.moves, dur, (h as f32 * 9.0 / 16.0 / w as f32).min(1.0));
+    let follow = FollowTrack::build(&to_out(&log.moves), out_dur, (h as f32 * 9.0 / 16.0 / w as f32).min(1.0));
 
     let logo = if fx.has_intro() && !fx.intro_logo.trim().is_empty() {
         match compose::load_logo(Path::new(fx.intro_logo.trim())) {
@@ -492,20 +540,25 @@ fn render(
     let frame_hns = |i: u64| (i as i128 * HNS_PER_SEC as i128 / fps as i128) as i64;
     let mut last_pct = u32::MAX;
 
+    let frame_ms = 1000.0 / fps as f64;
+    let (mut fade_main, mut fade_short) = (Fade::default(), Fade::default());
     for i in 0..count {
         cancelled()?;
         let out_ms_f = i as f64 * 1000.0 / fps as f64;
         let out_ms = out_ms_f as u64;
         let at = timeline.at(out_ms_f);
+        let since_cut = timeline.since_cut(out_ms_f);
 
         // The main video.
         let frame = match at {
             At::Source(src) => {
                 let s = src as u64;
                 let layout = log.layout_at(s);
-                let view = if layout == Layout::Screen { zoom.at(src) } else { View::FULL };
+                let view = if layout == Layout::Screen { zoom.at(out_ms_f) } else { View::FULL };
                 let cur = frames.at((src * 10_000.0) as i64)?;
                 let bubble = log.bubble_at_time(s);
+                fade_main.begin(since_cut, frame_ms);
+                let fade = &mut fade_main;
                 VideoFrame::filled(w as u32, h as u32, |buf| {
                     if view.scale > 1.001 {
                         if let Some(mut c) = Canvas::new(buf, w, h) {
@@ -513,7 +566,7 @@ fn render(
                         }
                         // The camera stays where and as big as it was.
                         if let Some(b) = bubble.as_ref().filter(|_| layout == Layout::Screen) {
-                            if let Some(t) = bubble_tile(cur, w, h, b, b.d) {
+                            if let Some(t) = bubble_tile(cur, w, h, b, b.d, log.silhouette) {
                                 overlay::composite(buf, w, h, &t, b.x, b.y);
                             }
                         }
@@ -523,6 +576,7 @@ fn render(
                     if let Some(mut c) = Canvas::new(buf, w, h) {
                         captions.draw(&mut c, Some(s), out_ms, m);
                     }
+                    fade.end(buf);
                 })?
             }
             At::Intro(t) | At::Outro(t) => VideoFrame::filled(w as u32, h as u32, |buf| {
@@ -544,15 +598,17 @@ fn render(
                     let s = src as u64;
                     let layout = log.layout_at(s);
                     let cur = frames.at((src * 10_000.0) as i64)?;
-                    let crop = short_crop(w, h, layout, &follow, src);
+                    let crop = short_crop(w, h, layout, &follow, out_ms_f);
                     let bubble = log.bubble_at_time(s).filter(|_| layout == Layout::Screen);
+                    fade_short.begin(since_cut, frame_ms);
+                    let fade = &mut fade_short;
                     VideoFrame::filled(sw as u32, sh as u32, |buf| {
                         if let Some(mut c) = Canvas::new(buf, sw, sh) {
                             c.draw_frame(cur, w, h, crop, 0, 0, sw, sh, false);
                         }
                         if let Some(b) = bubble {
                             if let Some((x, y, d)) = short_bubble(&b, crop, sh as f32 / crop.3) {
-                                if let Some(t) = bubble_tile(cur, w, h, &b, d) {
+                                if let Some(t) = bubble_tile(cur, w, h, &b, d, log.silhouette) {
                                     overlay::composite(buf, sw, sh, &t, x, y);
                                 }
                             }
@@ -560,6 +616,7 @@ fn render(
                         if let Some(mut c) = Canvas::new(buf, sw, sh) {
                             captions.draw(&mut c, Some(s), out_ms, sm);
                         }
+                        fade.end(buf);
                     })?
                 }
                 At::Intro(t) | At::Outro(t) => VideoFrame::filled(sw as u32, sh as u32, |buf| {
@@ -673,6 +730,32 @@ mod tests {
     }
 
     #[test]
+    fn a_cut_dissolves_over_a_few_frames() {
+        let frame = 1000.0 / 30.0;
+        let mut f = Fade::default();
+        // Before any cut: frames pass through untouched.
+        f.begin(None, frame);
+        let mut a = vec![200u8; 4];
+        f.end(&mut a);
+        assert_eq!(a, [200; 4]);
+        // First frame after the cut: mostly the old picture.
+        f.begin(Some(0.0), frame);
+        let mut b = vec![0u8; 4];
+        f.end(&mut b);
+        assert!(b[0] > 150, "{b:?}");
+        // Later frames lean more and more on the new picture.
+        f.begin(Some(100.0), frame);
+        let mut c = vec![0u8; 4];
+        f.end(&mut c);
+        assert!(c[0] < b[0] && c[0] > 0, "{c:?}");
+        // Once the dissolve is over, the new picture alone.
+        f.begin(Some(edit_plan::CROSSFADE_MS as f64), frame);
+        let mut d = vec![0u8; 4];
+        f.end(&mut d);
+        assert_eq!(d, [0; 4]);
+    }
+
+    #[test]
     fn bubble_is_pushed_into_the_short() {
         let b = BubbleAt { t: 0, x: 1700, y: 800, d: 200 };
         // Fully in view: nothing to paste.
@@ -716,6 +799,7 @@ mod windows_tests {
             height: H,
             fps: FPS,
             bitrate: 2_000_000,
+            audio_kbps: 0,
             audio: true,
             video: true,
             hardware: false,
@@ -777,7 +861,8 @@ mod windows_tests {
         log.click(1000, 0.3, 0.4, false);
         log.typing(7000, 0.6, 0.5);
         log.shortcut(7200, "Ctrl+S".into());
-        for t in (0..8000).step_by(100) {
+        // The mouse moves while there is sound: moving it keeps a pause.
+        for t in (0..8000).step_by(100).filter(|t| !(2000..6000).contains(t)) {
             log.mouse(t, 0.2 + t as f32 / 20000.0, 0.5);
         }
         log.chapters = vec![0, 6500];
@@ -798,7 +883,7 @@ mod windows_tests {
         assert!(out.edited, "{out:?}");
         assert!(out.warnings.is_empty(), "{:?}", out.warnings);
         assert!(!steps.is_empty() && steps.iter().all(|s| s.1 <= 100), "{steps:?}");
-        // About 3.5 s of silence cut, 2 × 2.5 s of intro and outro added.
+        // About 3.3 s of silence cut, 2 × 2.5 s of intro and outro added.
         let after = mf_writer::duration_ms(&path).unwrap();
         assert!((8500..=11000).contains(&after), "edited video is {after} ms");
         assert!(after.abs_diff(out.duration_ms) < 200, "{after} vs {}", out.duration_ms);

@@ -9,6 +9,51 @@
 
 use serde::{Deserialize, Serialize};
 
+/// How much data a second of recording may use (Settings → Recording).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Quality {
+    /// Sound in kbps (128, 192, 256, 320); 0 means 192.
+    pub audio_kbps: u32,
+    pub video: VideoQuality,
+    /// Exact video bitrate in kbps; 0 lets `video` decide.
+    pub video_kbps: u32,
+}
+
+/// Video quality levels, from the bitrate Rekko picks for the size and frame
+/// rate (High).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum VideoQuality {
+    /// Smaller files.
+    Good,
+    #[default]
+    High,
+    /// Sharp text and fast motion, large files.
+    Max,
+}
+
+impl VideoQuality {
+    pub fn factor(self) -> f64 {
+        match self {
+            VideoQuality::Good => 0.6,
+            VideoQuality::High => 1.0,
+            VideoQuality::Max => 2.0,
+        }
+    }
+}
+
+impl Quality {
+    /// Sound bitrate in kbps, within what encoders take.
+    pub fn audio_kbps(&self) -> u32 {
+        if self.audio_kbps == 0 {
+            192
+        } else {
+            self.audio_kbps.clamp(64, 320)
+        }
+    }
+}
+
 /// The file a video recording is saved as.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum VideoFormat {

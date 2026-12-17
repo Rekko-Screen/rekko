@@ -38,6 +38,8 @@ pub struct EventLog {
     pub layouts: Vec<(u64, Layout)>,
     /// None: no bubble from `t` on.
     pub bubble: Vec<(u64, Option<BubbleAt>)>,
+    /// The camera showed the person alone (silhouette), in a portrait frame.
+    pub silhouette: bool,
 }
 
 /// Mouse samples closer together than this are skipped.
@@ -98,6 +100,8 @@ impl EventLog {
             .map(|c| c.t)
             .chain(self.typing.iter().map(|f| f.t))
             .chain(self.shortcuts.iter().map(|s| s.0))
+            // A pause while the mouse moves shows something happening too.
+            .chain(self.moves.iter().map(|m| m.t))
             .collect();
         a.sort_unstable();
         a
@@ -164,6 +168,8 @@ mod tests {
         assert_eq!(z.iter().map(|f| f.t).collect::<Vec<_>>(), vec![100, 4000]);
         log.shortcut(50, "Ctrl + C".into());
         assert_eq!(log.activity(), vec![50, 100, 2000, 4000]);
+        log.mouse(3000, 0.1, 0.1);
+        assert_eq!(log.activity(), vec![50, 100, 2000, 3000, 4000]);
     }
 
     #[test]

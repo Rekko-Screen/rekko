@@ -38,6 +38,9 @@ pub struct Picture {
     pub bgra: Vec<u8>,
     /// Increases with every new picture.
     pub seq: u64,
+    /// The alpha holds the person's outline (silhouette mode, once ready).
+    /// Otherwise every alpha is 255.
+    pub cutout: bool,
 }
 
 fn devices() -> windows::core::Result<Vec<IMFActivate>> {
@@ -234,7 +237,7 @@ impl Reader {
                 }
                 let _ = buffer.Unlock();
             }
-            Ok(Some(Picture { width: w, height: h, bgra, seq }))
+            Ok(Some(Picture { width: w, height: h, bgra, seq, cutout: false }))
         }
     }
 }
@@ -284,15 +287,15 @@ impl Camera {
                         }
                     };
                     let mut seq = 0u64;
-                    // Background blur (Settings), applied to every picture so
-                    // the preview, the bubble and the video all show it.
+                    // Background blur or removal (Settings), applied to every
+                    // picture so the bubble and the video both show it.
                     let mut blur = crate::blur::Blur::new();
                     while !stop.load(Ordering::SeqCst) {
                         match reader.next(seq + 1) {
                             Ok(Some(mut p)) => {
                                 seq = p.seq;
                                 let (w, h) = (p.width, p.height);
-                                blur.process(&mut p.bgra, w, h, crate::blur::enabled());
+                                p.cutout = blur.process(&mut p.bgra, w, h, crate::blur::mode());
                                 *latest.lock() = Some(Arc::new(p));
                             }
                             Ok(None) => {}

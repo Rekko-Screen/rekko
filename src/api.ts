@@ -81,6 +81,8 @@ export type RecordOptions = {
   armed?: boolean;
   /** Effects turned on in Settings (all off when missing). */
   effects?: Effects;
+  /** Sound kbps and video quality (see the Rust `Quality`). */
+  quality?: { audioKbps: number; video: "good" | "high" | "max"; videoKbps: number };
 };
 
 /** The effects of a recording, as Settings has them (see the Rust `Effects`). */
@@ -221,7 +223,8 @@ export const api = {
   cancelModelDownload: () => call<void>("cancel_model_download"),
   /** Stops the editing after a recording; the recording stays as recorded. */
   cancelEditing: () => call<void>("cancel_editing"),
-  setCameraBlur: (on: boolean) => call<void>("set_camera_blur", { on }),
+  /** Camera background: "off", "blur", or "silhouette" (the person alone). */
+  setCameraBackground: (mode: "off" | "blur" | "silhouette") => call<void>("set_camera_background", { mode }),
   listCameras: () => call<CameraInfo[]>("list_cameras"),
   /** Shows the live camera bubble on screen, or hides it (null). */
   cameraBubble: (options: BubbleOptions | null) => call<void>("set_camera_bubble", { options }),

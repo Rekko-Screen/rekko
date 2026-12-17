@@ -1,4 +1,4 @@
-//! Camera background blur.
+//! Camera background: blurred, or removed ("silhouette").
 //!
 //! A small person-segmentation model (MediaPipe's selfie segmentation,
 //! Apache 2.0, built into the app) says which pixels are the person. It runs
@@ -6,9 +6,11 @@
 //! slow computer blurs with a slightly older outline instead of slowing the
 //! camera down. Each camera picture is then blended between itself and a
 //! blurred copy, through the outline (smoothed over time so it doesn't
-//! flicker).
+//! flicker). In silhouette mode the outline goes into the picture's alpha
+//! instead: 255 on the person, 0 behind, and the bubble and the video show
+//! the person alone in a square-bottomed portrait.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::mpsc::{sync_channel, SyncSender, TrySendError};
 use std::sync::{Arc, OnceLock};
 
@@ -19,15 +21,29 @@ pub const SIDE: usize = 256;
 
 static MODEL: &[u8] = include_bytes!("../models/selfie_segmentation.onnx");
 
-/// On or off, for every camera (the Settings switch).
-static ENABLED: AtomicBool = AtomicBool::new(false);
-
-pub fn set_enabled(on: bool) {
-    ENABLED.store(on, Ordering::SeqCst);
+/// What happens behind the person, for every camera (the Settings choice).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Background {
+    #[default]
+    Off,
+    Blur,
+    /// Removed: only the person is shown.
+    Silhouette,
 }
 
-pub fn enabled() -> bool {
-    ENABLED.load(Ordering::SeqCst)
+static MODE: AtomicU8 = AtomicU8::new(0);
+
+pub fn set_mode(mode: Background) {
+    MODE.store(mode as u8, Ordering::SeqCst);
+}
+
+pub fn mode() -> Background {
+    match MODE.load(Ordering::SeqCst) {
+        1 => Background::Blur,
+        2 => Background::Silhouette,
+        _ => Background::Off,
+    }
 }
 
 type SegPlan = Arc<tract_onnx::prelude::TypedSimplePlan>;
@@ -214,7 +230,36 @@ pub fn apply(bgra: &mut [u8], w: usize, h: usize, mask: &[f32]) {
     }
 }
 
-/// Blurs the camera pictures of one camera.
+/// Writes the person outline (`mask`, `SIDE × SIDE`, 1 = person) into the
+/// alpha of a BGRA picture: opaque on the person, see-through behind. The
+/// colours are left as they are.
+pub fn cut_out(bgra: &mut [u8], w: usize, h: usize, mask: &[f32]) {
+    if w == 0 || h == 0 || bgra.len() < w * h * 4 || mask.len() < SIDE * SIDE {
+        return;
+    }
+    let (mxs, mys) = (taps(w, SIDE), taps(h, SIDE));
+    for y in 0..h {
+        let (ma, mb, mt) = mys[y];
+        let (r0, r1) = (&mask[ma * SIDE..][..SIDE], &mask[mb * SIDE..][..SIDE]);
+        let row = &mut bgra[y * w * 4..(y + 1) * w * 4];
+        for x in 0..w {
+            let (a, b, t) = mxs[x];
+            let top = r0[a] + (r0[b] - r0[a]) * t;
+            let bottom = r1[a] + (r1[b] - r1[a]) * t;
+            let raw = top + (bottom - top) * mt;
+            // A slightly firmer edge than the blur's: hair stays, halos go.
+            let s = ((raw - 0.35) * 3.0).clamp(0.0, 1.0);
+            row[x * 4 + 3] = (s * s * (3.0 - 2.0 * s) * 255.0 + 0.5) as u8;
+        }
+    }
+}
+
+/// Sets every alpha of a BGRA picture to opaque (cameras may send anything there).
+pub fn opaque(bgra: &mut [u8]) {
+    bgra.chunks_exact_mut(4).for_each(|p| p[3] = 255);
+}
+
+/// Blurs or cuts out the background of the pictures of one camera.
 pub struct Blur {
     to_worker: Option<SyncSender<Vec<f32>>>,
     latest: Arc<Mutex<Option<Arc<Vec<f32>>>>>,
@@ -264,13 +309,16 @@ impl Blur {
         self.to_worker.as_ref()
     }
 
-    /// Blurs the background of `bgra` when `on` (normally `enabled()`). The
-    /// first pictures pass through unchanged until the first outline is ready.
-    pub fn process(&mut self, bgra: &mut [u8], w: usize, h: usize, on: bool) {
-        if !on {
+    /// Blurs or removes the background of `bgra` (`mode` is normally
+    /// [`mode()`]). Returns true when the alpha holds the person's outline
+    /// (silhouette); otherwise the picture is opaque. The first pictures
+    /// pass through whole until the first outline is ready.
+    pub fn process(&mut self, bgra: &mut [u8], w: usize, h: usize, mode: Background) -> bool {
+        opaque(bgra);
+        if mode == Background::Off {
             self.smoothed.clear();
             self.seen = None;
-            return;
+            return false;
         }
         if let Some(tx) = self.worker() {
             match tx.try_send(model_input(bgra, w, h)) {
@@ -291,8 +339,15 @@ impl Blur {
                 self.seen = Some(mask);
             }
         }
-        if self.smoothed.len() == SIDE * SIDE {
+        if self.smoothed.len() != SIDE * SIDE {
+            return false;
+        }
+        if mode == Background::Silhouette {
+            cut_out(bgra, w, h, &self.smoothed);
+            true
+        } else {
             apply(bgra, w, h, &self.smoothed);
+            false
         }
     }
 }
@@ -344,10 +399,31 @@ mod tests {
     fn nothing_happens_when_off_or_on_bad_input() {
         let mut pic = picture(8, 8, |_, _| [1, 2, 3]);
         let copy = pic.clone();
-        Blur::new().process(&mut pic, 8, 8, false);
+        assert!(!Blur::new().process(&mut pic, 8, 8, Background::Off));
         assert_eq!(pic, copy);
         apply(&mut pic, 8, 8, &[0.0; 3]);
         assert_eq!(pic, copy);
+    }
+
+    #[test]
+    fn silhouette_keeps_the_person_and_clears_the_rest() {
+        let (w, h) = (160, 120);
+        let mut pic = picture(w, h, |x, y| if (x + y) % 2 == 0 { [0, 0, 0] } else { [255, 255, 255] });
+        let original = pic.clone();
+        let mask: Vec<f32> = (0..SIDE * SIDE).map(|i| if i % SIDE < SIDE / 2 - 20 { 1.0 } else { 0.0 }).collect();
+        cut_out(&mut pic, w, h, &mask);
+        let o = (60 * w + 10) * 4;
+        assert_eq!(&pic[o..o + 4], &original[o..o + 4], "person untouched and opaque");
+        let o = (60 * w + 150) * 4;
+        assert_eq!(&pic[o..o + 3], &original[o..o + 3], "colours kept");
+        assert_eq!(pic[o + 3], 0, "background see-through");
+    }
+
+    #[test]
+    fn cameras_alpha_is_made_opaque() {
+        let mut pic: Vec<u8> = (0..4 * 4).flat_map(|_| [1, 2, 3, 0]).collect();
+        assert!(!Blur::new().process(&mut pic, 4, 4, Background::Off));
+        assert!(pic.chunks_exact(4).all(|p| p == [1, 2, 3, 255]));
     }
 
     #[test]
@@ -374,25 +450,30 @@ mod tests {
 
     #[test]
     fn blur_switches_on_with_the_first_outline() {
-        set_enabled(true);
-        assert!(enabled());
-        set_enabled(false);
+        set_mode(Background::Silhouette);
+        assert_eq!(mode(), Background::Silhouette);
+        set_mode(Background::Off);
+        assert_eq!(mode(), Background::Off);
         let (w, h) = (96, 64);
         let pic0 = picture(w, h, |x, y| if (x + y) % 2 == 0 { [0, 0, 0] } else { [255, 255, 255] });
         let mut b = Blur::new();
         let mut first = pic0.clone();
-        b.process(&mut first, w, h, true);
+        b.process(&mut first, w, h, Background::Blur);
         // Wait for the worker's outline, then the background is blurred.
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
         let mut pic = pic0.clone();
         while std::time::Instant::now() < deadline {
             pic = pic0.clone();
-            b.process(&mut pic, w, h, true);
+            b.process(&mut pic, w, h, Background::Blur);
             if pic != pic0 {
                 break;
             }
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
         assert_ne!(pic, pic0, "nobody in a checkerboard: it gets blurred");
+        // Silhouette with the same outline: see-through, colours kept.
+        let mut cut = pic0.clone();
+        assert!(b.process(&mut cut, w, h, Background::Silhouette));
+        assert!(cut.chunks_exact(4).all(|p| p[3] < 128));
     }
 }

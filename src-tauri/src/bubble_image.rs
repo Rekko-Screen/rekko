@@ -1,6 +1,8 @@
 //! Picture of the on-screen camera bubble: the centre square of a camera
 //! picture, mirrored like a mirror, scaled to a round `d × d` image with a
-//! smooth edge and a thin light ring.
+//! smooth edge and a thin light ring. A silhouette (the picture's alpha is
+//! the person's outline) shows the person alone instead, in a portrait
+//! frame: straight sides and bottom, rounded top corners, no ring.
 //!
 //! Platform independent so it can be unit-tested anywhere; `camera_bubble.rs`
 //! shows the result in a layered window.
@@ -17,6 +19,8 @@ pub struct Source<'a> {
     pub bgra: &'a [u8],
     pub width: usize,
     pub height: usize,
+    /// The alpha is the person's outline (silhouette).
+    pub cutout: bool,
 }
 
 /// Renders the bubble as `d × d` premultiplied BGRA (what a layered window
@@ -48,39 +52,47 @@ struct Tap {
 /// same size (the camera sends ~30 a second; only the colours change).
 #[derive(Default)]
 pub struct Renderer {
-    key: Option<(usize, usize, usize)>,
+    key: Option<(usize, usize, usize, bool)>,
     taps: Vec<Tap>,
     /// Edge pixels for the placeholder: (out offset, cover, ring).
     shape: Vec<(u32, f32, f32)>,
-    shape_d: usize,
+    shape_key: (usize, bool),
 }
 
 impl Renderer {
-    fn build_shape(&mut self, d: usize) {
-        if self.shape_d == d && !self.shape.is_empty() {
+    fn build_shape(&mut self, d: usize, portrait: bool) {
+        if self.shape_key == (d, portrait) && !self.shape.is_empty() {
             return;
         }
         self.shape.clear();
-        let r = d as f32 / 2.0;
-        for y in 0..d {
-            for x in 0..d {
-                let (cx, cy) = (x as f32 + 0.5 - r, y as f32 + 0.5 - r);
-                let dist = (cx * cx + cy * cy).sqrt();
-                let cover = (r - dist + 0.5).clamp(0.0, 1.0);
-                if cover > 0.0 {
-                    let ring = (dist - (r - RING_WIDTH)).clamp(0.0, 1.0) * RING_ALPHA;
-                    self.shape.push((((y * d + x) * 4) as u32, cover, ring));
+        if portrait {
+            for (i, a) in crate::overlay::portrait_alpha(d).into_iter().enumerate() {
+                if a > 0 {
+                    self.shape.push(((i * 4) as u32, a as f32 / 255.0, 0.0));
+                }
+            }
+        } else {
+            let r = d as f32 / 2.0;
+            for y in 0..d {
+                for x in 0..d {
+                    let (cx, cy) = (x as f32 + 0.5 - r, y as f32 + 0.5 - r);
+                    let dist = (cx * cx + cy * cy).sqrt();
+                    let cover = (r - dist + 0.5).clamp(0.0, 1.0);
+                    if cover > 0.0 {
+                        let ring = (dist - (r - RING_WIDTH)).clamp(0.0, 1.0) * RING_ALPHA;
+                        self.shape.push((((y * d + x) * 4) as u32, cover, ring));
+                    }
                 }
             }
         }
-        self.shape_d = d;
+        self.shape_key = (d, portrait);
     }
 
-    fn build_taps(&mut self, w: usize, h: usize, d: usize) {
-        if self.key == Some((w, h, d)) {
+    fn build_taps(&mut self, w: usize, h: usize, d: usize, portrait: bool) {
+        if self.key == Some((w, h, d, portrait)) {
             return;
         }
-        self.build_shape(d);
+        self.build_shape(d, portrait);
         let side = w.min(h);
         let (x0, y0) = (((w - side) / 2) as f32, ((h - side) / 2) as f32);
         let scale = side as f32 / d as f32;
@@ -106,7 +118,7 @@ impl Renderer {
                 ring,
             });
         }
-        self.key = Some((w, h, d));
+        self.key = Some((w, h, d, portrait));
     }
 
     /// Renders into `out` (resized to `d × d × 4`).
@@ -126,21 +138,23 @@ impl Renderer {
         };
         match src {
             Some(s) => {
-                self.build_taps(s.width, s.height, d);
+                self.build_taps(s.width, s.height, d, s.cutout);
                 let px = s.bgra;
                 for t in &self.taps {
-                    let mut bgr = [0f32; 3];
-                    for (c, v) in bgr.iter_mut().enumerate() {
+                    let mut bgra = [0f32; 4];
+                    let channels = if s.cutout { 4 } else { 3 };
+                    for (c, v) in bgra.iter_mut().enumerate().take(channels) {
                         let g = |i: u32| f32::from(px[i as usize + c]);
                         let top = g(t.i00) + (g(t.i01) - g(t.i00)) * t.tx;
                         let bottom = g(t.i10) + (g(t.i11) - g(t.i10)) * t.tx;
                         *v = top + (bottom - top) * t.ty;
                     }
-                    put(out, t.out as usize, bgr, t.cover, t.ring);
+                    let cover = if s.cutout { t.cover * bgra[3] / 255.0 } else { t.cover };
+                    put(out, t.out as usize, [bgra[0], bgra[1], bgra[2]], cover, t.ring);
                 }
             }
             None => {
-                self.build_shape(d);
+                self.build_shape(d, false);
                 for &(at, cover, ring) in &self.shape {
                     put(out, at as usize, PLACEHOLDER.map(f32::from), cover, ring);
                 }
@@ -165,7 +179,7 @@ mod tests {
     #[test]
     fn round_with_transparent_corners() {
         let pic = solid(64, 48, [10, 20, 200, 255]);
-        let img = render(Some(Source { bgra: &pic, width: 64, height: 48 }), 100);
+        let img = render(Some(Source { bgra: &pic, width: 64, height: 48, cutout: false }), 100);
         assert_eq!(img.len(), 100 * 100 * 4);
         assert_eq!(px(&img, 100, 0, 0), [0, 0, 0, 0]);
         assert_eq!(px(&img, 100, 99, 99), [0, 0, 0, 0]);
@@ -200,10 +214,29 @@ mod tests {
                 pic[(y * w + x) * 4..][..4].copy_from_slice(&c);
             }
         }
-        let img = render(Some(Source { bgra: &pic, width: w, height: h }), 40);
+        let img = render(Some(Source { bgra: &pic, width: w, height: h, cutout: false }), 40);
         // Mirrored: red (picture right) on the bubble's left.
         assert_eq!(px(&img, 40, 10, 20), [0, 0, 255, 255]);
         assert_eq!(px(&img, 40, 30, 20), [255, 0, 0, 255]);
+    }
+
+    #[test]
+    fn silhouette_is_the_person_alone_in_a_portrait() {
+        // The person on the picture's left; mirrored, on the bubble's right.
+        let (w, h) = (40, 40);
+        let mut pic = vec![0u8; w * h * 4];
+        for y in 0..h {
+            for x in 0..w {
+                let a = if x < 20 { 255 } else { 0 };
+                pic[(y * w + x) * 4..][..4].copy_from_slice(&[10, 20, 200, a]);
+            }
+        }
+        let img = render(Some(Source { bgra: &pic, width: w, height: h, cutout: true }), 40);
+        assert_eq!(px(&img, 40, 30, 20), [10, 20, 200, 255], "person, no ring");
+        assert_eq!(px(&img, 40, 5, 20)[3], 0, "background gone");
+        // Straight bottom: the bottom-right corner is drawn, a circle's isn't.
+        assert_eq!(px(&img, 40, 39, 39), [10, 20, 200, 255]);
+        assert!(px(&img, 40, 39, 0)[3] < 64, "top corners rounded");
     }
 
     #[test]
@@ -211,7 +244,7 @@ mod tests {
         let img = render(None, 20);
         assert_eq!(px(&img, 20, 10, 10), [0x2a, 0x26, 0x26, 255]);
         // A truncated buffer counts as no picture.
-        let img = render(Some(Source { bgra: &[0; 8], width: 4, height: 4 }), 20);
+        let img = render(Some(Source { bgra: &[0; 8], width: 4, height: 4, cutout: false }), 20);
         assert_eq!(px(&img, 20, 10, 10), [0x2a, 0x26, 0x26, 255]);
         assert!(render(None, 0).is_empty());
     }
