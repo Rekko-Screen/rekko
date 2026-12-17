@@ -276,3 +276,9 @@ test("automatic updates are off unless turned on", () => {
   assert.equal(normalizePrefs({ autoUpdate: true }).autoUpdate, true);
   assert.equal(normalizePrefs({ autoUpdate: 1 }).autoUpdate, false);
 });
+
+test("recording waits for a microphone that is still starting, only when it is on", () => {
+  assert.equal(availability(prefs({ mic: true }), { ...env, micStarting: true }).record.on, false);
+  assert.equal(availability(prefs({ mic: false }), { ...env, micStarting: true }).record.on, true);
+  assert.equal(availability(prefs({ mic: true }), { ...env, micStarting: false }).record.on, true);
+});

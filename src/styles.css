@@ -1097,3 +1097,18 @@ html[data-keyboard] .source:has(select:focus) {
   width: 14px;
   height: 14px;
 }
+
+/* Microphone starting up: recording waits for it. */
+.starting-mic {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.mini-spin {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  border: 2px solid var(--line);
+  border-top-color: currentColor;
+  animation: spin 0.8s linear infinite;
+}

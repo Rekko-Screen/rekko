@@ -612,6 +612,11 @@ export default function App() {
   const audioOnly = () => prefs.mode === "audio";
   const cameraCount = () => cameras()?.length ?? null;
 
+  /** Live input levels for the rows; the inputs stay open only on the main screen. */
+  const levels = createLiveLevels(() => ({ mic: prefs.mic && view() === "main", system: prefs.system && view() === "main" }));
+  /** The microphone was just turned on and doesn't capture yet: recording waits for it. */
+  const micStarting = () => prefs.mic && view() === "main" && phase() === "idle" && !levels().micReady;
+
   /** Which options can be used right now (see model.ts). */
   const gates = createMemo(() =>
     availability(prefs, {
@@ -620,6 +625,7 @@ export default function App() {
       cameras: cameraCount(),
       captureSupported: info()?.capabilities?.capture_supported !== false,
       hasSource: !!selected(),
+      micStarting: micStarting(),
     }),
   );
   const cursorToggle = () => info()?.capabilities?.cursor_toggle !== false;
@@ -635,8 +641,6 @@ export default function App() {
   createEffect(() => void bubble.push(bubbleOptions(prefs, cameraCount(), selected())));
   onCleanup(() => void bubble.push(null));
 
-  /** Live input levels for the rows; the inputs stay open only on the main screen. */
-  const levels = createLiveLevels(() => ({ mic: prefs.mic && view() === "main", system: prefs.system && view() === "main" }));
 
   /** What a screenshot captures: a window when one is picked, else a whole screen. */
   const shotIsWindow = () => screenshotSource(prefs, selected())?.kind === "window";
@@ -1383,7 +1387,12 @@ export default function App() {
               <span class="text">
                 <span class="title">
                   Microphone
-                  <small>{prefs.mic ? devices().mic ?? "No microphone found" : "Off"}</small>
+                  <Show when={micStarting()} fallback={<small>{prefs.mic ? devices().mic ?? "No microphone found" : "Off"}</small>}>
+                    <small class="starting-mic">
+                      <span class="mini-spin" aria-hidden="true" />
+                      Starting…
+                    </small>
+                  </Show>
                 </span>
                 <span class="level">
                   <LevelTrace level={levels().mic} on={prefs.mic} label="Microphone level" />

@@ -52,6 +52,11 @@ const IDLE_AFTER: Duration = Duration::from_millis(100);
 /// While nothing is being written, keep at most this much audio (frames).
 const IDLE_KEEP_FRAMES: usize = (OUT_RATE / 4) as usize;
 const PUMP_TICK: Duration = Duration::from_millis(10);
+/// A microphone that delivers only digital silence for this long after its
+/// first packet is taken as ready anyway (it is muted, or very quiet).
+const QUIET_READY: Duration = Duration::from_millis(1500);
+/// Never wait longer than this for a microphone to start.
+const WARMUP_LIMIT: Duration = Duration::from_secs(4);
 
 #[derive(Clone, Copy, Debug, Default, serde::Deserialize)]
 pub struct AudioSel {
@@ -166,7 +171,12 @@ impl Drop for Claim {
 pub struct LiveLevels {
     pub mic: f32,
     pub system: f32,
+    /// The microphone is open and really capturing (false while it starts).
+    pub mic_ready: bool,
 }
+
+/// Set by the preview while the microphone it holds is capturing.
+static MIC_READY: AtomicBool = AtomicBool::new(false);
 
 /// The recording's levels for the devices it records, the preview's for the
 /// others. Same meter (peak with a 20 %-per-10 ms fall) in both.
@@ -175,7 +185,8 @@ pub fn live_levels() -> LiveLevels {
         let from = if recording_count(kind).load(Ordering::SeqCst) > 0 { &RECORDING_LEVELS } else { &PREVIEW_LEVELS };
         Levels::get(from.slot(kind))
     };
-    LiveLevels { mic: pick(Kind::Mic), system: pick(Kind::System) }
+    let mic_ready = recording_count(Kind::Mic).load(Ordering::SeqCst) > 0 || MIC_READY.load(Ordering::SeqCst);
+    LiveLevels { mic: pick(Kind::Mic), system: pick(Kind::System), mic_ready }
 }
 
 /// Keeps the microphone and/or system sound open for the meters (`false`
@@ -246,37 +257,96 @@ impl Preview {
     }
 }
 
-/// One device opened for its level only.
-struct Meter {
+/// A device kept open from the moment its switch is turned on, for the
+/// meter and then for the recording, which takes it over instead of opening
+/// it again: many microphones need a second or two after opening before they
+/// deliver sound, and that would cut the start of the recording.
+struct OpenDevice {
     _stream: cpal::Stream,
     rx: Receiver<Chunk>,
+    rate: u32,
+    name: String,
     dead: Arc<AtomicBool>,
+    opened: Instant,
+    first_data: Option<Instant>,
+    /// Real sound arrived (not just the digital silence of a starting device).
+    heard: bool,
     level: f32,
+}
+
+impl OpenDevice {
+    fn open(kind: Kind) -> Result<Self, String> {
+        // Bounded queue: ~2 s of 10 ms packets.
+        let (tx, rx) = mpsc::sync_channel(256);
+        let dead = Arc::new(AtomicBool::new(false));
+        let (stream, rate, name) = open_stream(kind, tx, Some(dead.clone()))?;
+        Ok(Self { _stream: stream, rx, rate, name, dead, opened: Instant::now(), first_data: None, heard: false, level: 0.0 })
+    }
+
+    fn dead(&self) -> bool {
+        self.dead.load(Ordering::SeqCst)
+    }
+
+    /// Notes a packet for `ready`.
+    fn note(&mut self, data: &[f32]) {
+        self.first_data.get_or_insert_with(Instant::now);
+        if !self.heard && data.iter().any(|v| v.abs() > 1e-6) {
+            self.heard = true;
+        }
+    }
+
+    /// The device delivers sound. Only the microphone has to start up;
+    /// system sound sends nothing at all while nothing plays.
+    fn ready(&self, kind: Kind) -> bool {
+        kind == Kind::System
+            || self.heard
+            || self.first_data.is_some_and(|t| t.elapsed() >= QUIET_READY)
+            || self.opened.elapsed() >= WARMUP_LIMIT
+    }
+}
+
+static OPEN_MIC: Mutex<Option<OpenDevice>> = Mutex::new(None);
+static OPEN_SYSTEM: Mutex<Option<OpenDevice>> = Mutex::new(None);
+
+fn open_slot(kind: Kind) -> &'static Mutex<Option<OpenDevice>> {
+    match kind {
+        Kind::Mic => &OPEN_MIC,
+        Kind::System => &OPEN_SYSTEM,
+    }
+}
+
+/// A recording hands its device back for the meter when it ends, if the
+/// switch is still on, so it doesn't have to start up again.
+fn hand_back(kind: Kind, dev: OpenDevice) {
+    if dev.dead() {
+        return;
+    }
+    let preview = PREVIEW.lock();
+    if preview.as_ref().is_some_and(|p| p.ctl.wants(kind)) {
+        *open_slot(kind).lock() = Some(dev);
+    }
 }
 
 fn preview_thread(ctl: Arc<PreviewCtl>) {
     ensure_com();
-    let kinds = [Kind::Mic, Kind::System];
-    let mut open: [Option<Meter>; 2] = [None, None];
     let mut retry_at: [Option<Instant>; 2] = [None, None];
     while !ctl.stop.load(Ordering::SeqCst) {
         thread::sleep(PUMP_TICK);
-        for (i, &kind) in kinds.iter().enumerate() {
-            let want = ctl.wants(kind) && recording_count(kind).load(Ordering::SeqCst) == 0;
-            if open[i].as_ref().is_some_and(|m| m.dead.load(Ordering::SeqCst)) {
+        for (i, kind) in [Kind::Mic, Kind::System].into_iter().enumerate() {
+            let held = recording_count(kind).load(Ordering::SeqCst) > 0;
+            let mut slot = open_slot(kind).lock();
+            if slot.as_ref().is_some_and(OpenDevice::dead) {
                 // Unplugged: try again in a moment (maybe another default).
-                open[i] = None;
+                *slot = None;
                 retry_at[i] = Some(Instant::now() + Duration::from_secs(2));
             }
-            if !want {
-                open[i] = None;
+            if !ctl.wants(kind) {
+                *slot = None;
                 retry_at[i] = None;
-            } else if open[i].is_none() && retry_at[i].is_none_or(|t| Instant::now() >= t) {
-                let (tx, rx) = mpsc::sync_channel(64);
-                let dead = Arc::new(AtomicBool::new(false));
-                match open_stream(kind, tx, Some(dead.clone())) {
-                    Ok((stream, _, _)) => {
-                        open[i] = Some(Meter { _stream: stream, rx, dead, level: 0.0 });
+            } else if !held && slot.is_none() && retry_at[i].is_none_or(|t| Instant::now() >= t) {
+                match OpenDevice::open(kind) {
+                    Ok(dev) => {
+                        *slot = Some(dev);
                         retry_at[i] = None;
                     }
                     Err(e) => {
@@ -287,21 +357,29 @@ fn preview_thread(ctl: Arc<PreviewCtl>) {
                     }
                 }
             }
-            let level = match open[i].as_mut() {
-                Some(m) => {
+            // While a recording holds the device, its levels come from there.
+            let (level, ready) = match slot.as_mut().filter(|_| !held) {
+                Some(dev) => {
                     let mut peak = 0f32;
-                    while let Ok(c) = m.rx.try_recv() {
+                    while let Ok(c) = dev.rx.try_recv() {
+                        dev.note(&c.data);
                         peak = peak.max(dsp::peak(&c.data));
                     }
-                    m.level = dsp::meter(m.level, peak);
-                    m.level
+                    dev.level = dsp::meter(dev.level, peak);
+                    (dev.level, dev.ready(kind))
                 }
-                None => 0.0,
+                None => (0.0, held),
             };
+            drop(slot);
             PREVIEW_LEVELS.set(kind, level);
+            if kind == Kind::Mic {
+                MIC_READY.store(ready, Ordering::SeqCst);
+            }
         }
     }
-    drop(open);
+    *OPEN_MIC.lock() = None;
+    *OPEN_SYSTEM.lock() = None;
+    MIC_READY.store(false, Ordering::SeqCst);
     PREVIEW_LEVELS.set(Kind::Mic, 0.0);
     PREVIEW_LEVELS.set(Kind::System, 0.0);
 }
@@ -516,8 +594,7 @@ impl Drop for AudioPump {
 
 struct Source {
     kind: Kind,
-    _stream: cpal::Stream,
-    rx: Receiver<Chunk>,
+    dev: OpenDevice,
     rate: u32,
     resampler: Resampler,
     drift: DriftControl,
@@ -538,11 +615,11 @@ struct Source {
 }
 
 impl Source {
-    fn new(kind: Kind, stream: cpal::Stream, rx: Receiver<Chunk>, rate: u32, enhance: bool) -> Self {
+    fn new(kind: Kind, dev: OpenDevice, enhance: bool) -> Self {
+        let rate = dev.rate;
         Self {
             kind,
-            _stream: stream,
-            rx,
+            dev,
             rate,
             resampler: Resampler::new(rate, OUT_RATE, kind.channels()),
             drift: DriftControl::new(),
@@ -564,11 +641,12 @@ impl Source {
         let ch = self.kind.channels();
         let frame_secs = 1.0 / self.rate as f64;
         let mut peak = 0f32;
-        while let Ok(Chunk { data, captured }) = self.rx.try_recv() {
+        while let Ok(Chunk { data, captured }) = self.dev.rx.try_recv() {
             let frames = data.len() / ch;
             if frames == 0 {
                 continue;
             }
+            self.dev.note(&data);
             // A gap (loopback goes quiet while nothing plays, or a device
             // hiccup): don't join the two sides with the filter's history;
             // put silence in between so the new sound lands where it belongs.
@@ -673,20 +751,30 @@ fn pump_thread(
     let mut sources = Vec::new();
     let mut devices = AudioDevices::default();
     for kind in Kind::selected(sel) {
-        // Bounded queue: ~2 s of 10 ms packets.
-        let (tx, rx) = mpsc::sync_channel(256);
-        match open_stream(kind, tx, None) {
-            Ok((stream, rate, name)) => {
-                match kind {
-                    Kind::Mic => devices.mic = Some(name),
-                    Kind::System => devices.system = Some(name),
+        // The device the switch already opened, if any: it is warm.
+        let warm = open_slot(kind).lock().take().filter(|d| !d.dead());
+        let dev = match warm {
+            Some(d) => d,
+            None => match OpenDevice::open(kind) {
+                Ok(d) => d,
+                Err(e) => {
+                    let _ = init_tx.send(Err(e));
+                    return;
                 }
-                sources.push(Source::new(kind, stream, rx, rate, sel.enhance));
-            }
-            Err(e) => {
-                let _ = init_tx.send(Err(e));
-                return;
-            }
+            },
+        };
+        match kind {
+            Kind::Mic => devices.mic = Some(dev.name.clone()),
+            Kind::System => devices.system = Some(dev.name.clone()),
+        }
+        sources.push(Source::new(kind, dev, sel.enhance));
+    }
+    // Start only once the microphone really captures, so the recording
+    // doesn't begin with its start-up silence.
+    while !sources.iter().all(|s| s.dev.ready(s.kind)) && !stop.load(Ordering::SeqCst) {
+        thread::sleep(PUMP_TICK);
+        for s in sources.iter_mut() {
+            s.ingest();
         }
     }
     if sel.mic {
@@ -789,4 +877,7 @@ fn pump_thread(
 
     shared.levels.mic.store(0, Ordering::Relaxed);
     shared.levels.system.store(0, Ordering::Relaxed);
+    for s in sources {
+        hand_back(s.kind, s.dev);
+    }
 }
