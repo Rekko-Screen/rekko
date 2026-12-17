@@ -345,6 +345,8 @@ fn toggle_notes(app: &AppHandle) {
         return;
     }
     let made = tauri::WebviewWindowBuilder::new(app, "notes", tauri::WebviewUrl::App("index.html?view=notes".into()))
+        // The query names the view; the script does too, in case a URL loses it.
+        .initialization_script("window.__REKKO_VIEW = 'notes';")
         .title("Rekko notes")
         .inner_size(340.0, 420.0)
         .min_inner_size(220.0, 160.0)

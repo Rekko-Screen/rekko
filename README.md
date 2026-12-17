@@ -67,7 +67,9 @@ Files go to `Videos\Rekko`, `Music\Rekko` and `Pictures\Rekko`; change them in S
 
 On Windows: [Rust](https://rustup.rs/) 1.85+ (MSVC), the
 [Microsoft C++ Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/)
-("Desktop development with C++") and [Node.js](https://nodejs.org/) 20.19+ or 22.12+.
+("Desktop development with C++", which includes CMake), [LLVM](https://github.com/llvm/llvm-project/releases)
+(for the automatic subtitles; set `LIBCLANG_PATH` to its `bin` folder) and
+[Node.js](https://nodejs.org/) 20.19+ or 22.12+.
 
 ```powershell
 git clone https://github.com/toscani-tenekeu/rekko.git

@@ -1,6 +1,6 @@
 [package]
 name = "rekko"
-version = "0.10.3"
+version = "0.11.0"
 description = "Screen recorder for Windows 10/11"
 license = "AGPL-3.0-or-later"
 repository = "https://github.com/toscani-tenekeu/rekko"
@@ -32,8 +32,9 @@ sha1_smol = "1"
 
 [features]
 default = ["subtitles"]
-# Automatic subtitles (whisper.cpp, compiled in). Needs CMake and a C++
-# compiler to build.
+# Automatic subtitles (whisper.cpp, compiled in). Needs CMake, a C++ compiler
+# and LLVM (libclang, for the bindings) to build. Build without it with
+# --no-default-features.
 subtitles = ["dep:whisper-rs"]
 
 [target.'cfg(windows)'.dependencies]

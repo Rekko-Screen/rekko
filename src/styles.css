@@ -1164,3 +1164,121 @@ html[data-keyboard] .source:has(select:focus) {
 .mic-issue {
   color: var(--amber);
 }
+
+/* ---------- effects and editing (0.11) ---------- */
+.row-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.row-actions .btn,
+.section > .btn,
+.edit-result .btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.section > .btn {
+  align-self: flex-start;
+}
+.row-actions .btn svg,
+.section > .btn svg,
+.edit-result .btn svg {
+  flex: none;
+  width: 14px;
+  height: 14px;
+}
+.text-input {
+  height: 36px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 9px;
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+}
+.text-input::placeholder {
+  color: var(--ink-3);
+}
+.text-input:focus-visible {
+  outline: 1.5px solid var(--ink-3);
+  outline-offset: -1.5px;
+}
+.key-off .key-label {
+  color: var(--ink-3);
+}
+.key-off .note {
+  display: block;
+  margin-top: 4px;
+}
+.edit-progress,
+.edit-result {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 12px;
+  background: var(--surface);
+  border-radius: 10px;
+  animation: in 0.2s ease-out;
+}
+.edit-line {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.edit-bar {
+  height: 4px;
+  border-radius: 2px;
+  background: var(--track);
+  overflow: hidden;
+}
+.edit-bar span {
+  display: block;
+  height: 100%;
+  background: var(--ink-2);
+  transition: width 0.3s ease-out;
+}
+
+/* ---------- notes window ---------- */
+.notes {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+}
+.notes-bar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 4px 6px 4px 12px;
+  border-bottom: 1px solid var(--line);
+}
+.notes-bar .note {
+  flex: 1;
+}
+.notes-bar .icon-btn {
+  font-size: 12px;
+  font-weight: 600;
+}
+.notes-text {
+  flex: 1;
+  min-height: 0;
+  padding: 12px 14px;
+  border: 0;
+  resize: none;
+  background: var(--bg);
+  color: var(--ink);
+  font-family: var(--ui);
+  line-height: 1.45;
+  user-select: text;
+  outline: none;
+}
+.notes-text::placeholder {
+  color: var(--ink-3);
+}

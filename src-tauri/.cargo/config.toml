@@ -1,7 +1,8 @@
-# whisper.cpp (automatic subtitles): use the bindings that ship with the
-# crate, and build for any PC with AVX2 rather than for the build machine.
+# whisper.cpp (automatic subtitles): build for any PC with AVX2 rather than
+# for the build machine. Its Rust bindings are generated with LLVM's libclang
+# (set LIBCLANG_PATH if it isn't found): the ones bundled with the crate are
+# for Linux and don't compile for Windows.
 [env]
-WHISPER_DONT_GENERATE_BINDINGS = "1"
 GGML_NATIVE = "OFF"
 GGML_AVX = "ON"
 GGML_AVX2 = "ON"

@@ -5,9 +5,13 @@ import "@fontsource/martian-mono/400.css";
 import "@fontsource/martian-mono/600.css";
 import "./styles.css";
 import App from "./App";
+import Notes from "./Notes";
 
 // Block the browser context menu / reload shortcuts so it feels like a native app.
-window.addEventListener("contextmenu", (e) => e.preventDefault());
+window.addEventListener("contextmenu", (e) => {
+  // Text boxes keep their menu (cut, copy, paste).
+  if (!(e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLInputElement)) e.preventDefault();
+});
 window.addEventListener("keydown", (e) => {
   if (e.key === "F5" || (e.ctrlKey && e.key.toLowerCase() === "r")) e.preventDefault();
 });
@@ -19,4 +23,8 @@ window.addEventListener("keydown", (e) => {
 }, true);
 window.addEventListener("pointerdown", () => delete document.documentElement.dataset.keyboard, true);
 
-render(() => <App />, document.getElementById("root")!);
+// The notes window loads the same page with ?view=notes.
+const notes =
+  new URLSearchParams(window.location.search).get("view") === "notes" ||
+  (window as { __REKKO_VIEW?: string }).__REKKO_VIEW === "notes";
+render(() => (notes ? <Notes /> : <App />), document.getElementById("root")!);

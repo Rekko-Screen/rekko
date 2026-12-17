@@ -9,10 +9,12 @@ import type {
   CameraOptions,
   CameraPosition,
   CameraSize,
+  Effects,
   EncoderPref,
   FormatStatus,
   RecordOptions,
   Resolution,
+  ShortcutAction,
   SourceSel,
   Sources,
   VideoFormat,
@@ -98,6 +100,8 @@ export type Prefs = {
   removeSilences: boolean;
   /** Subtitles from your voice, written into the video. */
   subtitles: boolean;
+  /** Language spoken in the recordings ("auto" lets the speech model find it). */
+  subtitleLanguage: SubtitleLanguage;
   /** An intro and an outro with your logo and name. */
   intro: boolean;
   introName: string;
@@ -108,6 +112,26 @@ export type Prefs = {
 };
 
 export type Theme = "dark" | "light" | "system";
+
+/** Languages the subtitles can be in (same list as the backend's). */
+export const SUBTITLE_LANGUAGES = [
+  ["auto", "Detect it"],
+  ["en", "English"],
+  ["fr", "French"],
+  ["es", "Spanish"],
+  ["de", "German"],
+  ["pt", "Portuguese"],
+  ["it", "Italian"],
+  ["nl", "Dutch"],
+  ["ar", "Arabic"],
+  ["zh", "Chinese"],
+  ["ja", "Japanese"],
+  ["ko", "Korean"],
+  ["ru", "Russian"],
+  ["hi", "Hindi"],
+  ["tr", "Turkish"],
+] as const;
+export type SubtitleLanguage = (typeof SUBTITLE_LANGUAGES)[number][0];
 
 /** How close the automatic zoom goes. */
 export const ZOOM_LEVELS = [1.5, 2, 2.5] as const;
@@ -127,7 +151,7 @@ export type ShortcutKey = (typeof SHORTCUT_KEYS)[number];
 
 /** True when any change made after recording is on (the video is processed when it stops). */
 export function editsAfterRecording(p: Prefs): boolean {
-  return p.mode === "screen" && (p.autoZoom || p.removeSilences || p.subtitles || p.intro || p.shortExport || p.cursorHighlight || p.keystrokes);
+  return p.mode === "screen" && (p.autoZoom || p.removeSilences || p.subtitles || p.intro || p.shortExport || p.keystrokes || p.redo || p.chapters);
 }
 
 /** Countdown choices before recording, in seconds; 0 is off. */
@@ -184,6 +208,7 @@ export const DEFAULT_PREFS: Prefs = {
   zoomLevel: 2,
   removeSilences: false,
   subtitles: false,
+  subtitleLanguage: "auto",
   intro: false,
   introName: "",
   introLogo: "",
@@ -302,6 +327,7 @@ export function normalizePrefs(raw: unknown): Prefs {
     zoomLevel: oneOf(o.zoomLevel, ZOOM_LEVELS, d.zoomLevel),
     removeSilences: bool(o.removeSilences, d.removeSilences),
     subtitles: bool(o.subtitles, d.subtitles),
+    subtitleLanguage: oneOf(o.subtitleLanguage, SUBTITLE_LANGUAGES.map(([c]) => c), d.subtitleLanguage),
     intro: bool(o.intro, d.intro),
     introName: str(o.introName, d.introName).slice(0, 60),
     introLogo: str(o.introLogo, d.introLogo),
@@ -332,7 +358,7 @@ export function activeShortcuts(p: Prefs): Record<ShortcutAction, string | null>
   };
 }
 
-export type ShortcutAction = "record" | "screenshot" | "draw" | "layout" | "chapter" | "redo" | "notes";
+export type { ShortcutAction };
 
 /** The shortcut setting of an action. */
 export const SHORTCUT_OF: Record<ShortcutAction, ShortcutKey> = {
@@ -493,6 +519,28 @@ export function recordOptions(p: Prefs, source: SourceSel | null, cameras: numbe
     gpu_known_bad: p.gpuBad,
     video_format: usableFormat(p.videoFormat, DEFAULT_PREFS.videoFormat, formats),
     audio_format: usableFormat(p.audioFormat, DEFAULT_PREFS.audioFormat, formats),
+    effects: audio ? undefined : effectsOf(p),
+  };
+}
+
+/** The effects switched on in Settings, for a screen recording. */
+export function effectsOf(p: Prefs): Effects {
+  return {
+    cursorHighlight: p.cursorHighlight,
+    keystrokes: p.keystrokes,
+    drawing: p.drawing,
+    layouts: p.layouts,
+    chapters: p.chapters,
+    redo: p.redo,
+    autoZoom: p.autoZoom,
+    zoomLevel: p.zoomLevel,
+    removeSilences: p.removeSilences,
+    subtitles: p.subtitles,
+    subtitleLanguage: p.subtitleLanguage,
+    intro: p.intro,
+    introName: p.introName.trim(),
+    introLogo: p.introLogo,
+    shortExport: p.shortExport,
   };
 }
 

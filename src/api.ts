@@ -79,6 +79,27 @@ export type RecordOptions = {
   audio_format: AudioFormat;
   /** Get ready but write nothing until the countdown reaches zero. */
   armed?: boolean;
+  /** Effects turned on in Settings (all off when missing). */
+  effects?: Effects;
+};
+
+/** The effects of a recording, as Settings has them (see the Rust `Effects`). */
+export type Effects = {
+  cursorHighlight: boolean;
+  keystrokes: boolean;
+  drawing: boolean;
+  layouts: boolean;
+  chapters: boolean;
+  redo: boolean;
+  autoZoom: boolean;
+  zoomLevel: number;
+  removeSilences: boolean;
+  subtitles: boolean;
+  subtitleLanguage: string;
+  intro: boolean;
+  introName: string;
+  introLogo: string;
+  shortExport: boolean;
 };
 
 export type StartInfo = { path: string; devices: AudioDevices; camera: string | null; encoder: "gpu" | "cpu" };
@@ -86,7 +107,8 @@ export type StartInfo = { path: string; devices: AudioDevices; camera: string | 
 export type Shot = { path: string; width: number; height: number; size_bytes: number };
 export type DefaultDirs = { video: string; audio: string; screenshot: string };
 export type ShortcutResult = { ok: boolean; error: string | null };
-export type ShortcutsResult = { record: ShortcutResult; screenshot: ShortcutResult };
+export type ShortcutAction = "record" | "screenshot" | "draw" | "layout" | "chapter" | "redo" | "notes";
+export type ShortcutsResult = Partial<Record<ShortcutAction, ShortcutResult>>;
 
 export type Finished = {
   path: string;
@@ -98,7 +120,30 @@ export type Finished = {
   height: number;
   encoder: "gpu" | "cpu";
   gpu_failed: boolean;
+  /** The video is edited next: "post-progress" and then "post-done" follow. */
+  editing?: boolean;
 };
+
+/** What the editing after a recording made. */
+export type Edited = {
+  path: string;
+  /** The video itself was changed (not only a chapter list written). */
+  edited: boolean;
+  sizeBytes: number;
+  durationMs: number;
+  shortPath: string | null;
+  /** Chapter list for a YouTube description. */
+  chapters: string | null;
+  chaptersPath: string | null;
+  subtitlesPath: string | null;
+  /** What didn't work while the rest did. */
+  warnings: string[];
+};
+export type PostProgress = { path: string; label: string; percent: number };
+export type PostDone = { path: string; result: Edited | null; error: string | null };
+export type ModelStatus = { ready: boolean; downloading: boolean; supported: boolean };
+export type ModelProgress = { done: number; total: number };
+export type ModelDone = { ok: boolean; error: string | null };
 
 export type Status = {
   state: "idle" | "starting" | "recording" | "ended";
@@ -166,7 +211,17 @@ async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> 
 export const api = {
   appInfo: () => call<AppInfo>("app_info"),
   defaultDirs: () => call<DefaultDirs>("default_dirs"),
-  setShortcuts: (record: string | null, screenshot: string | null) => call<ShortcutsResult>("set_shortcuts", { record, screenshot }),
+  /** Registers the shortcuts (null frees an action's keys). */
+  setShortcuts: (shortcuts: Record<ShortcutAction, string | null>) => call<ShortcutsResult>("set_shortcuts", { shortcuts }),
+  /** Shows or hides the notes window (hidden from recordings). */
+  openNotes: () => call<void>("open_notes"),
+  subtitleModelStatus: () => call<ModelStatus>("subtitle_model_status"),
+  /** Downloads the speech model. Progress: "model-progress", then "model-done". */
+  downloadSubtitleModel: () => call<void>("download_subtitle_model"),
+  cancelModelDownload: () => call<void>("cancel_model_download"),
+  /** Stops the editing after a recording; the recording stays as recorded. */
+  cancelEditing: () => call<void>("cancel_editing"),
+  setCameraBlur: (on: boolean) => call<void>("set_camera_blur", { on }),
   listCameras: () => call<CameraInfo[]>("list_cameras"),
   /** Shows the live camera bubble on screen, or hides it (null). */
   cameraBubble: (options: BubbleOptions | null) => call<void>("set_camera_bubble", { options }),

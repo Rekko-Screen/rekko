@@ -685,3 +685,170 @@ mod tests {
         assert_eq!((x, d), (0, 100));
     }
 }
+
+/// The whole editing pass on a real file: written with Media Foundation,
+/// edited, read back. Runs on Windows only (the CI builds there).
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::*;
+    use crate::mf_writer::pattern_frame;
+
+    /// `CANCEL` is shared: these tests take turns.
+    static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    const W: u32 = 640;
+    const H: u32 = 360;
+    const FPS: u32 = 30;
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("rekko-post-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    /// Records `secs` seconds of a moving pattern, with a tone where `loud`.
+    fn record(path: &Path, secs: u32, loud: impl Fn(f64) -> bool) -> WriterConfig {
+        crate::recorder::ensure_com();
+        mf_writer::mf_startup().unwrap();
+        let cfg = WriterConfig {
+            width: W,
+            height: H,
+            fps: FPS,
+            bitrate: 2_000_000,
+            audio: true,
+            video: true,
+            hardware: false,
+            encoding: VideoFormat::Mp4.encoding(),
+        };
+        let mut w = Mp4Writer::create(path, &cfg).expect("Media Foundation can write an MP4");
+        let per = (AUDIO_RATE / FPS) as usize;
+        let mut n: u64 = 0;
+        for i in 0..secs * FPS {
+            w.write_video(&pattern_frame(W, H, i).unwrap(), i as i64 * HNS_PER_SEC / FPS as i64).unwrap();
+            let on = loud(i as f64 / FPS as f64);
+            let mut pcm = Vec::with_capacity(per * 4);
+            for _ in 0..per {
+                let s = if on { ((n as f64 * 440.0 * std::f64::consts::TAU / AUDIO_RATE as f64).sin() * 9000.0) as i16 } else { 0 };
+                n += 1;
+                pcm.extend_from_slice(&s.to_le_bytes());
+                pcm.extend_from_slice(&s.to_le_bytes());
+            }
+            w.write_audio(&pcm).unwrap();
+        }
+        w.finish(None).unwrap();
+        cfg
+    }
+
+    fn job(path: &Path, config: WriterConfig, log: EventLog, effects: Effects, dir: &Path) -> Job {
+        Job {
+            path: path.to_path_buf(),
+            config,
+            duration_ms: mf_writer::duration_ms(path).unwrap(),
+            log,
+            effects,
+            data_dir: dir.to_path_buf(),
+            exe: std::env::current_exe().unwrap(),
+        }
+    }
+
+    fn frames(path: &Path, w: usize, h: usize) -> usize {
+        let mut v = VideoIn::open(path, w, h).unwrap();
+        let mut buf = Vec::new();
+        let mut n = 0;
+        while v.next(&mut buf).unwrap().is_some() {
+            assert_eq!(buf.len(), w * h * 3 / 2);
+            n += 1;
+        }
+        n
+    }
+
+    #[test]
+    fn edits_a_real_recording() {
+        let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = temp_dir("full");
+        let path = dir.join("Take.mp4");
+        // Sound, 4 s of silence, sound.
+        let config = record(&path, 8, |t| !(2.0..6.0).contains(&t));
+        let before = mf_writer::duration_ms(&path).unwrap();
+        assert!((7900..=8100).contains(&before), "recorded {before} ms");
+
+        let mut log = EventLog::default();
+        log.click(1000, 0.3, 0.4, false);
+        log.typing(7000, 0.6, 0.5);
+        log.shortcut(7200, "Ctrl+S".into());
+        for t in (0..8000).step_by(100) {
+            log.mouse(t, 0.2 + t as f32 / 20000.0, 0.5);
+        }
+        log.chapters = vec![0, 6500];
+        let effects = Effects {
+            auto_zoom: true,
+            zoom_level: 2.0,
+            remove_silences: true,
+            keystrokes: true,
+            intro: true,
+            intro_name: "Rekko test".into(),
+            short_export: true,
+            chapters: true,
+            ..Effects::default()
+        };
+        let mut steps = Vec::new();
+        let out = run(job(&path, config, log, effects, &dir), |label, pct| steps.push((label.to_string(), pct))).unwrap();
+
+        assert!(out.edited, "{out:?}");
+        assert!(out.warnings.is_empty(), "{:?}", out.warnings);
+        assert!(!steps.is_empty() && steps.iter().all(|s| s.1 <= 100), "{steps:?}");
+        // About 3.5 s of silence cut, 2 × 2.5 s of intro and outro added.
+        let after = mf_writer::duration_ms(&path).unwrap();
+        assert!((8500..=11000).contains(&after), "edited video is {after} ms");
+        assert!(after.abs_diff(out.duration_ms) < 200, "{after} vs {}", out.duration_ms);
+        let n = frames(&path, W as usize, H as usize);
+        assert!(n as u64 >= after * FPS as u64 / 1000 * 9 / 10, "{n} frames for {after} ms");
+        assert!(mf_reader::for_each_audio(&path, |_, _| Ok(())).unwrap(), "the sound is kept");
+
+        let chapters = out.chapters.as_deref().unwrap();
+        assert!(chapters.starts_with("0:00"), "{chapters}");
+        assert_eq!(chapters.lines().count(), 2, "{chapters}");
+        assert!(Path::new(out.chapters_path.as_deref().unwrap()).exists());
+
+        let short = PathBuf::from(out.short_path.as_deref().unwrap());
+        let (sw, sh) = short_size(H as usize);
+        assert!(sh > sw);
+        assert!(frames(&short, sw, sh) > 0);
+        let short_ms = mf_writer::duration_ms(&short).unwrap();
+        assert!(short_ms.abs_diff(after) < 300, "short {short_ms} ms, video {after} ms");
+
+        // Nothing half-made is left behind.
+        let left: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.contains(".editing"))
+            .collect();
+        assert!(left.is_empty(), "{left:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn stopping_keeps_the_recording_as_it_was() {
+        let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = temp_dir("cancel");
+        let path = dir.join("Take.mp4");
+        let config = record(&path, 3, |_| true);
+        let size = std::fs::metadata(&path).unwrap().len();
+        let effects = Effects { auto_zoom: true, short_export: true, ..Effects::default() };
+        let mut log = EventLog::default();
+        log.click(500, 0.5, 0.5, false);
+        let r = run(job(&path, config, log, effects, &dir), |_, pct| {
+            if pct >= 20 {
+                CANCEL.store(true, Ordering::Relaxed);
+            }
+        });
+        assert_eq!(r.unwrap_err(), CANCELLED);
+        assert_eq!(std::fs::metadata(&path).unwrap().len(), size);
+        assert!(mf_writer::duration_ms(&path).is_some());
+        let others: Vec<_> = std::fs::read_dir(&dir).unwrap().filter_map(|e| e.ok()).map(|e| e.file_name()).collect();
+        assert_eq!(others.len(), 1, "{others:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

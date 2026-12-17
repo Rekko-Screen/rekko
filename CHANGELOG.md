@@ -4,6 +4,38 @@ All notable changes to Rekko are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [0.11.0] - 2026-12-17
+
+Download `Rekko_0.11.0_x64_Setup.exe` (installer) or `Rekko_0.11.0_x64_portable.zip` (unzip and
+run `Rekko.exe`, no installation). Windows 10 1903+ or Windows 11 (64-bit) with WebView2.
+
+Every new feature is off until you turn it on in Settings, and each has its own switch.
+
+### Added
+- **During the recording** (Settings → Effects):
+  - **Highlighted cursor:** a soft halo around the pointer and a ripple on each click.
+  - **Keystrokes:** the shortcuts you press show at the bottom of the video.
+  - **Drawing:** a hotkey turns on a pen, circle and arrow layer over the screen.
+  - **Layouts:** a hotkey switches between screen, camera and side by side while you record.
+  - **Chapters:** a hotkey marks a chapter; Rekko writes a YouTube chapter list next to the video.
+  - **Redo last sentence:** press its hotkey and say the sentence again; the first try is cut
+    out after the recording.
+  - **Notes window:** a window for your notes that the recording doesn't show.
+- **After the recording** (Settings → Editing), with progress on the take and a Stop button:
+  - **Automatic zoom** on clicks and typing, at 1.5×, 2× or 2.5×.
+  - **Remove silences:** pauses longer than a second are cut short.
+  - **Automatic subtitles** burned into the video, in 14 languages or detected. The speech
+    model (about 150 MB) downloads the first time you turn them on.
+  - **Intro and outro** with your logo and name.
+  - **Shorts copy:** a vertical 9:16 version that follows the mouse.
+- **Camera background blur** (Settings → Camera).
+- **Light and dark theme**, or the same as Windows, with a toggle next to Settings.
+- Seven hotkeys in Settings → Shortcuts; a hotkey stays off while its feature is off.
+
+### Changed
+- Microphone, system sound and camera are off every time Rekko starts.
+- The original recording is kept as it was if editing fails or you stop it.
+
 ## [0.10.3] - 2026-12-17
 
 ### Fixed

@@ -1,4 +1,4 @@
-import { For, Show, createEffect, createMemo, createSignal, onCleanup, onMount, type JSX } from "solid-js";
+import { For, Show, createEffect, createMemo, createSignal, on, onCleanup, onMount, type JSX } from "solid-js";
 import { createStore } from "solid-js/store";
 import { Dynamic } from "solid-js/web";
 import { listen } from "@tauri-apps/api/event";
@@ -16,8 +16,12 @@ import {
   type AudioFormat,
   type BubbleOptions,
   type CameraInfo,
+  type Edited,
   type Finished,
   type FormatStatus,
+  type ModelStatus,
+  type PostDone,
+  type PostProgress,
   type Latest,
   type Recording,
   type Resolution,
@@ -35,7 +39,13 @@ import {
   DEFAULT_PREFS,
   PREFS_KEY,
   RESOLUTIONS,
+  SHORTCUT_KEYS,
+  SHORTCUT_NAMES,
+  SHORTCUT_OF,
+  SUBTITLE_LANGUAGES,
   VIDEO_FORMATS,
+  ZOOM_LEVELS,
+  activeShortcuts,
   areaLabel,
   availability,
   bubbleOptions,
@@ -49,14 +59,18 @@ import {
   recordOptions,
   resetPrefs,
   resolutionLabel,
+  shortcutClash,
   usableFormat,
   screenshotSource,
   sourceExists,
   type Prefs,
+  type ShortcutAction,
+  type ShortcutKey,
   type ShotKind,
+  type SubtitleLanguage,
 } from "./model.ts";
 import { allSelected, prune, selectAll, selectedPaths, toggle as toggleSelected } from "./selection.ts";
-import { DEFAULT_SHORTCUTS, conflict, fromKeyPress } from "./shortcuts.ts";
+import { DEFAULT_SHORTCUTS, fromKeyPress } from "./shortcuts.ts";
 import { tabKeyTarget, tabSlug } from "./tabs.ts";
 
 /** Shown in a popup when the user turns the camera on. */
@@ -81,6 +95,21 @@ function loadPrefs(): Prefs {
 
 /** The last thing saved: a recording or a screenshot. */
 type LastItem = { kind: "take"; take: Finished } | { kind: "shot"; shot: Shot };
+
+/** The editing of one recording: running (a step and its percent), then done. */
+type EditState = { label: string; percent: number } | { done: true; result: Edited | null; error: string | null };
+
+/** The action of each shortcut setting. */
+const ACTION_OF = Object.fromEntries(Object.entries(SHORTCUT_OF).map(([a, k]) => [k, a])) as Record<ShortcutKey, ShortcutAction>;
+
+/** Where to switch on the feature a shortcut belongs to, when it is off. */
+const SHORTCUT_NEEDS: Partial<Record<ShortcutKey, string>> = {
+  drawShortcut: "Draw on the screen",
+  layoutShortcut: "Switch the layout",
+  chapterShortcut: "Chapters",
+  redoShortcut: "Redo the last sentence",
+  notesShortcut: "Notes window",
+};
 
 /* ---------- icons (1.6px strokes, 20px box) ---------- */
 
@@ -227,6 +256,39 @@ const IconKeys = () => (
   <Icon>
     <rect x="2.5" y="5" width="15" height="10" rx="1.5" />
     <path d="M5.5 8h1M9.5 8h1M13.5 8h1M7 12h6" />
+  </Icon>
+);
+/** Sparkles: the Effects tab. */
+const IconSparkle = () => (
+  <Icon>
+    <path d="M8 3.5l1.3 3.7 3.7 1.3-3.7 1.3L8 13.5l-1.3-3.7-3.7-1.3 3.7-1.3z" />
+    <path d="M14.5 11.5l.6 1.7 1.7.6-1.7.6-.6 1.7-.6-1.7-1.7-.6 1.7-.6z" />
+  </Icon>
+);
+/** Scissors: the Editing tab. */
+const IconScissors = () => (
+  <Icon>
+    <circle cx="5.5" cy="6" r="2.5" />
+    <circle cx="5.5" cy="14" r="2.5" />
+    <path d="M7.6 7.4l9.4 7.1M7.6 12.6L17 5.5" />
+  </Icon>
+);
+const IconSun = () => (
+  <Icon>
+    <circle cx="10" cy="10" r="3.2" />
+    <path d="M10 2.5v1.6M10 15.9v1.6M2.5 10h1.6M15.9 10h1.6M4.7 4.7l1.1 1.1M14.2 14.2l1.1 1.1M4.7 15.3l1.1-1.1M14.2 5.8l1.1-1.1" />
+  </Icon>
+);
+const IconMoon = () => (
+  <Icon>
+    <path d="M16 12.2A6.5 6.5 0 0 1 7.8 4a6.5 6.5 0 1 0 8.2 8.2z" />
+  </Icon>
+);
+/** A sheet with lines: the notes window. */
+const IconNotes = () => (
+  <Icon>
+    <rect x="4" y="2.5" width="12" height="15" rx="1.5" />
+    <path d="M7 7h6M7 10h6M7 13h4" />
   </Icon>
 );
 /** An "i" in a circle: the About tab. */
@@ -383,12 +445,14 @@ function ShortcutField(props: {
 }
 
 /** The Settings tabs, in order. Each names one Section. */
-const SETTINGS_TABS = ["Recording", "Audio", "Camera", "Shortcuts", "Save to", "About"];
+const SETTINGS_TABS = ["Recording", "Audio", "Camera", "Effects", "Editing", "Shortcuts", "Save to", "About"];
 /** Each tab shows only its icon; the title is its tooltip and accessible name. */
 const TAB_ICONS: Record<string, () => JSX.Element> = {
   Recording: IconScreen,
   Audio: IconMic,
   Camera: IconCamera,
+  Effects: IconSparkle,
+  Editing: IconScissors,
   Shortcuts: IconKeys,
   "Save to": IconFolder,
   About: IconInfo,
@@ -597,7 +661,44 @@ export default function App() {
   const [cameras, setCameras] = createSignal<CameraInfo[] | null>(null);
   const [shooting, setShooting] = createSignal(false);
   const [toast, setToast] = createSignal<string | null>(null);
-  const [shortcutErr, setShortcutErr] = createSignal<{ record: string | null; screenshot: string | null }>({ record: null, screenshot: null });
+  const [shortcutErr, setShortcutErr] = createSignal<Partial<Record<ShortcutAction, string | null>>>({});
+  /** The editing after each recording, by file: its progress, then what it made. */
+  const [edits, setEdits] = createStore<Record<string, EditState>>({});
+  /** The editing of the last recording, if any. */
+  const lastEdit = () => {
+    const l = last();
+    return l?.kind === "take" ? (edits[l.take.path] ?? null) : null;
+  };
+  const editingNow = (l: LastItem) => l.kind === "take" && !!edits[l.take.path] && !("done" in edits[l.take.path]);
+  /** One line on what the editing changed. */
+  function editSummary(r: Edited): string {
+    const made: string[] = [];
+    if (r.edited) made.push("Video edited");
+    if (r.subtitlesPath) made.push("subtitles added");
+    if (r.shortPath) made.push("Short saved");
+    if (r.chaptersPath) made.push("chapter list saved");
+    const line = made.join(", ");
+    return line ? line.charAt(0).toUpperCase() + line.slice(1) + "." : "Nothing needed changing.";
+  }
+  async function copyChapters(text: string) {
+    try {
+      await navigator.clipboard.writeText(text);
+      flash("Chapters copied. Paste them in the YouTube description.");
+    } catch {
+      setError("Couldn't copy the chapters.");
+    }
+  }
+  /** A recording is being edited (or waits for it). */
+  const editing = () => Object.values(edits).some((e) => !("done" in e));
+  /** The speech model for subtitles. */
+  const [model, setModel] = createSignal<ModelStatus & { done: number; total: number; error: string | null }>({
+    ready: false,
+    downloading: false,
+    supported: true,
+    done: 0,
+    total: 0,
+    error: null,
+  });
   const [error, setError] = createSignal<string | null>(null);
   const [notice, setNotice] = createSignal<string | null>(null);
   const [paused, setPaused] = createSignal(false);
@@ -719,7 +820,7 @@ export default function App() {
   // Automatic updates: install as soon as Rekko isn't recording. One try per launch.
   let autoTried = false;
   createEffect(() => {
-    if (!prefs.autoUpdate || !newVersion() || phase() !== "idle" || autoTried) return;
+    if (!prefs.autoUpdate || !newVersion() || phase() !== "idle" || editing() || autoTried) return;
     autoTried = true;
     void installUpdate();
   });
@@ -846,13 +947,27 @@ export default function App() {
 
   /** Registers the global shortcuts from the settings (null = turn off). */
   async function applyShortcuts(off = false) {
+    const keys = activeShortcuts(prefs);
+    if (off) for (const a of Object.keys(keys) as ShortcutAction[]) keys[a] = null;
     try {
-      const r = await api.setShortcuts(off ? null : prefs.recordShortcut, off ? null : prefs.screenshotShortcut);
-      if (!off) setShortcutErr({ record: r.record.error, screenshot: r.screenshot.error });
+      const r = await api.setShortcuts(keys);
+      if (!off) {
+        const errs: Partial<Record<ShortcutAction, string | null>> = {};
+        for (const a of Object.keys(r) as ShortcutAction[]) errs[a] = r[a]?.error ?? null;
+        setShortcutErr(errs);
+      }
     } catch (e) {
-      if (!off) setShortcutErr({ record: (e as Error).message, screenshot: null });
+      if (!off) setShortcutErr({ record: (e as Error).message });
     }
   }
+  // A feature switched on or off takes or frees its shortcut.
+  createEffect(
+    on(
+      () => JSON.stringify(activeShortcuts(prefs)),
+      () => void applyShortcuts(),
+      { defer: true },
+    ),
+  );
 
   /** Puts every setting back to its default, after asking once. */
   async function resetAll() {
@@ -867,19 +982,67 @@ export default function App() {
     const next = resetPrefs({ ...prefs }, dirs);
     setPrefs(next);
     localStorage.setItem(PREFS_KEY, JSON.stringify(prefs));
-    setShortcutErr({ record: null, screenshot: null });
+    setShortcutErr({});
     void applyShortcuts();
     void api.setExcludeFromCapture(prefs.hideSelf).catch(() => false);
   }
 
   /** Saves a new shortcut; returns why it can't be used, if so. */
-  function changeShortcut(which: "record" | "screenshot", value: string): string | null {
-    const other = which === "record" ? prefs.screenshotShortcut : prefs.recordShortcut;
-    const clash = conflict(value, other);
+  function changeShortcut(key: ShortcutKey, value: string): string | null {
+    const clash = shortcutClash(prefs, key, value);
     if (clash) return clash;
-    save(which === "record" ? "recordShortcut" : "screenshotShortcut", value);
+    save(key, value);
     return null;
   }
+
+  /** Subtitles need the speech model: fetch it the first time they are turned on. */
+  async function refreshModel() {
+    const st = await api.subtitleModelStatus().catch(() => null);
+    if (st) setModel((m) => ({ ...m, ...st }));
+  }
+  async function downloadModel() {
+    setModel((m) => ({ ...m, downloading: true, error: null, done: 0, total: 0 }));
+    try {
+      await api.downloadSubtitleModel();
+    } catch (e) {
+      setModel((m) => ({ ...m, downloading: false, error: (e as Error).message }));
+    }
+  }
+  function setSubtitles(on: boolean) {
+    save("subtitles", on);
+    if (on && !model().ready && !model().downloading) void downloadModel();
+  }
+  const modelNote = () => {
+    const m = model();
+    if (!m.supported) return "This processor can't run the speech model.";
+    if (m.ready) return "Speech model ready. It runs on this PC; nothing is sent online.";
+    if (m.downloading) {
+      const pct = m.total ? Math.floor((m.done * 100) / m.total) : 0;
+      return `Downloading the speech model… ${pct}%${m.total ? ` of ${formatBytes(m.total)}` : ""}`;
+    }
+    if (m.error) return `The speech model didn't download: ${m.error}`;
+    return "The speech model (about 150 MB) downloads once, the first time.";
+  };
+
+  /** Picks the logo shown in the intro and outro. */
+  async function pickLogo() {
+    const file = await openDialog({ title: "Pick your logo", filters: [{ name: "Pictures", extensions: ["png", "jpg", "jpeg"] }] });
+    if (typeof file === "string") save("introLogo", file);
+  }
+
+  /** The colours in use: "system" follows Windows. */
+  const darkQuery = window.matchMedia("(prefers-color-scheme: dark)");
+  const [systemDark, setSystemDark] = createSignal(darkQuery.matches);
+  const onScheme = (e: MediaQueryListEvent) => setSystemDark(e.matches);
+  darkQuery.addEventListener("change", onScheme);
+  onCleanup(() => darkQuery.removeEventListener("change", onScheme));
+  const theme = () => (prefs.theme === "system" ? (systemDark() ? "dark" : "light") : prefs.theme);
+  createEffect(() => {
+    document.documentElement.dataset.theme = theme();
+  });
+
+  // Camera background blur is read by the camera thread.
+  createEffect(() => void api.setCameraBlur(prefs.cameraBlur).catch(() => {}));
 
   let pollTimer: number | undefined;
   function startPolling() {
@@ -995,6 +1158,7 @@ export default function App() {
     try {
       const done = await api.stop();
       setLast({ kind: "take", take: done });
+      if (done.editing && !edits[done.path]) setEdits(done.path, { label: "Waiting to edit", percent: 0 });
       if (done.gpu_failed) save("gpuBad", true);
       const msg = reason ?? done.warning;
       if (msg) setNotice(msg);
@@ -1190,6 +1354,41 @@ export default function App() {
       if (position) save("cameraPosition", position);
     });
     onCleanup(unlistenBubble);
+    // Hotkeys of the live effects: a short word on what happened.
+    const unlistenDraw = await listen<boolean>("drawing", (e) =>
+      flash(e.payload ? "Drawing: 1 pen, 2 circle, 3 arrow. Esc when done." : "Drawing cleared"),
+    );
+    onCleanup(unlistenDraw);
+    const unlistenLayout = await listen<string>("layout", (e) => flash(`Layout: ${e.payload}`));
+    onCleanup(unlistenLayout);
+    const unlistenChapter = await listen("chapter", () => flash("Chapter added"));
+    onCleanup(unlistenChapter);
+    const unlistenRedo = await listen("redo", () => flash("Say it again: the last sentence will be cut"));
+    onCleanup(unlistenRedo);
+    // The editing after a recording.
+    const unlistenPost = await listen<PostProgress>("post-progress", (e) =>
+      setEdits(e.payload.path, { label: e.payload.label, percent: e.payload.percent }),
+    );
+    onCleanup(unlistenPost);
+    const unlistenPostDone = await listen<PostDone>("post-done", (e) => {
+      const { path, result, error } = e.payload;
+      setEdits(path, { done: true, result, error });
+      const l = last();
+      if (l?.kind === "take" && l.take.path === path && result?.edited) {
+        setLast({ kind: "take", take: { ...l.take, size_bytes: result.sizeBytes, duration_ms: result.durationMs } });
+      }
+    });
+    onCleanup(unlistenPostDone);
+    // The speech model download.
+    const unlistenModel = await listen<{ done: number; total: number }>("model-progress", (e) =>
+      setModel((m) => ({ ...m, downloading: true, done: e.payload.done, total: e.payload.total })),
+    );
+    onCleanup(unlistenModel);
+    const unlistenModelDone = await listen<{ ok: boolean; error: string | null }>("model-done", (e) => {
+      setModel((m) => ({ ...m, downloading: false, ready: e.payload.ok, error: e.payload.error }));
+    });
+    onCleanup(unlistenModelDone);
+    void refreshModel();
     const unlistenUpdate = await listen<number>("update-progress", (e) => setUpdating(e.payload));
     onCleanup(unlistenUpdate);
     // The countdown on the screen: keep the number on the record button in step.
@@ -1520,11 +1719,66 @@ export default function App() {
                 <button type="button" class="icon-btn" title="Show in folder" onClick={() => api.revealPath(lastPath(l())).catch((e) => setError(e.message))}>
                   <IconFolder />
                 </button>
-                <button type="button" class="icon-btn danger" title="Delete" onClick={() => void deleteLast()}>
+                <button
+                  type="button"
+                  class="icon-btn danger"
+                  title={editingNow(l()) ? "Available once the editing is over" : "Delete"}
+                  disabled={editingNow(l())}
+                  onClick={() => void deleteLast()}
+                >
                   <IconTrash />
                 </button>
               </div>
             )}
+          </Show>
+          <Show when={!busy() && lastEdit()}>
+            {(ed) => {
+              const st = ed();
+              return "done" in st ? (
+                <Show when={st.error || st.result}>
+                  <div class="edit-result" role="status">
+                    <Show when={st.error}>
+                      <small class="note bad">{st.error}</small>
+                    </Show>
+                    <Show when={st.result}>
+                      {(r) => (
+                        <>
+                          <small class="note">{editSummary(r())}</small>
+                          <For each={r().warnings}>{(w) => <small class="note bad">{w}</small>}</For>
+                          <div class="row-actions">
+                            <Show when={r().chapters}>
+                              <button type="button" class="btn" onClick={() => void copyChapters(r().chapters!)}>
+                                Copy chapters
+                              </button>
+                            </Show>
+                            <Show when={r().shortPath}>
+                              <button type="button" class="btn" onClick={() => api.openPath(r().shortPath!).catch((e) => setError(e.message))}>
+                                <IconPlay />
+                                Play the Short
+                              </button>
+                            </Show>
+                          </div>
+                        </>
+                      )}
+                    </Show>
+                  </div>
+                </Show>
+              ) : (
+                <div class="edit-progress" role="status">
+                  <div class="edit-line">
+                    <small class="note">
+                      {st.label}… {st.percent}%
+                    </small>
+                    <button type="button" class="link" onClick={() => api.cancelEditing().catch(() => {})}>
+                      Stop
+                    </button>
+                  </div>
+                  <div class="edit-bar">
+                    <span style={{ width: `${st.percent}%` }} />
+                  </div>
+                </div>
+              );
+            }}
           </Show>
 
           <footer class="foot">
@@ -1566,6 +1820,17 @@ export default function App() {
                   />
                 </Show>
               </span>
+              <button
+                type="button"
+                class="icon-btn"
+                title={theme() === "dark" ? "Light theme" : "Dark theme"}
+                aria-label={theme() === "dark" ? "Switch to the light theme" : "Switch to the dark theme"}
+                onClick={() => save("theme", theme() === "dark" ? "light" : "dark")}
+              >
+                <Show when={theme() === "dark"} fallback={<IconMoon />}>
+                  <IconSun />
+                </Show>
+              </button>
               <button type="button" class="icon-btn" title="Settings" disabled={busy()} onClick={() => setView("settings")}>
                 <IconGear />
               </button>
@@ -1858,36 +2123,196 @@ export default function App() {
               />
               <small class="note">Turn on Camera on the main screen to add it to screen recordings. Drag the camera circle to move it anywhere; picking a corner puts it back.</small>
             </div>
+            <ToggleRow
+              label="Blur the background"
+              note="Blurs what is behind you in the camera. Uses more of the processor."
+              checked={prefs.cameraBlur}
+              onChange={(v) => save("cameraBlur", v)}
+            />
           </Section>
 
           <Section title="Shortcuts">
-            <ShortcutField
-              label="Record"
-              value={prefs.recordShortcut}
-              error={shortcutErr().record}
-              isDefault={prefs.recordShortcut === DEFAULT_SHORTCUTS.record}
-              onCapture={(active) => void applyShortcuts(active)}
-              onChange={(v) => changeShortcut("record", v)}
-              onReset={() => {
-                const clash = changeShortcut("record", DEFAULT_SHORTCUTS.record);
-                if (clash) setShortcutErr((e) => ({ ...e, record: clash }));
-                else void applyShortcuts();
+            <For each={[...SHORTCUT_KEYS]}>
+              {(key) => {
+                const action = ACTION_OF[key];
+                const off = () => activeShortcuts(prefs)[action] === null;
+                return (
+                  <div classList={{ "key-off": off() }}>
+                    <ShortcutField
+                      label={SHORTCUT_NAMES[key]}
+                      value={prefs[key]}
+                      error={off() ? null : (shortcutErr()[action] ?? null)}
+                      isDefault={prefs[key] === DEFAULT_SHORTCUTS[action]}
+                      onCapture={(active) => void applyShortcuts(active)}
+                      onChange={(v) => changeShortcut(key, v)}
+                      onReset={() => {
+                        const clash = changeShortcut(key, DEFAULT_SHORTCUTS[action]);
+                        if (clash) setShortcutErr((e) => ({ ...e, [action]: clash }));
+                        else void applyShortcuts();
+                      }}
+                    />
+                    <Show when={off() && SHORTCUT_NEEDS[key]}>
+                      <small class="note">
+                        {key === "layoutShortcut" && prefs.layouts ? "Works in screen recordings." : `Off. Turn on "${SHORTCUT_NEEDS[key]}" in Effects to use it.`}
+                      </small>
+                    </Show>
+                  </div>
+                );
               }}
+            </For>
+            <small class="note">Click a box, then press the new keys. Esc cancels. They work in every app, while Rekko runs.</small>
+          </Section>
+
+          <Section title="Effects">
+            <span class="label">While recording</span>
+            <ToggleRow
+              label="Highlight the cursor"
+              note="A soft halo around the mouse and a ripple on every click."
+              checked={prefs.cursorHighlight}
+              onChange={(v) => save("cursorHighlight", v)}
             />
-            <ShortcutField
-              label="Screenshot"
-              value={prefs.screenshotShortcut}
-              error={shortcutErr().screenshot}
-              isDefault={prefs.screenshotShortcut === DEFAULT_SHORTCUTS.screenshot}
-              onCapture={(active) => void applyShortcuts(active)}
-              onChange={(v) => changeShortcut("screenshot", v)}
-              onReset={() => {
-                const clash = changeShortcut("screenshot", DEFAULT_SHORTCUTS.screenshot);
-                if (clash) setShortcutErr((e) => ({ ...e, screenshot: clash }));
-                else void applyShortcuts();
-              }}
+            <ToggleRow
+              label="Show keyboard shortcuts"
+              note="Shortcuts you press, like Ctrl+S, appear at the bottom of the video. Plain typing never shows."
+              checked={prefs.keystrokes}
+              onChange={(v) => save("keystrokes", v)}
             />
-            <small class="note">Click a box, then press the new keys. Esc cancels.</small>
+            <ToggleRow
+              label="Draw on the screen"
+              note={`Press ${prefs.drawShortcut} while recording to draw with a pen, circles or arrows. Esc clears it.`}
+              checked={prefs.drawing}
+              onChange={(v) => save("drawing", v)}
+            />
+            <ToggleRow
+              label="Switch the layout"
+              note={`Press ${prefs.layoutShortcut} to go from screen, to camera, to side by side. Needs the camera on.`}
+              checked={prefs.layouts}
+              onChange={(v) => save("layouts", v)}
+            />
+            <ToggleRow
+              label="Chapters"
+              note={`Press ${prefs.chapterShortcut} to start a chapter. A list for YouTube is saved next to the video.`}
+              checked={prefs.chapters}
+              onChange={(v) => save("chapters", v)}
+            />
+            <ToggleRow
+              label="Redo the last sentence"
+              note={`Slipped up? Press ${prefs.redoShortcut} and say it again. The sentence before is cut out.`}
+              checked={prefs.redo}
+              onChange={(v) => save("redo", v)}
+            />
+            <ToggleRow
+              label="Notes window"
+              note={`Your notes in a window you see but the recording doesn't. Open it with ${prefs.notesShortcut}.`}
+              checked={prefs.notes}
+              onChange={(v) => save("notes", v)}
+            />
+            <Show when={prefs.notes}>
+              <button type="button" class="btn" onClick={() => api.openNotes().catch((e) => setError(e.message))}>
+                <IconNotes />
+                Open notes
+              </button>
+            </Show>
+          </Section>
+
+          <Section title="Editing">
+            <span class="label">After recording</span>
+            <ToggleRow
+              label="Zoom on clicks and typing"
+              note="The video zooms in where you click and type, then back out."
+              checked={prefs.autoZoom}
+              onChange={(v) => save("autoZoom", v)}
+            />
+            <Show when={prefs.autoZoom}>
+              <Choice
+                label="Zoom level"
+                value={prefs.zoomLevel}
+                options={ZOOM_LEVELS.map((z) => ({ value: z, label: `${z}×` }))}
+                onChange={(v) => save("zoomLevel", v)}
+              />
+            </Show>
+            <ToggleRow
+              label="Remove silences"
+              note="Pauses where you say nothing and do nothing are cut out."
+              checked={prefs.removeSilences}
+              onChange={(v) => save("removeSilences", v)}
+            />
+            <ToggleRow
+              label="Subtitles"
+              note={modelNote()}
+              checked={prefs.subtitles}
+              disabled={!model().supported}
+              onChange={setSubtitles}
+            />
+            <Show when={prefs.subtitles && model().supported}>
+              <div class="field">
+                <label class="select">
+                  <select
+                    aria-label="Language you speak"
+                    value={prefs.subtitleLanguage}
+                    onChange={(e) => save("subtitleLanguage", e.currentTarget.value as SubtitleLanguage)}
+                  >
+                    <For each={[...SUBTITLE_LANGUAGES]}>{([code, name]) => <option value={code}>{name}</option>}</For>
+                  </select>
+                </label>
+                <Show when={model().downloading || (!model().ready && model().error)}>
+                  <div class="row-actions">
+                    <Show
+                      when={model().downloading}
+                      fallback={
+                        <button type="button" class="btn" onClick={() => void downloadModel()}>
+                          <IconDownload />
+                          Try again
+                        </button>
+                      }
+                    >
+                      <button type="button" class="btn" onClick={() => api.cancelModelDownload().catch(() => {})}>
+                        Stop download
+                      </button>
+                    </Show>
+                  </div>
+                </Show>
+              </div>
+            </Show>
+            <ToggleRow
+              label="Intro and outro"
+              note="A few seconds with your logo and name at the start and the end."
+              checked={prefs.intro}
+              onChange={(v) => save("intro", v)}
+            />
+            <Show when={prefs.intro}>
+              <div class="field">
+                <input
+                  class="text-input"
+                  type="text"
+                  maxLength={60}
+                  placeholder="Your name or channel"
+                  aria-label="Name shown in the intro"
+                  value={prefs.introName}
+                  onChange={(e) => save("introName", e.currentTarget.value.slice(0, 60))}
+                />
+                <div class="row-actions">
+                  <button type="button" class="btn" title={prefs.introLogo || undefined} onClick={() => void pickLogo()}>
+                    {prefs.introLogo ? fileName(prefs.introLogo) : "Pick a logo"}
+                  </button>
+                  <Show when={prefs.introLogo}>
+                    <button type="button" class="link" onClick={() => save("introLogo", "")}>
+                      Remove
+                    </button>
+                  </Show>
+                </div>
+                <Show when={!prefs.introName.trim() && !prefs.introLogo}>
+                  <small class="note">Add a name or a logo, or there is nothing to show.</small>
+                </Show>
+              </div>
+            </Show>
+            <ToggleRow
+              label="Shorts copy"
+              note="Also saves a vertical 9:16 video for Shorts, Reels and TikTok that follows your mouse."
+              checked={prefs.shortExport}
+              onChange={(v) => save("shortExport", v)}
+            />
+            <small class="note">Rekko edits the video after you stop. You can keep working, and the original stays if anything fails.</small>
           </Section>
 
           <Section title="Save to">
@@ -1930,6 +2355,19 @@ export default function App() {
               <button type="button" class="icon-btn" title="Rekko on GitHub" aria-label="Open Rekko on GitHub" onClick={() => api.openUrl(REPO_URL).catch((e) => setError(e.message))}>
                 <IconGitHub />
               </button>
+            </div>
+            <div class="field">
+              <span class="label">Theme</span>
+              <Choice
+                label="Theme"
+                value={prefs.theme}
+                options={[
+                  { value: "dark", label: "Dark" },
+                  { value: "light", label: "Light" },
+                  { value: "system", label: "Same as Windows" },
+                ]}
+                onChange={(v) => save("theme", v)}
+              />
             </div>
             <div class="field">
               <span class="label">Updates</span>
