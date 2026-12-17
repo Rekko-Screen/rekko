@@ -399,6 +399,9 @@ async fn start_recording(
     if state.session.lock().is_some() {
         return Err("Already recording".into());
     }
+    if update::INSTALLING.load(std::sync::atomic::Ordering::SeqCst) {
+        return Err("Rekko is installing its update and starts again in a moment.".into());
+    }
     let probe = state.gpu_probe.clone();
     let (session, info) = tauri::async_runtime::spawn_blocking(move || {
         // GPU or CPU encoder? Auto trusts the startup self-test and what the
@@ -434,8 +437,32 @@ async fn stop_recording(app: AppHandle) -> Result<Finished, StopError> {
     Ok(finished)
 }
 
+/// Editings waiting or running.
+#[cfg(windows)]
+static EDITS_PENDING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+/// The recording being edited now.
+#[cfg(windows)]
+static EDIT_RUNNING: Mutex<Option<String>> = Mutex::new(None);
+/// Waiting recordings whose editing was stopped before it began.
+#[cfg(windows)]
+static EDIT_SKIP: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// What is in progress and would be cut by closing Rekko (an update): a
+/// recording (with its countdown) or an editing. None when nothing is.
+#[cfg(windows)]
+pub(crate) fn busy_with(app: &AppHandle) -> Option<&'static str> {
+    if app.state::<AppState>().session.lock().is_some() {
+        Some("the recording")
+    } else if EDITS_PENDING.load(std::sync::atomic::Ordering::SeqCst) > 0 {
+        Some("the editing")
+    } else {
+        None
+    }
+}
+
 /// Starts the editing pass of a finished recording, when it needs one.
-/// Recordings are edited one at a time, in order.
+/// Recordings are edited one at a time, in order, while new ones can be
+/// recorded.
 #[cfg(windows)]
 fn queue_edit(app: &AppHandle, finished: &mut Finished) {
     use std::sync::mpsc::Sender;
@@ -459,6 +486,8 @@ fn queue_edit(app: &AppHandle, finished: &mut Finished) {
         data_dir,
         exe,
     };
+    use std::sync::atomic::Ordering;
+    EDITS_PENDING.fetch_add(1, Ordering::SeqCst);
     let mut queue = QUEUE.lock();
     let job = match queue.as_ref() {
         Some(q) => match q.send(job) {
@@ -479,13 +508,30 @@ fn queue_edit(app: &AppHandle, finished: &mut Finished) {
         }
         for job in rx {
             let path = job.path.to_string_lossy().into_owned();
-            let mut last = (String::new(), u32::MAX);
-            let result = post::run(job, |label, percent| {
-                if last.0 != label || last.1 != percent {
-                    last = (label.to_string(), percent);
-                    let _ = app.emit("post-progress", PostProgress { path: &path, label, percent });
+            let skipped = {
+                let mut skip = EDIT_SKIP.lock();
+                let at = skip.iter().position(|p| *p == path);
+                at.map(|i| skip.remove(i)).is_some() || post::CANCEL.load(Ordering::SeqCst)
+            };
+            let result = if skipped {
+                Err(post::CANCELLED.to_string())
+            } else {
+                {
+                    let mut running = EDIT_RUNNING.lock();
+                    post::STOP_JOB.store(false, Ordering::SeqCst);
+                    *running = Some(path.clone());
                 }
-            });
+                let mut last = (String::new(), u32::MAX);
+                let r = post::run(job, |label, percent| {
+                    if last.0 != label || last.1 != percent {
+                        last = (label.to_string(), percent);
+                        let _ = app.emit("post-progress", PostProgress { path: &path, label, percent });
+                    }
+                });
+                *EDIT_RUNNING.lock() = None;
+                r
+            };
+            EDITS_PENDING.fetch_sub(1, Ordering::SeqCst);
             let _ = app.emit("post-done", PostDone { path: &path, result: result.as_ref().ok(), error: result.as_ref().err() });
         }
     });
@@ -497,6 +543,7 @@ fn queue_edit(app: &AppHandle, finished: &mut Finished) {
         Err(e) => {
             log::warn!("couldn't start the editing: {e}");
             finished.editing = false;
+            EDITS_PENDING.fetch_sub(1, Ordering::SeqCst);
         }
     }
 }
@@ -517,11 +564,16 @@ struct PostDone<'a> {
     error: Option<&'a String>,
 }
 
-/// Stops the editing in progress; the recording stays as it was recorded.
+/// Stops the editing of `path` (the one in progress when None), whether it
+/// runs or waits; the recording stays as it was recorded.
 #[cfg(windows)]
 #[tauri::command]
-fn cancel_editing() {
-    post::CANCEL.store(true, std::sync::atomic::Ordering::SeqCst);
+fn cancel_editing(path: Option<String>) {
+    let running = EDIT_RUNNING.lock();
+    match path {
+        Some(p) if running.as_deref() != Some(p.as_str()) => EDIT_SKIP.lock().push(p),
+        _ => post::STOP_JOB.store(true, std::sync::atomic::Ordering::SeqCst),
+    }
 }
 
 /// What happens behind the person in the camera: nothing, blur, or removed
@@ -893,7 +945,8 @@ pub fn run() {
         open_path,
         open_url,
         update::check_update,
-        update::install_update,
+        update::download_update,
+        update::apply_update,
         reveal_path,
         open_log_folder,
         set_exclude_from_capture,
@@ -910,7 +963,8 @@ pub fn run() {
         open_path,
         open_url,
         update::check_update,
-        update::install_update,
+        update::download_update,
+        update::apply_update,
         reveal_path,
         open_log_folder,
         set_exclude_from_capture,

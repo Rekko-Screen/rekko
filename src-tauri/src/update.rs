@@ -5,8 +5,6 @@ use serde::{Deserialize, Serialize};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use tauri::{AppHandle, Emitter};
-#[cfg(windows)]
-use tauri::Manager;
 
 const LATEST: &str = "https://api.github.com/repos/toscani-tenekeu/rekko/releases/latest";
 const RELEASES: &str = "https://github.com/toscani-tenekeu/rekko/releases/";
@@ -86,36 +84,80 @@ pub async fn check_update() -> Result<Latest, String> {
     .map_err(|e| e.to_string())?
 }
 
-/// Downloads the newest version and installs it, then closes Rekko.
-/// An installed copy runs the new installer quietly (it restarts Rekko when
-/// done); a portable copy swaps its own exe for the new one and restarts.
+/// A downloaded update, waiting until nothing is in progress.
+struct Ready {
+    tag: String,
+    file: PathBuf,
+    installed: bool,
+}
+
+static READY: parking_lot::Mutex<Option<Ready>> = parking_lot::Mutex::new(None);
+/// Set once an update starts installing: no new recording from then on.
+pub static INSTALLING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Downloads the newest version without installing it, so it can be done
+/// during a recording. Progress: the "update-progress" event (percent).
 #[tauri::command]
-pub async fn install_update(app: AppHandle, latest: Latest) -> Result<(), String> {
-    #[cfg(windows)]
-    if app.state::<crate::AppState>().session.lock().is_some() {
-        return Err("Finish the recording first.".into());
+pub async fn download_update(app: AppHandle, latest: Latest) -> Result<(), String> {
+    if READY.lock().as_ref().is_some_and(|r| r.tag == latest.tag && r.file.is_file()) {
+        return Ok(());
     }
     let progress = app.clone();
-    tauri::async_runtime::spawn_blocking(move || {
+    let ready = tauri::async_runtime::spawn_blocking(move || {
         let on_progress = |pct: u32| {
             let _ = progress.emit("update-progress", pct);
         };
-        if installed() {
+        let installed = installed();
+        let file = if installed {
             let url = latest.setup.ok_or("This release has no installer.")?;
-            let setup = download(&url, "Rekko_Setup.exe", on_progress)?;
-            log::info!("update: running the installer for {}", latest.tag);
+            download(&url, "Rekko_Setup.exe", on_progress)?
+        } else {
+            let url = latest.portable.ok_or("This release has no portable zip.")?;
+            download(&url, "Rekko_portable.zip", on_progress)?
+        };
+        Ok::<_, String>(Ready { tag: latest.tag, file, installed })
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    log::info!("update: {} downloaded", ready.tag);
+    *READY.lock() = Some(ready);
+    Ok(())
+}
+
+/// Installs the downloaded update and closes Rekko, which starts again when
+/// it's done. Refused while anything is in progress (a recording, its
+/// countdown, an editing): the app asks again once all is over.
+/// An installed copy runs the new installer quietly; a portable copy swaps
+/// its own exe for the new one and restarts.
+#[tauri::command]
+pub async fn apply_update(app: AppHandle) -> Result<(), String> {
+    use std::sync::atomic::Ordering;
+    #[cfg(windows)]
+    if let Some(what) = crate::busy_with(&app) {
+        return Err(format!("Rekko will update once {what} is over."));
+    }
+    let ready = READY.lock().take().ok_or("No update is downloaded.")?;
+    INSTALLING.store(true, Ordering::SeqCst);
+    // A recording that started in the meantime wins.
+    #[cfg(windows)]
+    if let Some(what) = crate::busy_with(&app) {
+        INSTALLING.store(false, Ordering::SeqCst);
+        *READY.lock() = Some(ready);
+        return Err(format!("Rekko will update once {what} is over."));
+    }
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        if ready.installed {
+            log::info!("update: running the installer for {}", ready.tag);
             // /P: passive (progress only), /UPDATE: keep the user's shortcuts as
             // they are, /R: start Rekko again when done.
-            std::process::Command::new(&setup)
+            std::process::Command::new(&ready.file)
                 .args(["/P", "/UPDATE", "/R"])
                 .spawn()
                 .map_err(|e| format!("Couldn't start the installer: {e}"))?;
         } else {
-            let url = latest.portable.ok_or("This release has no portable zip.")?;
-            let zip = download(&url, "Rekko_portable.zip", on_progress)?;
             let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-            swap_exe(&zip, &exe)?;
-            log::info!("update: replaced {} with {}", exe.display(), latest.tag);
+            swap_exe(&ready.file, &exe)?;
+            log::info!("update: replaced {} with {}", exe.display(), ready.tag);
             std::process::Command::new(&exe)
                 .spawn()
                 .map_err(|e| format!("Updated, but couldn't restart Rekko: {e}"))?;
@@ -123,7 +165,12 @@ pub async fn install_update(app: AppHandle, latest: Latest) -> Result<(), String
         Ok::<_, String>(())
     })
     .await
-    .map_err(|e| e.to_string())??;
+    .map_err(|e| e.to_string())
+    .and_then(|r| r);
+    if let Err(e) = result {
+        INSTALLING.store(false, Ordering::SeqCst);
+        return Err(e);
+    }
     app.exit(0);
     Ok(())
 }

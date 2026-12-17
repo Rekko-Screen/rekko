@@ -29,6 +29,9 @@ use crate::zoom::{Actions, Focus, FollowTrack, View, ZoomTrack};
 
 /// Set to stop the editing in progress (the original is kept).
 pub static CANCEL: AtomicBool = AtomicBool::new(false);
+/// Stops the editing that runs now (only the queue resets it, before each
+/// job, so a stop asked for just as a job starts is never lost).
+pub static STOP_JOB: AtomicBool = AtomicBool::new(false);
 /// True while a recording is being edited.
 pub static BUSY: AtomicBool = AtomicBool::new(false);
 
@@ -63,10 +66,10 @@ pub struct Edited {
     pub warnings: Vec<String>,
 }
 
-const CANCELLED: &str = "Editing was stopped. The recording was kept as it was.";
+pub const CANCELLED: &str = "Editing was stopped. The recording was kept as it was.";
 
 fn cancelled() -> Result<(), String> {
-    if CANCEL.load(Ordering::Relaxed) {
+    if CANCEL.load(Ordering::Relaxed) || STOP_JOB.load(Ordering::Relaxed) {
         Err(CANCELLED.into())
     } else {
         Ok(())
