@@ -256,7 +256,15 @@ impl Live {
         }
     }
 
+    /// The camera shows the person alone (silhouette): the editing keeps
+    /// the portrait frame.
+    pub fn silhouette(&self) {
+        self.log.lock().silhouette = true;
+    }
+
     /// The camera picture as NV12, converted again only when it changed.
+    /// A silhouette is set on a dark backdrop (the full-camera layouts have
+    /// nothing else behind the person).
     pub fn camera_frame(&self, picture: &crate::camera::Picture, m: Matrix) -> Option<Arc<CamFrame>> {
         let mut cache = self.cam.lock();
         if let Some(c) = cache.as_ref() {
@@ -269,7 +277,14 @@ impl Live {
             return None;
         }
         let mut data = vec![0u8; w * h * 3 / 2];
-        crate::nv12::bgra_to_nv12(&picture.bgra, picture.width * 4, picture.width, picture.height, w, h, &mut data, m);
+        let flat;
+        let bgra = if picture.cutout {
+            flat = on_backdrop(&picture.bgra);
+            &flat
+        } else {
+            &picture.bgra
+        };
+        crate::nv12::bgra_to_nv12(bgra, picture.width * 4, picture.width, picture.height, w, h, &mut data, m);
         let frame = Arc::new(CamFrame { seq: picture.seq, data, w, h });
         *cache = Some(frame.clone());
         Some(frame)
@@ -531,4 +546,18 @@ fn source_origin(source: &SourceSel) -> Option<(i32, i32)> {
             }
         }
     }
+}
+
+/// A cut-out BGRA picture laid over a dark grey backdrop, made opaque.
+fn on_backdrop(bgra: &[u8]) -> Vec<u8> {
+    const BACK: [u32; 3] = [0x22, 0x1e, 0x1e];
+    let mut out = bgra.to_vec();
+    for p in out.chunks_exact_mut(4) {
+        let a = p[3] as u32;
+        for c in 0..3 {
+            p[c] = ((p[c] as u32 * a + BACK[c] * (255 - a) + 127) / 255) as u8;
+        }
+        p[3] = 255;
+    }
+    out
 }

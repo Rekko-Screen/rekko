@@ -120,10 +120,28 @@ pub struct Tile {
     alpha: Vec<u8>,
 }
 
+impl Tile {
+    /// The same picture in the silhouette's frame: a square with rounded top
+    /// corners and a straight bottom, instead of a circle.
+    pub fn portrait(mut self) -> Self {
+        self.alpha = portrait_alpha(self.d);
+        self
+    }
+}
+
 /// Builds a tile from a BGRA picture (`src` rows of `pitch` bytes). The
 /// centre square is used, scaled with a box filter; `mirror` flips it like a
 /// mirror, which is how people expect to see themselves.
+#[cfg(test)]
 pub fn build_tile(src: &[u8], pitch: usize, w: usize, h: usize, d: usize, m: Matrix, mirror: bool) -> Option<Tile> {
+    build_tile_with(src, pitch, w, h, d, m, mirror, false)
+}
+
+/// Builds a tile from a BGRA picture (`src` rows of `pitch` bytes), the
+/// centre square scaled with a box filter, `mirror`ed like a mirror. With `cutout` the picture's alpha is the person's
+/// outline (see `blur.rs`): only the person is drawn, in a portrait frame.
+#[allow(clippy::too_many_arguments)]
+pub fn build_tile_with(src: &[u8], pitch: usize, w: usize, h: usize, d: usize, m: Matrix, mirror: bool, cutout: bool) -> Option<Tile> {
     if w == 0 || h == 0 || d < 2 || d % 2 != 0 || pitch < w * 4 || src.len() < pitch * (h - 1) + w * 4 {
         return None;
     }
@@ -141,7 +159,7 @@ pub fn build_tile(src: &[u8], pitch: usize, w: usize, h: usize, d: usize, m: Mat
         let (y0, y1) = span(ty);
         for tx in 0..d {
             let (x0, x1) = span(if mirror { d - 1 - tx } else { tx });
-            let mut sum = [0u32; 3];
+            let mut sum = [0u32; 4];
             for sy in y0..y1 {
                 let row = (oy + sy) * pitch;
                 for sx in x0..x1 {
@@ -149,6 +167,7 @@ pub fn build_tile(src: &[u8], pitch: usize, w: usize, h: usize, d: usize, m: Mat
                     sum[0] += src[o] as u32;
                     sum[1] += src[o + 1] as u32;
                     sum[2] += src[o + 2] as u32;
+                    sum[3] += src[o + 3] as u32;
                 }
             }
             let n = ((y1 - y0) * (x1 - x0)) as u32;
@@ -156,13 +175,22 @@ pub fn build_tile(src: &[u8], pitch: usize, w: usize, h: usize, d: usize, m: Mat
             scaled[o] = ((sum[0] + n / 2) / n) as u8;
             scaled[o + 1] = ((sum[1] + n / 2) / n) as u8;
             scaled[o + 2] = ((sum[2] + n / 2) / n) as u8;
-            scaled[o + 3] = 255;
+            scaled[o + 3] = ((sum[3] + n / 2) / n) as u8;
         }
     }
 
     let mut nv12 = vec![0u8; d * d * 3 / 2];
     bgra_to_nv12(&scaled, d * 4, d, d, d, d, &mut nv12, m);
-    Some(Tile { d, nv12, alpha: circle_alpha(d) })
+    let alpha = if cutout {
+        let mut a = portrait_alpha(d);
+        for (v, px) in a.iter_mut().zip(scaled.chunks_exact(4)) {
+            *v = ((*v as u32 * px[3] as u32 + 127) / 255) as u8;
+        }
+        a
+    } else {
+        circle_alpha(d)
+    };
+    Some(Tile { d, nv12, alpha })
 }
 
 /// Builds a tile from an NV12 picture (`w × h`, e.g. a decoded camera
@@ -175,6 +203,30 @@ pub fn tile_from_nv12(src: &[u8], w: usize, h: usize, d: usize, mirror: bool) ->
     let mut canvas = crate::paint::Canvas::new(&mut nv12, d, d)?;
     canvas.draw_frame(src, w, h, crate::paint::cover_crop(w, h, d, d), 0, 0, d, d, mirror);
     Some(Tile { d, nv12, alpha: circle_alpha(d) })
+}
+
+/// The silhouette's frame, `d × d`: straight sides and bottom (so the
+/// shoulders end in a clean line, like a portrait), rounded top corners.
+/// About one pixel of soft edge.
+pub fn portrait_alpha(d: usize) -> Vec<u8> {
+    let r = (d as f64 / 6.0).max(1.0);
+    let mut alpha = vec![0u8; d * d];
+    for y in 0..d {
+        for x in 0..d {
+            let (px, py) = (x as f64 + 0.5, y as f64 + 0.5);
+            // Distance inside the rounded top corners, if in one.
+            let cx = if px < r { Some(r) } else if px > d as f64 - r { Some(d as f64 - r) } else { None };
+            let cover = match cx {
+                Some(cx) if py < r => {
+                    let (dx, dy) = (px - cx, py - r);
+                    (r - (dx * dx + dy * dy).sqrt() + 0.5).clamp(0.0, 1.0)
+                }
+                _ => 1.0,
+            };
+            alpha[y * d + x] = (cover * 255.0).round() as u8;
+        }
+    }
+    alpha
 }
 
 /// Anti-aliased circle: about one pixel of soft edge.
@@ -237,6 +289,23 @@ mod tests {
 
     fn solid(w: usize, h: usize, bgr: [u8; 3]) -> Vec<u8> {
         (0..w * h).flat_map(|_| [bgr[0], bgr[1], bgr[2], 255]).collect()
+    }
+
+    #[test]
+    fn silhouette_tile_shows_only_the_person_in_a_portrait() {
+        // Left half is the person (opaque), right half see-through.
+        let (w, h) = (32, 32);
+        let src: Vec<u8> = (0..w * h).flat_map(|i| [200, 100, 50, if i % w < w / 2 { 255 } else { 0 }]).collect();
+        let t = build_tile_with(&src, w * 4, w, h, 16, Matrix::Bt601, false, true).unwrap();
+        // Bottom corners stay square (portrait), top corners are rounded.
+        assert_eq!(t.alpha[15 * 16], 255, "bottom-left corner kept");
+        assert!(t.alpha[0] < 64, "top-left corner rounded away");
+        assert_eq!(t.alpha[15 * 16 + 15], 0, "background removed");
+        assert_eq!(t.alpha[8 * 16 + 3], 255, "person shown");
+        // Without the outline it is the usual circle.
+        let round = build_tile_with(&src, w * 4, w, h, 16, Matrix::Bt601, false, false).unwrap();
+        assert_eq!(round.alpha, circle_alpha(16));
+        assert_eq!(round.portrait().alpha, portrait_alpha(16));
     }
 
     #[test]

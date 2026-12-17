@@ -193,9 +193,13 @@ fn window_rect(hwnd: HWND) -> Option<RECT> {
     unsafe { GetWindowRect(hwnd, &mut r) }.ok().map(|_| r)
 }
 
-/// The cursor is on the round picture (not the see-through corners of its square).
+/// The cursor is on the round picture (not the see-through corners of its
+/// square). A silhouette can be grabbed anywhere in its square.
 fn on_circle(hwnd: HWND) -> bool {
     let (Some(p), Some(r)) = (cursor(), window_rect(hwnd)) else { return false };
+    if crate::blur::mode() == crate::blur::Background::Silhouette {
+        return p.x >= r.left && p.x < r.right && p.y >= r.top && p.y < r.bottom;
+    }
     let rad = (r.right - r.left) as f64 / 2.0;
     let (dx, dy) = (p.x as f64 - (r.left as f64 + rad), p.y as f64 - (r.top as f64 + rad));
     rad > 0.0 && dx * dx + dy * dy <= rad * rad
@@ -518,7 +522,7 @@ fn run(mut cam: Arc<Camera>, device: Option<String>, layout: Arc<Mutex<Layout>>,
                     if let Some(c) = canvas.as_mut() {
                         let src = picture
                             .as_deref()
-                            .map(|p| Source { bgra: &p.bgra, width: p.width, height: p.height });
+                            .map(|p| Source { bgra: &p.bgra, width: p.width, height: p.height, cutout: p.cutout });
                         renderer.render(src, d, &mut pixels);
                         c.draw(hwnd, x, y, &pixels);
                         last_seq = seq;

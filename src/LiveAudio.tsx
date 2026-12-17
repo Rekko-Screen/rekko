@@ -124,11 +124,11 @@ export function LevelTrace(props: { level: number; on: boolean; label: string })
     const mid = h / 2;
     const line = Math.max(1, Math.round(dpr));
 
-    // Flat centre line: the trace's resting state (and all of it when off).
-    ctx.globalAlpha = 1;
+    // Nothing at all when off; a faint centre line while it waits for sound.
+    if (!props.on) return;
+    ctx.globalAlpha = 0.45;
     ctx.fillStyle = cssVar(box, "--line", "#2e2e33");
     ctx.fillRect(0, Math.round(mid - line / 2), w, line);
-    if (!props.on) return;
 
     const green = cssVar(box, "--green", "#5ad17a");
     const amber = cssVar(box, "--amber", "#f2b14b");

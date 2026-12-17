@@ -294,7 +294,12 @@ fn on_hotkey(app: &AppHandle, action: Action) {
         Action::Screenshot => {
             let _ = app.emit("hotkey-screenshot", ());
         }
-        Action::Notes => toggle_notes(app),
+        // Never build a window on the thread that runs the event loop: on
+        // Windows the new webview waits for that loop and both hang.
+        Action::Notes => {
+            let app = app.clone();
+            tauri::async_runtime::spawn(async move { toggle_notes(&app) });
+        }
         #[cfg(windows)]
         Action::Draw | Action::Layout | Action::Chapter | Action::Redo => {
             let state = app.state::<AppState>();
@@ -369,9 +374,10 @@ fn toggle_notes(app: &AppHandle) {
     }
 }
 
-/// The notes button in the app.
+/// The notes button in the app. Async, so it runs off the main thread: a
+/// window built from a plain command there deadlocks on Windows.
 #[tauri::command]
-fn open_notes(app: AppHandle) {
+async fn open_notes(app: AppHandle) {
     toggle_notes(&app);
 }
 
@@ -464,6 +470,13 @@ fn queue_edit(app: &AppHandle, finished: &mut Finished) {
     let (tx, rx) = std::sync::mpsc::channel::<post::Job>();
     let app = app.clone();
     let spawned = std::thread::Builder::new().name("rekko-edit".into()).spawn(move || {
+        // Editing is heavy: leave the window, the mouse and a new recording
+        // first in line for the processor.
+        #[cfg(windows)]
+        unsafe {
+            use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL};
+            let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+        }
         for job in rx {
             let path = job.path.to_string_lossy().into_owned();
             let mut last = (String::new(), u32::MAX);
@@ -511,11 +524,12 @@ fn cancel_editing() {
     post::CANCEL.store(true, std::sync::atomic::Ordering::SeqCst);
 }
 
-/// Background blur of the camera on or off (applies at once).
+/// What happens behind the person in the camera: nothing, blur, or removed
+/// (applies at once).
 #[cfg(windows)]
 #[tauri::command]
-fn set_camera_blur(on: bool) {
-    blur::set_enabled(on);
+fn set_camera_background(mode: blur::Background) {
+    blur::set_mode(mode);
 }
 
 /// Whether the speech model for subtitles is here.
@@ -859,7 +873,7 @@ pub fn run() {
         list_sources,
         list_cameras,
         cancel_editing,
-        set_camera_blur,
+        set_camera_background,
         camera_bubble::set_camera_bubble,
         take_screenshot,
         screenshot::take_screenshot_area,

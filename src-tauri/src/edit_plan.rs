@@ -135,9 +135,15 @@ pub fn quiet_runs(env: &[f32], threshold: f32, min_ms: u64) -> Vec<(u64, u64)> {
 }
 
 /// Pauses of at least this long are shortened.
-pub const SILENCE_MIN_MS: u64 = 1000;
-/// What is left of a pause at each side.
-pub const SILENCE_PAD_MS: u64 = 250;
+pub const SILENCE_MIN_MS: u64 = 1500;
+/// What is left of a pause at each side (a shortened pause lasts 0.7 s, a
+/// natural breath, not a jump).
+pub const SILENCE_PAD_MS: u64 = 350;
+/// At least this much of the recording plays between two cuts, so cuts never
+/// come in quick bursts.
+pub const MIN_KEEP_MS: u64 = 2000;
+/// A cut blends the picture before it into the picture after it this long.
+pub const CROSSFADE_MS: u64 = 160;
 /// Nothing is cut this close to a click, a keystroke or scrolling.
 pub const ACTIVITY_GUARD_MS: u64 = 1000;
 /// Pieces of a cut shorter than this are kept.
@@ -168,7 +174,20 @@ pub fn silence_cuts(env: &[f32], activity: &[u64], duration_ms: u64) -> Vec<(u64
             }
         }
     }
-    cuts
+    spaced(cuts)
+}
+
+/// Leaves out cuts that would follow the previous one too closely (less than
+/// `MIN_KEEP_MS` of recording between them). `cuts` are sorted.
+fn spaced(cuts: Vec<(u64, u64)>) -> Vec<(u64, u64)> {
+    let mut out: Vec<(u64, u64)> = Vec::new();
+    for c in cuts {
+        match out.last() {
+            Some(last) if c.0 < last.1 + MIN_KEEP_MS => {}
+            _ => out.push(c),
+        }
+    }
+    out
 }
 
 /// How far back "Redo last sentence" looks for the start of the sentence.
@@ -334,6 +353,16 @@ impl Timeline {
         let k = self.keeps[i];
         (src < k.src_end || (src == k.src_end && i + 1 == self.keeps.len()))
             .then(|| k.out_start + (src - k.src_start))
+    }
+
+    /// How long ago (ms) the video passed a cut, at `out` ms: None in the
+    /// intro, the outro and the first part.
+    pub fn since_cut(&self, out: f64) -> Option<f64> {
+        if !out.is_finite() || out < self.intro_ms as f64 || out >= (self.intro_ms + self.kept_ms()) as f64 {
+            return None;
+        }
+        let i = self.keeps.partition_point(|k| (k.out_start as f64) <= out).checked_sub(1)?;
+        (i > 0).then(|| out - self.keeps[i].out_start as f64)
     }
 
     /// Like `to_output`, but a cut time moves to where the video goes on.
@@ -545,13 +574,38 @@ mod tests {
         // 2 s speech, 3 s pause, 2 s speech, 0.8 s pause, 2 s speech, 2 s pause at the end.
         let e = env(&[(-15.0, 2000), (-60.0, 3000), (-15.0, 2000), (-60.0, 800), (-15.0, 2000), (-60.0, 2000)]);
         let cuts = silence_cuts(&e, &[], 11_800);
-        assert_eq!(cuts, vec![(2250, 4750), (9800 + 250, 11_800)]);
+        assert_eq!(cuts, vec![(2350, 4650), (9800 + 350, 11_800)]);
+    }
+
+    #[test]
+    fn pauses_shorter_than_a_second_and_a_half_stay() {
+        let e = env(&[(-15.0, 2000), (-60.0, 1400), (-15.0, 2000)]);
+        assert!(silence_cuts(&e, &[], 5400).is_empty());
+    }
+
+    #[test]
+    fn cuts_never_come_in_bursts() {
+        // Pauses of 2 s with only 1 s of speech between them: every other one is cut.
+        let e = env(&[
+            (-15.0, 2000),
+            (-60.0, 2000),
+            (-15.0, 1000),
+            (-60.0, 2000),
+            (-15.0, 1000),
+            (-60.0, 2000),
+            (-15.0, 2000),
+        ]);
+        let cuts = silence_cuts(&e, &[], 12_000);
+        assert_eq!(cuts, vec![(2350, 3650), (8350, 9650)]);
+        for w in cuts.windows(2) {
+            assert!(w[1].0 >= w[0].1 + MIN_KEEP_MS);
+        }
     }
 
     #[test]
     fn leading_silence_goes_completely() {
         let e = env(&[(-60.0, 3000), (-15.0, 2000)]);
-        assert_eq!(silence_cuts(&e, &[], 5000), vec![(0, 2750)]);
+        assert_eq!(silence_cuts(&e, &[], 5000), vec![(0, 2650)]);
     }
 
     #[test]
@@ -559,7 +613,7 @@ mod tests {
         let e = env(&[(-15.0, 1000), (-60.0, 6000), (-15.0, 1000)]);
         // A click in the middle of the pause at 4 s keeps 3 s to 5 s.
         let cuts = silence_cuts(&e, &[4000], 8000);
-        assert_eq!(cuts, vec![(1250, 3000), (5000, 6750)]);
+        assert_eq!(cuts, vec![(1350, 3000), (5000, 6650)]);
         // Clicks all along keep everything.
         let cuts = silence_cuts(&e, &[1500, 3000, 4500, 6000], 8000);
         assert!(cuts.is_empty(), "{cuts:?}");
@@ -616,6 +670,13 @@ mod tests {
         assert_eq!(t.to_output(10_000), Some(10_500));
         assert_eq!(t.to_output_clamped(2500), 4500);
         assert_eq!(t.to_output_clamped(5500), 6500);
+        // Time since the last cut: none before the first one, nor in the cards.
+        assert_eq!(t.since_cut(1000.0), None);
+        assert_eq!(t.since_cut(3000.0), None);
+        assert_eq!(t.since_cut(4500.0), Some(0.0));
+        assert_eq!(t.since_cut(4600.0), Some(100.0));
+        assert_eq!(t.since_cut(6500.0), Some(0.0));
+        assert_eq!(t.since_cut(10_600.0), None);
         // Every output time maps back to a source time that maps forward again.
         for out in (2500..10_500).step_by(7) {
             if let At::Source(s) = t.at(out as f64) {

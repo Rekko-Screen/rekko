@@ -34,7 +34,9 @@ import {
 import { bubbleQueue } from "./bubbleQueue.ts";
 import { LevelTrace, createLiveLevels } from "./LiveAudio";
 import {
+  AAC_MAX_KBPS,
   AUDIO_FORMATS,
+  AUDIO_KBPS,
   COUNTDOWNS,
   DEFAULT_PREFS,
   PREFS_KEY,
@@ -44,6 +46,7 @@ import {
   SHORTCUT_OF,
   SUBTITLE_LANGUAGES,
   VIDEO_FORMATS,
+  VIDEO_QUALITIES,
   ZOOM_LEVELS,
   activeShortcuts,
   areaLabel,
@@ -61,6 +64,7 @@ import {
   resolutionLabel,
   shortcutClash,
   usableFormat,
+  videoKbps,
   screenshotSource,
   sourceExists,
   type Prefs,
@@ -307,6 +311,119 @@ const IconLog = () => (
   </Icon>
 );
 
+const IconMonitor = () => (
+  <Icon>
+    <rect x="2.5" y="3.5" width="15" height="10" rx="1.5" />
+    <path d="M7 16.5h6M10 13.5v3M10 3.5v10" />
+  </Icon>
+);
+const IconGauge = () => (
+  <Icon>
+    <path d="M3.2 14a7 7 0 1 1 13.6 0" />
+    <path d="M10 13l3-4.5" />
+    <circle cx="10" cy="13" r="1" />
+  </Icon>
+);
+const IconTimer = () => (
+  <Icon>
+    <circle cx="10" cy="11" r="6" />
+    <path d="M10 8v3l2 1.5M8 2.5h4" />
+  </Icon>
+);
+const IconChip = () => (
+  <Icon>
+    <rect x="5" y="5" width="10" height="10" rx="1.5" />
+    <path d="M8 2.5V5M12 2.5V5M8 15v2.5M12 15v2.5M2.5 8H5M2.5 12H5M15 8h2.5M15 12h2.5" />
+  </Icon>
+);
+const IconEyeOff = () => (
+  <Icon>
+    <path d="M3 10s2.5-5 7-5 7 5 7 5-2.5 5-7 5-7-5-7-5z" />
+    <circle cx="10" cy="10" r="2.2" />
+    <path d="M3.5 3.5l13 13" />
+  </Icon>
+);
+const IconFilm = () => (
+  <Icon>
+    <rect x="3" y="3.5" width="14" height="13" rx="1.5" />
+    <path d="M6.5 3.5v13M13.5 3.5v13M3 7.5h3.5M3 12.5h3.5M13.5 7.5H17M13.5 12.5H17" />
+  </Icon>
+);
+const IconFps = () => (
+  <Icon>
+    <path d="M3 13.5l3.5-4 3 2.5 4.5-6 3 3.5" />
+  </Icon>
+);
+const IconResize = () => (
+  <Icon>
+    <path d="M11.5 3.5h5v5M8.5 16.5h-5v-5M16.5 3.5l-5 5M3.5 16.5l5-5" />
+  </Icon>
+);
+const IconCorner = () => (
+  <Icon>
+    <rect x="3" y="3" width="14" height="14" rx="1.5" />
+    <rect x="11" y="11" width="4" height="4" rx="1" />
+  </Icon>
+);
+const IconPerson = () => (
+  <Icon>
+    <circle cx="10" cy="7" r="3" />
+    <path d="M4 17.5c.6-3.3 3-5 6-5s5.4 1.7 6 5" />
+  </Icon>
+);
+const IconPen = () => (
+  <Icon>
+    <path d="M13 3.5l3.5 3.5-9 9H4v-3.5z" />
+    <path d="M11 5.5l3.5 3.5" />
+  </Icon>
+);
+const IconLayout = () => (
+  <Icon>
+    <rect x="2.5" y="4" width="15" height="12" rx="1.5" />
+    <path d="M11 4v12" />
+  </Icon>
+);
+const IconFlag = () => (
+  <Icon>
+    <path d="M5 17.5V3.5M5 4h9l-2 3 2 3H5" />
+  </Icon>
+);
+const IconUndo = () => (
+  <Icon>
+    <path d="M7 5.5L3.5 9 7 12.5" />
+    <path d="M3.5 9H12a4.5 4.5 0 0 1 0 9h-2" />
+  </Icon>
+);
+const IconZoom = () => (
+  <Icon>
+    <circle cx="8.5" cy="8.5" r="5" />
+    <path d="M12.2 12.2l4.3 4.3M8.5 6.5v4M6.5 8.5h4" />
+  </Icon>
+);
+const IconCaptions = () => (
+  <Icon>
+    <rect x="2.5" y="4" width="15" height="12" rx="2" />
+    <path d="M9 8.5a2 2 0 1 0 0 3M15 8.5a2 2 0 1 0 0 3" />
+  </Icon>
+);
+const IconPhone = () => (
+  <Icon>
+    <rect x="6" y="2.5" width="8" height="15" rx="1.8" />
+    <path d="M9 15h2" />
+  </Icon>
+);
+const IconRefresh = () => (
+  <Icon>
+    <path d="M16 6.5A6.5 6.5 0 0 0 4.3 7M4 13.5A6.5 6.5 0 0 0 15.7 13" />
+    <path d="M16.5 3v3.8h-3.8M3.5 17v-3.8h3.8" />
+  </Icon>
+);
+const IconScale = () => (
+  <Icon>
+    <path d="M10 3v14M6 17h8M4 6h12M4 6l-2 5a2.5 2.5 0 0 0 4 0zM16 6l-2 5a2.5 2.5 0 0 0 4 0z" />
+  </Icon>
+);
+
 /* ---------- small controls ---------- */
 
 function Switch(props: { checked: boolean; disabled?: boolean; label: string; onChange: (v: boolean) => void }) {
@@ -323,25 +440,59 @@ function Switch(props: { checked: boolean; disabled?: boolean; label: string; on
   );
 }
 
-/** A settings line with a switch: label, a one-line note, and an optional icon. */
-function ToggleRow(props: { label: string; note: string; checked: boolean; disabled?: boolean; icon?: JSX.Element; onChange: (v: boolean) => void }) {
+/**
+ * One settings line: icon, name, then its control on the right. Details live
+ * in the name's tooltip (`hint`); `status` is a short line under it, only for
+ * what needs attention.
+ */
+function Line(props: { icon?: JSX.Element; label: string; hint?: string; kbd?: string; status?: string | null; bad?: boolean; stack?: boolean; children?: JSX.Element }) {
   return (
-    <div class="row plain">
-      <Show when={props.icon}>
-        <span class="ic">{props.icon}</span>
-      </Show>
-      <span class="text">
-        {props.label}
-        <small class="wrap">{props.note}</small>
+    <div class="line" classList={{ stack: props.stack }}>
+      <span class="line-head" title={props.hint}>
+        <Show when={props.icon}>
+          <span class="line-ic">{props.icon}</span>
+        </Show>
+        <span class="line-name">
+          {props.label}
+          <Show when={props.kbd}>
+            <kbd>{props.kbd}</kbd>
+          </Show>
+        </span>
       </span>
-      <Switch label={props.label} checked={props.checked} disabled={props.disabled} onChange={props.onChange} />
+      <div class="line-ctl">{props.children}</div>
+      <Show when={props.status}>
+        <small class="line-status" classList={{ bad: props.bad }}>
+          {props.status}
+        </small>
+      </Show>
     </div>
+  );
+}
+
+/** A box of settings lines. */
+function Card(props: { title?: string; children: JSX.Element }) {
+  return (
+    <div class="card">
+      <Show when={props.title}>
+        <span class="card-title">{props.title}</span>
+      </Show>
+      {props.children}
+    </div>
+  );
+}
+
+/** A settings line with a switch. */
+function ToggleRow(props: { label: string; note?: string; status?: string | null; kbd?: string; checked: boolean; disabled?: boolean; icon?: JSX.Element; onChange: (v: boolean) => void }) {
+  return (
+    <Line icon={props.icon} label={props.label} hint={props.note} kbd={props.kbd} status={props.status}>
+      <Switch label={props.label} checked={props.checked} disabled={props.disabled} onChange={props.onChange} />
+    </Line>
   );
 }
 
 function Choice<T extends string | number>(props: {
   value: T;
-  options: { value: T; label: string; title?: string }[];
+  options: { value: T; label: string; title?: string; icon?: JSX.Element }[];
   disabled?: boolean;
   label: string;
   onChange: (v: T) => void;
@@ -360,7 +511,8 @@ function Choice<T extends string | number>(props: {
             disabled={props.disabled}
             onClick={() => props.onChange(o.value)}
           >
-            {o.label}
+            {o.icon}
+            <span>{o.label}</span>
           </button>
         )}
       </For>
@@ -489,6 +641,7 @@ function SettingsTabs() {
             onClick={() => pick(i())}
           >
             <Dynamic component={TAB_ICONS[t]} />
+            <span class="tab-name">{t}</span>
           </button>
         )}
       </For>
@@ -602,6 +755,7 @@ function ConfirmDialog(props: { req: ConfirmReq }) {
 /** A file format picker; formats this PC can't write are greyed out with the reason. */
 function FormatField<T extends VideoFormat | AudioFormat>(props: {
   label: string;
+  icon?: JSX.Element;
   formats: readonly { id: T; label: string; note: string }[];
   value: T;
   fallback: T;
@@ -611,8 +765,13 @@ function FormatField<T extends VideoFormat | AudioFormat>(props: {
   const problem = () => formatProblem(props.value, props.status);
   const fallbackLabel = () => props.formats.find((f) => f.id === props.fallback)?.label ?? props.fallback;
   return (
-    <div class="field">
-      <span class="label">{props.label}</span>
+    <Line
+      icon={props.icon}
+      label={props.label}
+      hint={props.formats.find((f) => f.id === props.value)?.note}
+      status={problem() ? `${problem()} Rekko records ${fallbackLabel()} instead.` : props.status === null ? "Checking which formats work on this PC…" : null}
+      bad={!!problem()}
+    >
       <label class="select">
         <select aria-label={props.label} value={props.value} onChange={(e) => props.onChange(e.currentTarget.value as T)}>
           <For each={props.formats}>
@@ -627,13 +786,7 @@ function FormatField<T extends VideoFormat | AudioFormat>(props: {
           </For>
         </select>
       </label>
-      <small class="note">
-        {problem()
-          ? `${problem()} Rekko records ${fallbackLabel()} instead.`
-          : props.formats.find((f) => f.id === props.value)?.note}
-        <Show when={props.status === null}> Checking which formats work on this PC…</Show>
-      </small>
-    </div>
+    </Line>
   );
 }
 
@@ -1036,13 +1189,13 @@ export default function App() {
   const onScheme = (e: MediaQueryListEvent) => setSystemDark(e.matches);
   darkQuery.addEventListener("change", onScheme);
   onCleanup(() => darkQuery.removeEventListener("change", onScheme));
-  const theme = () => (prefs.theme === "system" ? (systemDark() ? "dark" : "light") : prefs.theme);
+  const theme = () => (prefs.appTheme === "system" ? (systemDark() ? "dark" : "light") : prefs.appTheme);
   createEffect(() => {
     document.documentElement.dataset.theme = theme();
   });
 
   // Camera background blur is read by the camera thread.
-  createEffect(() => void api.setCameraBlur(prefs.cameraBlur).catch(() => {}));
+  createEffect(() => void api.setCameraBackground(prefs.cameraBackground).catch(() => {}));
 
   let pollTimer: number | undefined;
   function startPolling() {
@@ -1521,7 +1674,7 @@ export default function App() {
             <div class="banner update" role="status">
               <span>{updating() !== null ? `Updating to Rekko ${newTag()}… ${updating()}%. Rekko restarts when it's done.` : `Rekko ${newTag()} is available.`}</span>
               <Show when={updating() === null}>
-                <button type="button" class="link" disabled={phase() !== "idle"} title={phase() !== "idle" ? "Available once the recording is over" : undefined} onClick={() => void installUpdate()}>
+                <button type="button" class="text-btn" disabled={phase() !== "idle"} title={phase() !== "idle" ? "Available once the recording is over" : undefined} onClick={() => void installUpdate()}>
                   Install
                 </button>
                 <button type="button" class="x" aria-label="Dismiss" onClick={hideUpdate}>
@@ -1536,6 +1689,8 @@ export default function App() {
             </div>
           </Show>
 
+          <div class="home">
+          <div class="home-side">
           {/* What to record */}
           <label class="row source" classList={{ off: busy() }}>
             <span class="ic">
@@ -1604,9 +1759,11 @@ export default function App() {
                     </small>
                   </Show>
                 </span>
-                <span class="level">
-                  <LevelTrace level={levels().mic} on={prefs.mic} label="Microphone level" />
-                </span>
+                <Show when={prefs.mic}>
+                  <span class="level">
+                    <LevelTrace level={levels().mic} on={prefs.mic} label="Microphone level" />
+                  </span>
+                </Show>
               </span>
               <Switch label="Microphone" checked={prefs.mic} disabled={!gates().mic.on} onChange={(v) => save("mic", v)} />
             </div>
@@ -1619,9 +1776,11 @@ export default function App() {
                   System sound
                   <small>{prefs.system ? devices().system ?? "No speakers found" : "Off"}</small>
                 </span>
-                <span class="level">
-                  <LevelTrace level={levels().system} on={prefs.system} label="System sound level" />
-                </span>
+                <Show when={prefs.system}>
+                  <span class="level">
+                    <LevelTrace level={levels().system} on={prefs.system} label="System sound level" />
+                  </span>
+                </Show>
               </span>
               <Switch label="System sound" checked={prefs.system} disabled={!gates().system.on} onChange={(v) => save("system", v)} />
             </div>
@@ -1645,6 +1804,8 @@ export default function App() {
               </span>
               <Switch label="Camera" checked={showCamera()} disabled={!gates().camera.on} onChange={setCamera} />
             </div>
+          </div>
+
           </div>
 
           {/* Record */}
@@ -1695,6 +1856,7 @@ export default function App() {
             <div class="caption">{caption()}</div>
           </div>
 
+          <div class="home-after">
           {/* Last recording or screenshot */}
           <Show when={!busy() && last()}>
             {(l) => (
@@ -1769,7 +1931,7 @@ export default function App() {
                     <small class="note">
                       {st.label}… {st.percent}%
                     </small>
-                    <button type="button" class="link" onClick={() => api.cancelEditing().catch(() => {})}>
+                    <button type="button" class="text-btn" onClick={() => api.cancelEditing().catch(() => {})}>
                       Stop
                     </button>
                   </div>
@@ -1781,16 +1943,14 @@ export default function App() {
             }}
           </Show>
 
+          </div>
+          </div>
+
           <footer class="foot">
-            <span class="foot-actions foot-left">
-              <button type="button" class="icon-btn" title="Recordings" aria-label="Recordings" disabled={busy()} onClick={openLibrary}>
-                <IconList />
-              </button>
-              <button type="button" class="link folder" title={currentFolder()} onClick={() => currentFolder() && api.openPath(currentFolder()).catch(() => {})}>
-                <IconFolder />
-                <span>{fileName(currentFolder()) || (audioOnly() ? "Music" : "Videos")}</span>
-              </button>
-            </span>
+            <button type="button" class="foot-btn" title={`Your recordings (${currentFolder() || (audioOnly() ? "Music" : "Videos")})`} disabled={busy()} onClick={openLibrary}>
+              <IconList />
+              <span>Recordings</span>
+            </button>
             <span class="foot-actions">
               <span class="menu-anchor">
                 <button
@@ -1820,17 +1980,6 @@ export default function App() {
                   />
                 </Show>
               </span>
-              <button
-                type="button"
-                class="icon-btn"
-                title={theme() === "dark" ? "Light theme" : "Dark theme"}
-                aria-label={theme() === "dark" ? "Switch to the light theme" : "Switch to the dark theme"}
-                onClick={() => save("theme", theme() === "dark" ? "light" : "dark")}
-              >
-                <Show when={theme() === "dark"} fallback={<IconMoon />}>
-                  <IconSun />
-                </Show>
-              </button>
               <button type="button" class="icon-btn" title="Settings" disabled={busy()} onClick={() => setView("settings")}>
                 <IconGear />
               </button>
@@ -1970,373 +2119,436 @@ export default function App() {
           <SettingsTabs />
 
           <Section title="Recording">
-            <FormatField
-              label="Video format"
-              formats={VIDEO_FORMATS}
-              value={prefs.videoFormat}
-              fallback={DEFAULT_PREFS.videoFormat}
-              status={info()?.formats}
-              onChange={(v) => save("videoFormat", v)}
-            />
-
-            <div class="field">
-              <span class="label">Resolution</span>
-              <label class="select">
-                <select aria-label="Resolution" value={prefs.resolution} onChange={(e) => save("resolution", e.currentTarget.value as Resolution)}>
-                  <For each={RESOLUTIONS}>{(r) => <option value={r}>{resolutionLabel(r)}</option>}</For>
-                </select>
-              </label>
-              <small class="note">
-                {prefs.resolution === "original"
-                  ? "Records at the size of the screen, window or area."
-                  : "Sets the video height; the width keeps the shape. Smaller sources are recorded at their own size."}
-              </small>
-            </div>
-
-            <div class="field">
-              <span class="label">Frame rate</span>
-              <Choice
-                label="Frame rate"
-                value={prefs.fps}
-                options={[
-                  { value: 15, label: "15" },
-                  { value: 30, label: "30" },
-                  { value: 60, label: "60" },
-                ]}
-                onChange={(v) => save("fps", v)}
+            <Card>
+              <FormatField
+                icon={<IconFilm />}
+                label="Format"
+                formats={VIDEO_FORMATS}
+                value={prefs.videoFormat}
+                fallback={DEFAULT_PREFS.videoFormat}
+                status={info()?.formats}
+                onChange={(v) => save("videoFormat", v)}
               />
-            </div>
-
-            <div class="field">
-              <span class="label">Countdown</span>
-              <Choice
-                label="Countdown"
-                value={prefs.recordCountdown}
-                options={COUNTDOWNS.map((s) => ({ value: s, label: s ? `${s} s` : "Off", title: s ? `Count down ${s} seconds before recording` : "Start recording at once" }))}
-                onChange={(v) => save("recordCountdown", v)}
+              <Line
+                icon={<IconResize />}
+                label="Resolution"
+                hint={prefs.resolution === "original" ? "The size of the screen, window or area." : "The video height; the width keeps the shape. Smaller sources keep their own size."}
+              >
+                <label class="select">
+                  <select aria-label="Resolution" value={prefs.resolution} onChange={(e) => save("resolution", e.currentTarget.value as Resolution)}>
+                    <For each={RESOLUTIONS}>{(r) => <option value={r}>{resolutionLabel(r)}</option>}</For>
+                  </select>
+                </label>
+              </Line>
+              <Line icon={<IconFps />} label="Frame rate" hint="Frames per second">
+                <Choice
+                  label="Frame rate"
+                  value={prefs.fps}
+                  options={[
+                    { value: 15, label: "15" },
+                    { value: 30, label: "30" },
+                    { value: 60, label: "60" },
+                  ]}
+                  onChange={(v) => save("fps", v)}
+                />
+              </Line>
+              <Line icon={<IconGauge />} label="Quality" hint="Good makes smaller files. Maximum keeps small text and fast motion sharp, with larger files.">
+                <Choice
+                  label="Video quality"
+                  value={prefs.videoQuality}
+                  disabled={prefs.videoKbps > 0}
+                  options={VIDEO_QUALITIES.map((q) => ({ value: q.id, label: q.label }))}
+                  onChange={(v) => save("videoQuality", v)}
+                />
+              </Line>
+              <Line icon={<IconScale />} label="Bitrate" hint="Advanced: an exact video bitrate. Leave it empty to let Quality decide.">
+                <span class="num">
+                  <input
+                    class="text-input num-input"
+                    type="number"
+                    min="500"
+                    max="80000"
+                    step="500"
+                    placeholder="Auto"
+                    aria-label="Video bitrate in kbps"
+                    value={prefs.videoKbps || ""}
+                    onChange={(e) => {
+                      const v = videoKbps(e.currentTarget.value);
+                      save("videoKbps", v);
+                      e.currentTarget.value = v ? String(v) : "";
+                    }}
+                  />
+                  <span class="unit">kbps</span>
+                </span>
+              </Line>
+            </Card>
+            <Card>
+              <Line icon={<IconTimer />} label="Countdown" hint="Rekko gets ready, then counts down on your screen. Click record or press Esc to cancel.">
+                <Choice
+                  label="Countdown"
+                  value={prefs.recordCountdown}
+                  options={COUNTDOWNS.map((s) => ({ value: s, label: s ? `${s}s` : "Off", title: s ? `Count down ${s} seconds before recording` : "Start recording at once" }))}
+                  onChange={(v) => save("recordCountdown", v)}
+                />
+              </Line>
+              <Line icon={<IconChip />} label="Encoder" hint={encoderNote()} status={prefs.encoder === "auto" && prefs.gpuBad ? "The GPU failed before, so Auto uses the CPU." : null}>
+                <Choice
+                  label="Encoder"
+                  value={prefs.encoder}
+                  options={[
+                    { value: "auto", label: "Auto" },
+                    { value: "gpu", label: "GPU" },
+                    { value: "cpu", label: "CPU" },
+                  ]}
+                  onChange={(v) => save("encoder", v)}
+                />
+              </Line>
+              <Show when={prefs.encoder === "auto" && prefs.gpuBad}>
+                <button type="button" class="btn line-btn" onClick={() => save("gpuBad", false)}>
+                  Try GPU again
+                </button>
+              </Show>
+            </Card>
+            <Card>
+              <ToggleRow
+                icon={<IconCursor />}
+                label="Mouse pointer"
+                note="Show the pointer in videos and screenshots."
+                status={!cursorToggle() ? "Hiding the pointer needs Windows 10 version 2004 or newer." : null}
+                checked={prefs.cursor}
+                disabled={!cursorToggle()}
+                onChange={(v) => save("cursor", v)}
               />
-              <small class="note">
-                {prefs.recordCountdown ? "Rekko gets ready first, then counts down on your screen. Recording starts at zero. Click record or press Esc to cancel." : "Recording starts as soon as you click record."}
-              </small>
-            </div>
-
-            <div class="field">
-              <span class="label">Encoder</span>
-              <Choice
-                label="Encoder"
-                value={prefs.encoder}
-                options={[
-                  { value: "auto", label: "Auto" },
-                  { value: "gpu", label: "GPU" },
-                  { value: "cpu", label: "CPU" },
-                ]}
-                onChange={(v) => save("encoder", v)}
+              <ToggleRow
+                icon={<IconEyeOff />}
+                label="Hide Rekko in recordings"
+                note="Keeps this window out of videos and screenshots."
+                checked={prefs.hideSelf}
+                onChange={(v) => {
+                  save("hideSelf", v);
+                  void api.setExcludeFromCapture(v);
+                }}
               />
-              <small class="note">
-                {encoderNote()}
-                <Show when={prefs.encoder === "auto" && prefs.gpuBad}>
-                  {" "}
-                  <button type="button" class="link" onClick={() => save("gpuBad", false)}>
-                    Try GPU again
-                  </button>
-                </Show>
-              </small>
-            </div>
-
-            <ToggleRow
-              icon={<IconCursor />}
-              label="Mouse pointer"
-              note={!cursorToggle() ? "Hiding the pointer needs Windows 10 version 2004 or newer." : prefs.cursor ? "Shown in videos and screenshots." : "Hidden in videos and screenshots."}
-              checked={prefs.cursor}
-              disabled={!cursorToggle()}
-              onChange={(v) => save("cursor", v)}
-            />
-            <ToggleRow
-              label="Hide Rekko in recordings"
-              note="Keeps this window out of videos and screenshots."
-              checked={prefs.hideSelf}
-              onChange={(v) => {
-                save("hideSelf", v);
-                void api.setExcludeFromCapture(v);
-              }}
-            />
+            </Card>
           </Section>
 
           <Section title="Audio">
-            <FormatField
-              label="Audio-only format"
-              formats={AUDIO_FORMATS}
-              value={prefs.audioFormat}
-              fallback={DEFAULT_PREFS.audioFormat}
-              status={info()?.formats}
-              onChange={(v) => save("audioFormat", v)}
-            />
-            <ToggleRow
-              icon={<IconMic />}
-              label="Microphone enhancement"
-              note="Reduces background noise and evens out the volume."
-              checked={prefs.micEnhance}
-              onChange={(v) => save("micEnhance", v)}
-            />
+            <Card>
+              <Line
+                icon={<IconGauge />}
+                label="Sound quality"
+                hint="Bitrate of the sound in kbps. 192 suits voice and music."
+                status={
+                  prefs.audioKbps > AAC_MAX_KBPS && (prefs.videoFormat !== "wmv" || prefs.audioFormat === "m4a")
+                    ? `MP4 and M4A sound stops at ${AAC_MAX_KBPS} kbps. MP3 uses the full rate.`
+                    : null
+                }
+              >
+                <Choice label="Sound quality" value={prefs.audioKbps} options={AUDIO_KBPS.map((k) => ({ value: k, label: String(k), title: `${k} kbps` }))} onChange={(v) => save("audioKbps", v)} />
+              </Line>
+              <FormatField
+                icon={<IconWave />}
+                label="Sound-only format"
+                formats={AUDIO_FORMATS}
+                value={prefs.audioFormat}
+                fallback={DEFAULT_PREFS.audioFormat}
+                status={info()?.formats}
+                onChange={(v) => save("audioFormat", v)}
+              />
+            </Card>
+            <Card>
+              <ToggleRow
+                icon={<IconMic />}
+                label="Voice enhancement"
+                note="Reduces background noise and evens out the volume of the microphone."
+                checked={prefs.micEnhance}
+                onChange={(v) => save("micEnhance", v)}
+              />
+            </Card>
           </Section>
 
           <Section title="Camera">
-            <div class="field">
-              <span class="label">Device</span>
-              <label class="select">
-                <select aria-label="Camera" value={selectedCamera()} onMouseDown={() => void refreshCameras()} onChange={(e) => save("cameraId", e.currentTarget.value)}>
-                  <Show when={cameras()?.length} fallback={<option value="">No camera found</option>}>
-                    <For each={cameras()!}>{(c) => <option value={c.id}>{c.name}</option>}</For>
-                  </Show>
-                </select>
-              </label>
-            </div>
-            <div class="field">
-              <span class="label">Corner</span>
-              <Choice
-                label="Camera corner"
-                value={prefs.cameraCorner}
-                options={[
-                  { value: "top-left", label: "↖", title: "Top left" },
-                  { value: "top-right", label: "↗", title: "Top right" },
-                  { value: "bottom-left", label: "↙", title: "Bottom left" },
-                  { value: "bottom-right", label: "↘", title: "Bottom right" },
-                ]}
-                onChange={(v) => {
-                  // Picking a corner moves a dragged camera back into that corner.
-                  save("cameraPosition", null);
-                  save("cameraCorner", v);
-                }}
-              />
-            </div>
-            <div class="field">
-              <span class="label">Size</span>
-              <Choice
-                label="Camera size"
-                value={prefs.cameraSize}
-                options={[
-                  { value: "small", label: "Small" },
-                  { value: "medium", label: "Medium" },
-                  { value: "large", label: "Large" },
-                ]}
-                onChange={(v) => save("cameraSize", v)}
-              />
-              <small class="note">Turn on Camera on the main screen to add it to screen recordings. Drag the camera circle to move it anywhere; picking a corner puts it back.</small>
-            </div>
-            <ToggleRow
-              label="Blur the background"
-              note="Blurs what is behind you in the camera. Uses more of the processor."
-              checked={prefs.cameraBlur}
-              onChange={(v) => save("cameraBlur", v)}
-            />
+            <Card>
+              <Line icon={<IconCamera />} label="Device">
+                <label class="select">
+                  <select aria-label="Camera" value={selectedCamera()} onMouseDown={() => void refreshCameras()} onChange={(e) => save("cameraId", e.currentTarget.value)}>
+                    <Show when={cameras()?.length} fallback={<option value="">No camera found</option>}>
+                      <For each={cameras()!}>{(c) => <option value={c.id}>{c.name}</option>}</For>
+                    </Show>
+                  </select>
+                </label>
+              </Line>
+              <Line icon={<IconCorner />} label="Corner" hint="Or drag the camera anywhere on the screen. Picking a corner puts it back.">
+                <Choice
+                  label="Camera corner"
+                  value={prefs.cameraCorner}
+                  options={[
+                    { value: "top-left", label: "↖", title: "Top left" },
+                    { value: "top-right", label: "↗", title: "Top right" },
+                    { value: "bottom-left", label: "↙", title: "Bottom left" },
+                    { value: "bottom-right", label: "↘", title: "Bottom right" },
+                  ]}
+                  onChange={(v) => {
+                    // Picking a corner moves a dragged camera back into that corner.
+                    save("cameraPosition", null);
+                    save("cameraCorner", v);
+                  }}
+                />
+              </Line>
+              <Line icon={<IconResize />} label="Size">
+                <Choice
+                  label="Camera size"
+                  value={prefs.cameraSize}
+                  options={[
+                    { value: "small", label: "S", title: "Small" },
+                    { value: "medium", label: "M", title: "Medium" },
+                    { value: "large", label: "L", title: "Large" },
+                  ]}
+                  onChange={(v) => save("cameraSize", v)}
+                />
+              </Line>
+            </Card>
+            <Card>
+              <Line
+                icon={<IconPerson />}
+                label="Background"
+                hint="Blur softens what is behind you. Silhouette removes it: only you appear on the screen, in a portrait frame. Both use more of the processor."
+                stack
+              >
+                <Choice
+                  label="Camera background"
+                  value={prefs.cameraBackground}
+                  options={[
+                    { value: "off", label: "Off", title: "The camera as it is" },
+                    { value: "blur", label: "Blur", title: "Blur what is behind you" },
+                    { value: "silhouette", label: "Silhouette", title: "Only you, background removed" },
+                  ]}
+                  onChange={(v) => save("cameraBackground", v)}
+                />
+              </Line>
+            </Card>
           </Section>
 
           <Section title="Shortcuts">
-            <For each={[...SHORTCUT_KEYS]}>
-              {(key) => {
-                const action = ACTION_OF[key];
-                const off = () => activeShortcuts(prefs)[action] === null;
-                return (
-                  <div classList={{ "key-off": off() }}>
-                    <ShortcutField
-                      label={SHORTCUT_NAMES[key]}
-                      value={prefs[key]}
-                      error={off() ? null : (shortcutErr()[action] ?? null)}
-                      isDefault={prefs[key] === DEFAULT_SHORTCUTS[action]}
-                      onCapture={(active) => void applyShortcuts(active)}
-                      onChange={(v) => changeShortcut(key, v)}
-                      onReset={() => {
-                        const clash = changeShortcut(key, DEFAULT_SHORTCUTS[action]);
-                        if (clash) setShortcutErr((e) => ({ ...e, [action]: clash }));
-                        else void applyShortcuts();
-                      }}
-                    />
-                    <Show when={off() && SHORTCUT_NEEDS[key]}>
-                      <small class="note">
-                        {key === "layoutShortcut" && prefs.layouts ? "Works in screen recordings." : `Off. Turn on "${SHORTCUT_NEEDS[key]}" in Effects to use it.`}
-                      </small>
-                    </Show>
-                  </div>
-                );
-              }}
-            </For>
-            <small class="note">Click a box, then press the new keys. Esc cancels. They work in every app, while Rekko runs.</small>
+            <Card>
+              <For each={[...SHORTCUT_KEYS]}>
+                {(key) => {
+                  const action = ACTION_OF[key];
+                  const off = () => activeShortcuts(prefs)[action] === null;
+                  return (
+                    <div class="key-line" classList={{ "key-off": off() }} title={off() && SHORTCUT_NEEDS[key] ? `Turn on "${SHORTCUT_NEEDS[key]}" in Effects to use it.` : undefined}>
+                      <ShortcutField
+                        label={SHORTCUT_NAMES[key]}
+                        value={prefs[key]}
+                        error={off() ? null : (shortcutErr()[action] ?? null)}
+                        isDefault={prefs[key] === DEFAULT_SHORTCUTS[action]}
+                        onCapture={(active) => void applyShortcuts(active)}
+                        onChange={(v) => changeShortcut(key, v)}
+                        onReset={() => {
+                          const clash = changeShortcut(key, DEFAULT_SHORTCUTS[action]);
+                          if (clash) setShortcutErr((e) => ({ ...e, [action]: clash }));
+                          else void applyShortcuts();
+                        }}
+                      />
+                    </div>
+                  );
+                }}
+              </For>
+            </Card>
+            <small class="note">Click a box, then press the keys. They work in every app while Rekko runs.</small>
           </Section>
 
           <Section title="Effects">
-            <span class="label">While recording</span>
-            <ToggleRow
-              label="Highlight the cursor"
-              note="A soft halo around the mouse and a ripple on every click."
-              checked={prefs.cursorHighlight}
-              onChange={(v) => save("cursorHighlight", v)}
-            />
-            <ToggleRow
-              label="Show keyboard shortcuts"
-              note="Shortcuts you press, like Ctrl+S, appear at the bottom of the video. Plain typing never shows."
-              checked={prefs.keystrokes}
-              onChange={(v) => save("keystrokes", v)}
-            />
-            <ToggleRow
-              label="Draw on the screen"
-              note={`Press ${prefs.drawShortcut} while recording to draw with a pen, circles or arrows. Esc clears it.`}
-              checked={prefs.drawing}
-              onChange={(v) => save("drawing", v)}
-            />
-            <ToggleRow
-              label="Switch the layout"
-              note={`Press ${prefs.layoutShortcut} to go from screen, to camera, to side by side. Needs the camera on.`}
-              checked={prefs.layouts}
-              onChange={(v) => save("layouts", v)}
-            />
-            <ToggleRow
-              label="Chapters"
-              note={`Press ${prefs.chapterShortcut} to start a chapter. A list for YouTube is saved next to the video.`}
-              checked={prefs.chapters}
-              onChange={(v) => save("chapters", v)}
-            />
-            <ToggleRow
-              label="Redo the last sentence"
-              note={`Slipped up? Press ${prefs.redoShortcut} and say it again. The sentence before is cut out.`}
-              checked={prefs.redo}
-              onChange={(v) => save("redo", v)}
-            />
-            <ToggleRow
-              label="Notes window"
-              note={`Your notes in a window you see but the recording doesn't. Open it with ${prefs.notesShortcut}.`}
-              checked={prefs.notes}
-              onChange={(v) => save("notes", v)}
-            />
-            <Show when={prefs.notes}>
-              <button type="button" class="btn" onClick={() => api.openNotes().catch((e) => setError(e.message))}>
-                <IconNotes />
-                Open notes
-              </button>
-            </Show>
+            <Card title="While recording">
+              <ToggleRow
+                icon={<IconCursor />}
+                label="Cursor highlight"
+                note="A soft halo around the mouse and a ripple on every click."
+                checked={prefs.cursorHighlight}
+                onChange={(v) => save("cursorHighlight", v)}
+              />
+              <ToggleRow
+                icon={<IconKeys />}
+                label="Show shortcuts"
+                note="Shortcuts you press, like Ctrl+S, appear at the bottom of the video. Plain typing never shows."
+                checked={prefs.keystrokes}
+                onChange={(v) => save("keystrokes", v)}
+              />
+              <ToggleRow
+                icon={<IconPen />}
+                label="Draw"
+                kbd={prefs.drawShortcut}
+                note="Draw on the screen with a pen, circles or arrows. Esc clears it."
+                checked={prefs.drawing}
+                onChange={(v) => save("drawing", v)}
+              />
+              <ToggleRow
+                icon={<IconLayout />}
+                label="Layouts"
+                kbd={prefs.layoutShortcut}
+                note="Go from screen, to camera, to side by side. Needs the camera on."
+                checked={prefs.layouts}
+                onChange={(v) => save("layouts", v)}
+              />
+              <ToggleRow
+                icon={<IconFlag />}
+                label="Chapters"
+                kbd={prefs.chapterShortcut}
+                note="Start a chapter. A list for YouTube is saved next to the video."
+                checked={prefs.chapters}
+                onChange={(v) => save("chapters", v)}
+              />
+              <ToggleRow
+                icon={<IconUndo />}
+                label="Redo sentence"
+                kbd={prefs.redoShortcut}
+                note="Slipped up? Press it and say it again. The sentence before is cut out."
+                checked={prefs.redo}
+                onChange={(v) => save("redo", v)}
+              />
+              <ToggleRow
+                icon={<IconNotes />}
+                label="Notes"
+                kbd={prefs.notesShortcut}
+                note="Your notes in a window you see but the recording doesn't."
+                checked={prefs.notes}
+                onChange={(v) => save("notes", v)}
+              />
+              <Show when={prefs.notes}>
+                <button type="button" class="btn line-btn" onClick={() => api.openNotes().catch((e) => setError(e.message))}>
+                  <IconNotes />
+                  Open notes
+                </button>
+              </Show>
+            </Card>
           </Section>
 
           <Section title="Editing">
-            <span class="label">After recording</span>
-            <ToggleRow
-              label="Zoom on clicks and typing"
-              note="The video zooms in where you click and type, then back out."
-              checked={prefs.autoZoom}
-              onChange={(v) => save("autoZoom", v)}
-            />
-            <Show when={prefs.autoZoom}>
-              <Choice
-                label="Zoom level"
-                value={prefs.zoomLevel}
-                options={ZOOM_LEVELS.map((z) => ({ value: z, label: `${z}×` }))}
-                onChange={(v) => save("zoomLevel", v)}
+            <Card title="After recording">
+              <ToggleRow
+                icon={<IconZoom />}
+                label="Auto zoom"
+                note="The video zooms in where you click and type, then back out."
+                checked={prefs.autoZoom}
+                onChange={(v) => save("autoZoom", v)}
               />
-            </Show>
-            <ToggleRow
-              label="Remove silences"
-              note="Pauses where you say nothing and do nothing are cut out."
-              checked={prefs.removeSilences}
-              onChange={(v) => save("removeSilences", v)}
-            />
-            <ToggleRow
-              label="Subtitles"
-              note={modelNote()}
-              checked={prefs.subtitles}
-              disabled={!model().supported}
-              onChange={setSubtitles}
-            />
-            <Show when={prefs.subtitles && model().supported}>
-              <div class="field">
-                <label class="select">
-                  <select
-                    aria-label="Language you speak"
-                    value={prefs.subtitleLanguage}
-                    onChange={(e) => save("subtitleLanguage", e.currentTarget.value as SubtitleLanguage)}
-                  >
-                    <For each={[...SUBTITLE_LANGUAGES]}>{([code, name]) => <option value={code}>{name}</option>}</For>
-                  </select>
-                </label>
-                <Show when={model().downloading || (!model().ready && model().error)}>
-                  <div class="row-actions">
-                    <Show
-                      when={model().downloading}
-                      fallback={
-                        <button type="button" class="btn" onClick={() => void downloadModel()}>
-                          <IconDownload />
-                          Try again
-                        </button>
-                      }
+              <Show when={prefs.autoZoom}>
+                <Line label="Zoom level" stack>
+                  <Choice label="Zoom level" value={prefs.zoomLevel} options={ZOOM_LEVELS.map((z) => ({ value: z, label: `${z}×` }))} onChange={(v) => save("zoomLevel", v)} />
+                </Line>
+              </Show>
+              <ToggleRow
+                icon={<IconScissors />}
+                label="Remove silences"
+                note="Cuts pauses of 1.5 seconds or more where you neither speak nor move the mouse, with a short fade at each cut."
+                checked={prefs.removeSilences}
+                onChange={(v) => save("removeSilences", v)}
+              />
+              <ToggleRow
+                icon={<IconCaptions />}
+                label="Subtitles"
+                note="Subtitles from your voice, written into the video."
+                status={modelNote()}
+                checked={prefs.subtitles}
+                disabled={!model().supported}
+                onChange={setSubtitles}
+              />
+              <Show when={prefs.subtitles && model().supported}>
+                <Line label="Language" stack>
+                  <label class="select">
+                    <select
+                      aria-label="Language you speak"
+                      value={prefs.subtitleLanguage}
+                      onChange={(e) => save("subtitleLanguage", e.currentTarget.value as SubtitleLanguage)}
                     >
-                      <button type="button" class="btn" onClick={() => api.cancelModelDownload().catch(() => {})}>
-                        Stop download
+                      <For each={[...SUBTITLE_LANGUAGES]}>{([code, name]) => <option value={code}>{name}</option>}</For>
+                    </select>
+                  </label>
+                </Line>
+                <Show when={model().downloading || (!model().ready && model().error)}>
+                  <Show
+                    when={model().downloading}
+                    fallback={
+                      <button type="button" class="btn line-btn" onClick={() => void downloadModel()}>
+                        <IconDownload />
+                        Try again
+                      </button>
+                    }
+                  >
+                    <button type="button" class="btn line-btn" onClick={() => api.cancelModelDownload().catch(() => {})}>
+                      Stop download
+                    </button>
+                  </Show>
+                </Show>
+              </Show>
+              <ToggleRow
+                icon={<IconFilm />}
+                label="Intro and outro"
+                note="A few seconds with your logo and name at the start and the end."
+                status={prefs.intro && !prefs.introName.trim() && !prefs.introLogo ? "Add a name or a logo." : null}
+                checked={prefs.intro}
+                onChange={(v) => save("intro", v)}
+              />
+              <Show when={prefs.intro}>
+                <div class="line-extra">
+                  <input
+                    class="text-input"
+                    type="text"
+                    maxLength={60}
+                    placeholder="Your name or channel"
+                    aria-label="Name shown in the intro"
+                    value={prefs.introName}
+                    onChange={(e) => save("introName", e.currentTarget.value.slice(0, 60))}
+                  />
+                  <div class="row-actions">
+                    <button type="button" class="btn" title={prefs.introLogo || undefined} onClick={() => void pickLogo()}>
+                      {prefs.introLogo ? fileName(prefs.introLogo) : "Pick a logo"}
+                    </button>
+                    <Show when={prefs.introLogo}>
+                      <button type="button" class="icon-btn" title="Remove the logo" aria-label="Remove the logo" onClick={() => save("introLogo", "")}>
+                        <IconX />
                       </button>
                     </Show>
                   </div>
-                </Show>
-              </div>
-            </Show>
-            <ToggleRow
-              label="Intro and outro"
-              note="A few seconds with your logo and name at the start and the end."
-              checked={prefs.intro}
-              onChange={(v) => save("intro", v)}
-            />
-            <Show when={prefs.intro}>
-              <div class="field">
-                <input
-                  class="text-input"
-                  type="text"
-                  maxLength={60}
-                  placeholder="Your name or channel"
-                  aria-label="Name shown in the intro"
-                  value={prefs.introName}
-                  onChange={(e) => save("introName", e.currentTarget.value.slice(0, 60))}
-                />
-                <div class="row-actions">
-                  <button type="button" class="btn" title={prefs.introLogo || undefined} onClick={() => void pickLogo()}>
-                    {prefs.introLogo ? fileName(prefs.introLogo) : "Pick a logo"}
-                  </button>
-                  <Show when={prefs.introLogo}>
-                    <button type="button" class="link" onClick={() => save("introLogo", "")}>
-                      Remove
-                    </button>
-                  </Show>
                 </div>
-                <Show when={!prefs.introName.trim() && !prefs.introLogo}>
-                  <small class="note">Add a name or a logo, or there is nothing to show.</small>
-                </Show>
-              </div>
-            </Show>
-            <ToggleRow
-              label="Shorts copy"
-              note="Also saves a vertical 9:16 video for Shorts, Reels and TikTok that follows your mouse."
-              checked={prefs.shortExport}
-              onChange={(v) => save("shortExport", v)}
-            />
-            <small class="note">Rekko edits the video after you stop. You can keep working, and the original stays if anything fails.</small>
+              </Show>
+              <ToggleRow
+                icon={<IconPhone />}
+                label="Shorts copy"
+                note="Also saves a vertical 9:16 video for Shorts, Reels and TikTok that follows your mouse."
+                checked={prefs.shortExport}
+                onChange={(v) => save("shortExport", v)}
+              />
+            </Card>
+            <small class="note">Done after you stop. The original stays if anything fails.</small>
           </Section>
 
           <Section title="Save to">
-            <For each={[
-              { kind: "video" as const, label: "Videos", title: "Save videos to" },
-              { kind: "audio" as const, label: "Audio", title: "Save audio recordings to" },
-              { kind: "screenshot" as const, label: "Screenshots", title: "Save screenshots to" },
-            ]}>
-              {(f) => (
-                <div class="field">
-                  <span class="label">{f.label}</span>
-                  <button type="button" class="path" title={folderFor(prefs, f.kind)} onClick={() => void chooseFolder(f.kind, f.title)}>
-                    <IconFolder />
-                    <span>{folderFor(prefs, f.kind) || "Choose a folder"}</span>
-                  </button>
-                </div>
-              )}
-            </For>
-            <ToggleRow
-              label="Delete without asking"
-              note={prefs.deleteWithoutAsking ? "Deleted files go straight to the Recycle Bin, with no question first." : "Asks before moving files to the Recycle Bin."}
-              checked={prefs.deleteWithoutAsking}
-              onChange={(v) => save("deleteWithoutAsking", v)}
-            />
+            <Card>
+              <For each={[
+                { kind: "video" as const, label: "Videos", title: "Save videos to", icon: <IconScreen /> },
+                { kind: "audio" as const, label: "Audio", title: "Save audio recordings to", icon: <IconWave /> },
+                { kind: "screenshot" as const, label: "Screenshots", title: "Save screenshots to", icon: <IconShot /> },
+              ]}>
+                {(f) => (
+                  <Line icon={f.icon} label={f.label}>
+                    <button type="button" class="path" title={folderFor(prefs, f.kind)} onClick={() => void chooseFolder(f.kind, f.title)}>
+                      <span>{fileName(folderFor(prefs, f.kind)) || "Choose"}</span>
+                      <IconFolder />
+                    </button>
+                  </Line>
+                )}
+              </For>
+            </Card>
+            <Card>
+              <ToggleRow
+                icon={<IconTrash />}
+                label="Delete without asking"
+                note="Deleted files go to the Recycle Bin, with no question first."
+                checked={prefs.deleteWithoutAsking}
+                onChange={(v) => save("deleteWithoutAsking", v)}
+              />
+            </Card>
           </Section>
 
           <Section title="About">
@@ -2345,10 +2557,11 @@ export default function App() {
                 <span class="about-name">
                   Rekko <span class="about-ver">{info()?.version ? `v${info()!.version}` : ""}</span>
                 </span>
-                <button type="button" class="link" title={LICENSE_URL} onClick={() => api.openUrl(LICENSE_URL).catch((e) => setError(e.message))}>
-                  Licensed under AGPL-3.0
-                </button>
+                <small class="about-license">AGPL-3.0</small>
               </div>
+              <button type="button" class="icon-btn" title="License" aria-label="Open the license" onClick={() => api.openUrl(LICENSE_URL).catch((e) => setError(e.message))}>
+                <IconScale />
+              </button>
               <button type="button" class="icon-btn" title="Show log file" aria-label="Show log file" onClick={() => api.openLogFolder().catch(() => {})}>
                 <IconLog />
               </button>
@@ -2356,45 +2569,43 @@ export default function App() {
                 <IconGitHub />
               </button>
             </div>
-            <div class="field">
-              <span class="label">Theme</span>
-              <Choice
-                label="Theme"
-                value={prefs.theme}
-                options={[
-                  { value: "dark", label: "Dark" },
-                  { value: "light", label: "Light" },
-                  { value: "system", label: "Same as Windows" },
-                ]}
-                onChange={(v) => save("theme", v)}
-              />
-            </div>
-            <div class="field">
-              <span class="label">Updates</span>
-              <div class="update-row">
-                <small class="note" role="status">{updateStatus()}</small>
+            <Card>
+              <Line icon={theme() === "dark" ? <IconMoon /> : <IconSun />} label="Theme" stack>
+                <Choice
+                  label="Theme"
+                  value={prefs.appTheme}
+                  options={[
+                    { value: "system", label: "Auto", title: "Same as Windows", icon: <IconMonitor /> },
+                    { value: "light", label: "Light", title: "Light", icon: <IconSun /> },
+                    { value: "dark", label: "Dark", title: "Dark", icon: <IconMoon /> },
+                  ]}
+                  onChange={(v) => save("appTheme", v)}
+                />
+              </Line>
+            </Card>
+            <Card>
+              <Line icon={<IconDownload />} label="Updates" status={updateStatus()} stack>
                 <Show
                   when={newVersion()}
                   fallback={
                     <button type="button" class="btn" disabled={checkingUpdate()} onClick={() => void checkUpdate(true)}>
-                      <IconDownload />
-                      Check for updates
+                      Check now
                     </button>
                   }
                 >
                   <button type="button" class="btn primary" disabled={updating() !== null || phase() !== "idle"} onClick={() => void installUpdate()}>
-                    <IconDownload />
                     Install {newTag()}
                   </button>
                 </Show>
-              </div>
-            </div>
-            <ToggleRow
-              label="Install updates automatically"
-              note={prefs.autoUpdate ? "New versions download and install on their own when you aren't recording. Rekko restarts by itself." : "Rekko tells you when a new version is out, and you choose when to install it."}
-              checked={prefs.autoUpdate}
-              onChange={(v) => save("autoUpdate", v)}
-            />
+              </Line>
+              <ToggleRow
+                icon={<IconRefresh />}
+                label="Install automatically"
+                note="New versions install on their own when you aren't recording, and Rekko restarts."
+                checked={prefs.autoUpdate}
+                onChange={(v) => save("autoUpdate", v)}
+              />
+            </Card>
           </Section>
           <Show when={error()}>
             <div class="banner error" role="alert">

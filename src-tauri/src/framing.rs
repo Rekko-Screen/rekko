@@ -117,6 +117,15 @@ pub fn bitrate(w: u32, h: u32, fps: u32) -> u32 {
     (BPS_1080P30 * pixels * rate).clamp(500_000.0, 80_000_000.0) as u32
 }
 
+/// The video bitrate for a quality choice: an exact kbps when one is set,
+/// otherwise `bitrate` scaled by the level.
+pub fn bitrate_for(w: u32, h: u32, fps: u32, q: &crate::formats::Quality) -> u32 {
+    if q.video_kbps > 0 {
+        return (q.video_kbps as u64 * 1000).clamp(500_000, 80_000_000) as u32;
+    }
+    (bitrate(w, h, fps) as f64 * q.video.factor()).clamp(500_000.0, 80_000_000.0) as u32
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -235,5 +244,20 @@ mod tests {
         // Larger or faster never costs fewer bits.
         assert!(bitrate(1280, 720, 60) > bitrate(1280, 720, 30));
         assert!(bitrate(1920, 1080, 30) > bitrate(1280, 720, 30));
+    }
+
+    #[test]
+    fn quality_levels_scale_the_bitrate() {
+        use crate::formats::{Quality, VideoQuality};
+        let high = bitrate_for(1920, 1080, 30, &Quality::default());
+        assert_eq!(high, bitrate(1920, 1080, 30));
+        let good = bitrate_for(1920, 1080, 30, &Quality { video: VideoQuality::Good, ..Quality::default() });
+        let max = bitrate_for(1920, 1080, 30, &Quality { video: VideoQuality::Max, ..Quality::default() });
+        assert!(good < high && high < max);
+        let exact = Quality { video_kbps: 12_000, video: VideoQuality::Good, ..Quality::default() };
+        assert_eq!(bitrate_for(1280, 720, 30, &exact), 12_000_000);
+        assert_eq!(bitrate_for(1280, 720, 30, &Quality { video_kbps: 1, ..Quality::default() }), 500_000);
+        assert_eq!(Quality::default().audio_kbps(), 192);
+        assert_eq!(Quality { audio_kbps: 320, ..Quality::default() }.audio_kbps(), 320);
     }
 }

@@ -255,6 +255,8 @@ pub struct WriterConfig {
     pub height: u32,
     pub fps: u32,
     pub bitrate: u32,
+    /// Sound bitrate in kbps (192 when 0). AAC tops out at 192.
+    pub audio_kbps: u32,
     pub audio: bool,
     /// False for audio-only recordings (no video stream at all).
     pub video: bool,
@@ -341,18 +343,29 @@ fn listed_audio_type(subtype: &GUID, max_bytes: u32) -> Option<IMFMediaType> {
     }
 }
 
-/// The compressed sound type for `codec` (192 kbps where it applies).
-fn audio_output(codec: AudioCodec) -> windows::core::Result<IMFMediaType> {
+/// AAC rates Media Foundation's encoder takes, in bytes per second.
+const AAC_RATES: [u32; 4] = [12_000, 16_000, 20_000, 24_000];
+
+/// The highest AAC rate up to `kbps` (the lowest when `kbps` is below them).
+pub(crate) fn aac_bytes(kbps: u32) -> u32 {
+    let want = kbps * 125;
+    AAC_RATES.iter().copied().filter(|&b| b <= want).max().unwrap_or(AAC_RATES[0])
+}
+
+/// The compressed sound type for `codec` at up to `kbps` (192 when 0).
+fn audio_output(codec: AudioCodec, kbps: u32) -> windows::core::Result<IMFMediaType> {
+    let kbps = if kbps == 0 { 192 } else { kbps };
+    let max_bytes = kbps * 125;
     unsafe {
         match codec {
             AudioCodec::Aac => {
                 let out = audio_type(&MFAudioFormat_AAC)?;
-                out.SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, 24_000)?;
+                out.SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, aac_bytes(kbps))?;
                 out.SetUINT32(&MF_MT_AAC_PAYLOAD_TYPE, 0)?;
                 Ok(out)
             }
             AudioCodec::Pcm => pcm_type(),
-            AudioCodec::Mp3 => match listed_audio_type(&MFAudioFormat_MP3, 24_000) {
+            AudioCodec::Mp3 => match listed_audio_type(&MFAudioFormat_MP3, max_bytes) {
                 Some(t) => Ok(t),
                 None => {
                     let t = MFCreateMediaType()?;
@@ -360,7 +373,7 @@ fn audio_output(codec: AudioCodec) -> windows::core::Result<IMFMediaType> {
                     t.SetGUID(&MF_MT_SUBTYPE, &MFAudioFormat_MP3)?;
                     t.SetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND, AUDIO_RATE)?;
                     t.SetUINT32(&MF_MT_AUDIO_NUM_CHANNELS, AUDIO_CHANNELS)?;
-                    t.SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, 24_000)?;
+                    t.SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, max_bytes.min(40_000))?;
                     Ok(t)
                 }
             },
@@ -368,7 +381,8 @@ fn audio_output(codec: AudioCodec) -> windows::core::Result<IMFMediaType> {
                 Some(t) => Ok(t),
                 None => audio_type(&MFAudioFormat_FLAC),
             },
-            AudioCodec::Wma => listed_audio_type(&MFAudioFormat_WMAudioV8, 24_000)
+            AudioCodec::Wma => listed_audio_type(&MFAudioFormat_WMAudioV8, max_bytes)
+                .or_else(|| listed_audio_type(&MFAudioFormat_WMAudioV8, u32::MAX))
                 .ok_or_else(|| windows::core::Error::new(MF_E_TRANSFORM_NOT_POSSIBLE_FOR_CURRENT_MEDIATYPE_COMBINATION, "no WMA encoder for 48 kHz stereo")),
         }
     }
@@ -474,7 +488,7 @@ impl Mp4Writer {
             // Audio: 48 kHz stereo 16-bit PCM -> AAC 192 kbps (or MP3, WAV,
             // FLAC, WMA).
             let audio = if cfg.audio {
-                let out = audio_output(cfg.encoding.audio)?;
+                let out = audio_output(cfg.encoding.audio, cfg.audio_kbps)?;
                 let idx = writer.AddStream(&out)?;
                 writer.SetInputMediaType(idx, &pcm_type()?, None)?;
                 Some(idx)
@@ -695,6 +709,7 @@ pub fn self_test(width: u32, height: u32, frames: u32, hardware: bool, path: &Pa
         height,
         fps,
         bitrate: 4_000_000,
+        audio_kbps: 0,
         audio: true,
         video: true,
         hardware,
@@ -728,7 +743,7 @@ pub fn self_test(width: u32, height: u32, frames: u32, hardware: bool, path: &Pa
 pub fn format_test(encoding: Encoding, path: &Path) -> Result<(), String> {
     let video = encoding.video.is_some();
     let (width, height, fps) = (320, 240, 30);
-    let cfg = WriterConfig { width, height, fps, bitrate: 1_000_000, audio: true, video, hardware: true, encoding };
+    let cfg = WriterConfig { width, height, fps, bitrate: 1_000_000, audio_kbps: 0, audio: true, video, hardware: true, encoding };
     let mut w = Mp4Writer::create(path, &cfg)?;
     let silence = vec![0u8; (AUDIO_RATE / fps * AUDIO_BLOCK_ALIGN) as usize];
     for i in 0..15 {

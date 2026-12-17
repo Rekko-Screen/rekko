@@ -4,6 +4,36 @@ All notable changes to Rekko are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [0.12.0] - 2026-12-17
+
+Download `Rekko_0.12.0_x64_Setup.exe` (installer) or `Rekko_0.12.0_x64_portable.zip` (unzip and
+run `Rekko.exe`, no installation). Windows 10 1903+ or Windows 11 (64-bit) with WebView2.
+
+### Added
+- **Camera background** (Settings → Camera) is now one choice: Off, Blur, or **Silhouette**.
+  Silhouette removes the background: only you appear on the screen, in a portrait frame with a
+  straight bottom instead of the circle. Off by default.
+- **Sound quality** in kbps (128, 192, 256 or 320; 192 by default). MP4 and M4A sound stops at
+  192 kbps, the most Windows' AAC encoder takes; MP3 uses the full rate.
+- **Video quality**: Good, High (default) or Maximum, and an exact bitrate in kbps for advanced use.
+- **Wide windows**: Rekko can be maximized. The home screen puts the inputs beside a large record
+  button, Settings shows its tabs as a side list, and Recordings fill the width as cards.
+
+### Changed
+- Settings redesigned: one compact line per setting with an icon, details in tooltips.
+- The theme moved to Settings → About and follows Windows by default.
+- The two bottom-left buttons on the home screen are one **Recordings** button.
+- No more underlined buttons; the level line under Microphone and System sound only shows when
+  they are on.
+- **Remove silences** is gentler: only pauses of 1.5 s or more where you neither speak nor move
+  the mouse are cut, at least 2 s apart, with a short dissolve and audio fade at each cut. Auto
+  zoom stays steady across cuts instead of jumping.
+
+### Fixed
+- The notes window could freeze Rekko and wouldn't close.
+- Rekko showed "Not Responding" while editing a video; editing now runs at a lower priority.
+- The Camera row on the home screen could be cut off in a short window.
+
 ## [0.11.0] - 2026-12-17
 
 Download `Rekko_0.11.0_x64_Setup.exe` (installer) or `Rekko_0.11.0_x64_portable.zip` (unzip and

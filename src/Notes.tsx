@@ -10,15 +10,14 @@ const SIZES = [12, 14, 16, 19, 23, 28] as const;
 
 /** The app's theme as Settings has it ("system" follows Windows). */
 function themeOf(): "dark" | "light" {
-  let t: unknown = "dark";
+  let t: unknown = "system";
   try {
-    t = (JSON.parse(localStorage.getItem(PREFS_KEY) ?? "{}") as { theme?: unknown }).theme;
+    t = (JSON.parse(localStorage.getItem(PREFS_KEY) ?? "{}") as { appTheme?: unknown }).appTheme;
   } catch {
     /* default */
   }
   if (t === "light" || t === "dark") return t;
-  if (t === "system") return window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
-  return "dark";
+  return window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
 }
 
 export default function Notes() {

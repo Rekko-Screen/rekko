@@ -308,7 +308,6 @@ const FEATURES = [
   "chapters",
   "redo",
   "notes",
-  "cameraBlur",
   "autoZoom",
   "removeSilences",
   "subtitles",
@@ -324,10 +323,36 @@ test("every new feature is off by default and keeps its own saved switch", () =>
     for (const g of FEATURES) if (g !== f) assert.equal(on[g], false, `${f} turned ${g} on`);
     assert.equal(normalizePrefs({ [f]: "yes" })[f], false, `${f} ignores a bad value`);
   }
-  assert.equal(DEFAULT_PREFS.theme, "dark");
-  assert.equal(normalizePrefs({ theme: "light" }).theme, "light");
-  assert.equal(normalizePrefs({ theme: "system" }).theme, "system");
-  assert.equal(normalizePrefs({ theme: "pink" }).theme, "dark");
+  assert.equal(DEFAULT_PREFS.appTheme, "system");
+  assert.equal(normalizePrefs({ appTheme: "light" }).appTheme, "light");
+  assert.equal(normalizePrefs({ appTheme: "pink" }).appTheme, "system");
+  // 0.11.0 saved its dark default as `theme`: the theme now follows Windows.
+  assert.equal(normalizePrefs({ theme: "dark" }).appTheme, "system");
+});
+
+test("camera background is off by default, and 0.11.0's blur switch carries over", () => {
+  assert.equal(DEFAULT_PREFS.cameraBackground, "off");
+  assert.equal(normalizePrefs({ cameraBlur: true }).cameraBackground, "blur");
+  assert.equal(normalizePrefs({ cameraBlur: false }).cameraBackground, "off");
+  assert.equal(normalizePrefs({ cameraBackground: "silhouette", cameraBlur: true }).cameraBackground, "silhouette");
+  assert.equal(normalizePrefs({ cameraBackground: "green" }).cameraBackground, "off");
+});
+
+test("sound kbps and video quality are checked and sent with a recording", () => {
+  assert.equal(DEFAULT_PREFS.audioKbps, 192);
+  assert.equal(DEFAULT_PREFS.videoQuality, "high");
+  assert.equal(DEFAULT_PREFS.videoKbps, 0);
+  assert.equal(normalizePrefs({ audioKbps: 320 }).audioKbps, 320);
+  assert.equal(normalizePrefs({ audioKbps: 200 }).audioKbps, 192);
+  assert.equal(normalizePrefs({ videoQuality: "max" }).videoQuality, "max");
+  assert.equal(normalizePrefs({ videoQuality: "ultra" }).videoQuality, "high");
+  assert.equal(normalizePrefs({ videoKbps: 12000 }).videoKbps, 12000);
+  assert.equal(normalizePrefs({ videoKbps: "9000" }).videoKbps, 9000);
+  assert.equal(normalizePrefs({ videoKbps: 10 }).videoKbps, 500);
+  assert.equal(normalizePrefs({ videoKbps: 999999 }).videoKbps, 80000);
+  assert.equal(normalizePrefs({ videoKbps: -3 }).videoKbps, 0);
+  const o = recordOptions({ ...DEFAULT_PREFS, audioKbps: 256, videoQuality: "good", videoKbps: 0 }, null, 0);
+  assert.deepEqual(o.quality, { audioKbps: 256, video: "good", videoKbps: 0 });
 });
 
 test("subtitle language and zoom level are checked when loaded", () => {

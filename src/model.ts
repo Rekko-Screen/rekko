@@ -66,8 +66,17 @@ export type Prefs = {
   deleteWithoutAsking: boolean;
   /** Download and install new versions on their own (when not recording). Off: only say a new version is out. */
   autoUpdate: boolean;
-  /** Colours of the app: dark, light, or the same as Windows. */
-  theme: Theme;
+  /**
+   * Colours of the app: dark, light, or the same as Windows (default).
+   * Saved as `appTheme`: 0.11.0 saved `theme` as dark by default.
+   */
+  appTheme: Theme;
+  /** Sound bitrate in kbps. */
+  audioKbps: AudioKbps;
+  /** Video quality level; `videoKbps` overrides it when not 0. */
+  videoQuality: VideoQuality;
+  /** Exact video bitrate in kbps (advanced); 0 lets `videoQuality` decide. */
+  videoKbps: number;
 
   // While recording (each off by default, each with its own switch).
   /** A soft halo around the mouse and a ripple on every click. */
@@ -89,8 +98,8 @@ export type Prefs = {
   /** A notes window you see but the recording doesn't, opened with `notesShortcut`. */
   notes: boolean;
   notesShortcut: string;
-  /** Blur what is behind you in the camera. */
-  cameraBlur: boolean;
+  /** What happens behind you in the camera: nothing, blur, or removed (silhouette). */
+  cameraBackground: CameraBackground;
 
   // After recording (each off by default).
   /** Zoom in where you click and type. */
@@ -112,6 +121,18 @@ export type Prefs = {
 };
 
 export type Theme = "dark" | "light" | "system";
+export type CameraBackground = "off" | "blur" | "silhouette";
+export const AUDIO_KBPS = [128, 192, 256, 320] as const;
+export type AudioKbps = (typeof AUDIO_KBPS)[number];
+export type VideoQuality = "good" | "high" | "max";
+/** Video quality levels, smallest files first. */
+export const VIDEO_QUALITIES: readonly { id: VideoQuality; label: string }[] = [
+  { id: "good", label: "Good" },
+  { id: "high", label: "High" },
+  { id: "max", label: "Maximum" },
+];
+/** The highest kbps M4A and MP4 sound (AAC) can use on Windows. */
+export const AAC_MAX_KBPS = 192;
 
 /** Languages the subtitles can be in (same list as the backend's). */
 export const SUBTITLE_LANGUAGES = [
@@ -190,7 +211,10 @@ export const DEFAULT_PREFS: Prefs = {
   recordCountdown: 3,
   deleteWithoutAsking: false,
   autoUpdate: false,
-  theme: "dark",
+  appTheme: "system",
+  audioKbps: 192,
+  videoQuality: "high",
+  videoKbps: 0,
   cursorHighlight: false,
   keystrokes: false,
   drawing: false,
@@ -203,7 +227,7 @@ export const DEFAULT_PREFS: Prefs = {
   redoShortcut: DEFAULT_SHORTCUTS.redo,
   notes: false,
   notesShortcut: DEFAULT_SHORTCUTS.notes,
-  cameraBlur: false,
+  cameraBackground: "off",
   autoZoom: false,
   zoomLevel: 2,
   removeSilences: false,
@@ -227,7 +251,7 @@ export const VIDEO_FORMATS: readonly FormatInfo<VideoFormat>[] = [
 /** Audio-only formats, the default first. */
 export const AUDIO_FORMATS: readonly FormatInfo<AudioFormat>[] = [
   { id: "m4a", label: "M4A (AAC)", note: "Small and clear, plays everywhere." },
-  { id: "mp3", label: "MP3", note: "192 kbps, works on every device." },
+  { id: "mp3", label: "MP3", note: "Works on every device." },
   { id: "wav", label: "WAV", note: "Uncompressed: best for editing, about 11 MB per minute." },
   { id: "flac", label: "FLAC", note: "Lossless and about half the size of WAV." },
   { id: "wma", label: "WMA", note: "Windows Media Audio." },
@@ -255,6 +279,13 @@ export function resolutionLabel(r: Resolution): string {
 const oneOf = <T>(v: unknown, allowed: readonly T[], fallback: T): T => (allowed.includes(v as T) ? (v as T) : fallback);
 const bool = (v: unknown, fallback: boolean) => (typeof v === "boolean" ? v : fallback);
 const str = (v: unknown, fallback: string) => (typeof v === "string" ? v : fallback);
+
+/** An exact video bitrate in kbps between 500 and 80,000, or 0 (automatic). */
+export function videoKbps(v: unknown): number {
+  const n = typeof v === "number" ? v : typeof v === "string" ? Number(v.trim()) : NaN;
+  if (!Number.isFinite(n) || n <= 0) return 0;
+  return Math.round(Math.min(80000, Math.max(500, n)));
+}
 
 /** A dragged camera position with both shares in 0..1, or null when it isn't one. */
 export function cameraPosition(v: unknown): CameraPosition | null {
@@ -309,7 +340,10 @@ export function normalizePrefs(raw: unknown): Prefs {
     recordCountdown: oneOf(o.recordCountdown, COUNTDOWNS, o.countdown ? oneOf(o.countdown, COUNTDOWNS, d.recordCountdown) : d.recordCountdown),
     deleteWithoutAsking: bool(o.deleteWithoutAsking, d.deleteWithoutAsking),
     autoUpdate: bool(o.autoUpdate, d.autoUpdate),
-    theme: oneOf(o.theme, ["dark", "light", "system"] as const, d.theme),
+    appTheme: oneOf(o.appTheme, ["dark", "light", "system"] as const, d.appTheme),
+    audioKbps: oneOf(o.audioKbps, AUDIO_KBPS, d.audioKbps),
+    videoQuality: oneOf(o.videoQuality, VIDEO_QUALITIES.map((q) => q.id), d.videoQuality),
+    videoKbps: videoKbps(o.videoKbps),
     cursorHighlight: bool(o.cursorHighlight, d.cursorHighlight),
     keystrokes: bool(o.keystrokes, d.keystrokes),
     drawing: bool(o.drawing, d.drawing),
@@ -322,7 +356,7 @@ export function normalizePrefs(raw: unknown): Prefs {
     redoShortcut: shortcut(o.redoShortcut, d.redoShortcut),
     notes: bool(o.notes, d.notes),
     notesShortcut: shortcut(o.notesShortcut, d.notesShortcut),
-    cameraBlur: bool(o.cameraBlur, d.cameraBlur),
+    cameraBackground: oneOf(o.cameraBackground, ["off", "blur", "silhouette"] as const, o.cameraBlur === true ? "blur" : d.cameraBackground),
     autoZoom: bool(o.autoZoom, d.autoZoom),
     zoomLevel: oneOf(o.zoomLevel, ZOOM_LEVELS, d.zoomLevel),
     removeSilences: bool(o.removeSilences, d.removeSilences),
@@ -520,6 +554,7 @@ export function recordOptions(p: Prefs, source: SourceSel | null, cameras: numbe
     video_format: usableFormat(p.videoFormat, DEFAULT_PREFS.videoFormat, formats),
     audio_format: usableFormat(p.audioFormat, DEFAULT_PREFS.audioFormat, formats),
     effects: audio ? undefined : effectsOf(p),
+    quality: { audioKbps: p.audioKbps, video: p.videoQuality, videoKbps: p.videoKbps },
   };
 }
 

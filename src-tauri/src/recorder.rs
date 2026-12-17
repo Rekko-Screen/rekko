@@ -40,7 +40,7 @@ use crate::effects::Effects;
 use crate::events::EventLog;
 use crate::input_hook::Watcher;
 use crate::live::Live;
-use crate::formats::{AudioFormat, Encoding, VideoFormat};
+use crate::formats::{AudioFormat, Encoding, Quality, VideoFormat};
 use crate::framing::{self, Area, Framing};
 use crate::mf_writer::{self, FrameReader, Mp4Writer, VideoFrame, WriterConfig, HNS_PER_SEC};
 use crate::nv12::Matrix;
@@ -258,6 +258,9 @@ pub struct RecordOptions {
     /// Effects turned on in Settings (drawing, cursor, shortcuts, editing…).
     #[serde(default)]
     pub effects: Effects,
+    /// Sound kbps and video quality.
+    #[serde(default)]
+    pub quality: Quality,
 }
 
 #[derive(Serialize, Clone)]
@@ -643,6 +646,7 @@ struct Plan {
     allow_fallback: bool,
     /// Container and codecs of the files.
     encoding: Encoding,
+    quality: Quality,
 }
 
 impl Plan {
@@ -832,7 +836,8 @@ impl Shared {
             width: w,
             height: h,
             fps: self.plan.fps,
-            bitrate: framing::bitrate(w, h, self.plan.fps),
+            bitrate: framing::bitrate_for(w, h, self.plan.fps, &self.plan.quality),
+            audio_kbps: self.plan.quality.audio_kbps(),
             audio: self.plan.audio,
             video: true,
             hardware: self.hardware.load(Ordering::SeqCst),
@@ -867,6 +872,7 @@ impl Shared {
                 height: 0,
                 fps: 30,
                 bitrate: 0,
+                audio_kbps: self.plan.quality.audio_kbps(),
                 audio: true,
                 video: false,
                 hardware: false,
@@ -888,13 +894,16 @@ impl Shared {
         // Follows the bubble live when the user drags it during a recording.
         let place = overlay::placement_at(w as usize, h as usize, corner, size, overlay::spot())?;
         let picture = self.camera.lock().as_ref()?.latest()?;
+        if picture.cutout {
+            self.live.silhouette();
+        }
         let mut cache = self.tile.lock();
         if let Some((seq, d, tile)) = cache.as_ref() {
             if *seq == picture.seq && *d == place.d {
                 return Some((tile.clone(), place));
             }
         }
-        let tile = Arc::new(overlay::build_tile(
+        let tile = Arc::new(overlay::build_tile_with(
             &picture.bgra,
             picture.width * 4,
             picture.width,
@@ -902,6 +911,7 @@ impl Shared {
             place.d,
             Matrix::for_height(h),
             true,
+            picture.cutout,
         )?);
         *cache = Some((picture.seq, place.d, tile.clone()));
         Some((tile, place))
@@ -1491,6 +1501,7 @@ impl Session {
             camera: camera_opts.as_ref().map(CameraOptions::bubble),
             allow_fallback,
             encoding,
+            quality: opts.quality,
         };
         let effects = if video { opts.effects.clone() } else { Effects::default() };
         let live = Live::new(effects.clone(), camera_opts.is_some(), source.clone());

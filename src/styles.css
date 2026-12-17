@@ -246,6 +246,7 @@ html[data-keyboard] .source:has(select:focus) {
 }
 
 .group {
+  flex: none;
   display: flex;
   flex-direction: column;
   gap: 2px;
@@ -600,13 +601,18 @@ html[data-keyboard] .source:has(select:focus) {
   justify-content: space-between;
   gap: 8px;
 }
-.link {
+.link,
+.text-btn {
   color: var(--ink-2);
-  text-decoration: underline;
-  text-underline-offset: 2px;
+  text-decoration: none;
+  font-weight: 600;
+  padding: 3px 8px;
+  border-radius: 6px;
 }
-.link:hover {
+.link:hover:not(:disabled),
+.text-btn:hover:not(:disabled) {
   color: var(--ink);
+  background: var(--tint);
 }
 .folder {
   display: flex;
@@ -707,6 +713,13 @@ html[data-keyboard] .source:has(select:focus) {
 }
 .choice button {
   flex: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 0 8px;
+  white-space: nowrap;
   height: 30px;
   border-radius: 7px;
   color: var(--ink-2);
@@ -725,9 +738,11 @@ html[data-keyboard] .source:has(select:focus) {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 9px 12px;
-  background: var(--surface);
-  border-radius: 9px;
+  max-width: 100%;
+  height: 32px;
+  padding: 0 10px;
+  background: var(--surface-2);
+  border-radius: 8px;
   text-align: left;
   color: var(--ink-2);
 }
@@ -739,7 +754,7 @@ html[data-keyboard] .source:has(select:focus) {
   text-overflow: ellipsis;
 }
 .path:hover {
-  background: var(--surface-2);
+  background: var(--hover);
   color: var(--ink);
 }
 .about {
@@ -1281,4 +1296,359 @@ html[data-keyboard] .source:has(select:focus) {
 }
 .notes-text::placeholder {
   color: var(--ink-3);
+}
+
+/* ---------- 0.12: compact settings, home layout, wide windows ---------- */
+
+/* Settings: boxes of one-line settings, details in tooltips. */
+.card {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  padding: 2px 12px;
+  background: var(--surface);
+  border-radius: 12px;
+}
+.card-title {
+  padding: 10px 0 2px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--ink-3);
+}
+.line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: 10px;
+  row-gap: 8px;
+  min-height: 46px;
+  padding: 8px 0;
+}
+.line + .line,
+.line + .line-btn,
+.line-btn + .line,
+.line-extra + .line,
+.key-line + .key-line {
+  border-top: 1px solid var(--line);
+}
+.line-head {
+  flex: 1 1 auto;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.line-ic {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+  background: var(--surface-2);
+  color: var(--ink-2);
+}
+.line-ic svg {
+  width: 16px;
+  height: 16px;
+}
+.line-name {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  font-weight: 500;
+}
+.line-name kbd {
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--surface-2);
+  font-family: var(--mono);
+  font-size: 10px;
+  color: var(--ink-3);
+  white-space: nowrap;
+}
+.line-ctl {
+  flex: 0 1 auto;
+  display: flex;
+  justify-content: flex-end;
+  min-width: 0;
+  margin-left: auto;
+}
+.line-ctl:empty {
+  display: none;
+}
+.line-ctl .choice {
+  background: var(--surface-2);
+}
+.line-ctl .choice button.on {
+  background: var(--surface);
+}
+.line-ctl .choice button {
+  flex: 0 1 auto;
+  height: 26px;
+  font-size: 12px;
+}
+.line-ctl .select {
+  max-width: 190px;
+  background: var(--surface-2);
+}
+.line-ctl .select select {
+  height: 30px;
+  font-size: 12px;
+  text-overflow: ellipsis;
+}
+.line.stack .line-ctl {
+  flex: 1 1 100%;
+  justify-content: stretch;
+  margin-left: 0;
+}
+.line.stack .line-ctl > * {
+  flex: 1;
+  max-width: none;
+}
+.line.stack .line-ctl .choice button {
+  flex: 1;
+}
+.line-status {
+  flex: 1 1 100%;
+  font-size: 11.5px;
+  color: var(--ink-3);
+}
+.line-status.bad {
+  color: var(--amber);
+}
+.line-btn {
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0 0 10px;
+}
+.line-btn svg {
+  width: 14px;
+  height: 14px;
+}
+.line-extra {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 0 0 10px;
+}
+.line-extra .text-input {
+  background: var(--surface-2);
+}
+.num {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.num .unit {
+  font-size: 11.5px;
+  color: var(--ink-3);
+}
+.num-input {
+  width: 92px;
+  height: 30px;
+  background: var(--surface-2);
+  text-align: right;
+  font-size: 12px;
+}
+.num-input::-webkit-inner-spin-button {
+  opacity: 0.4;
+}
+.key-line {
+  padding: 7px 0;
+}
+.key-line .key-field {
+  background: var(--surface-2);
+}
+.about-license {
+  font-size: 11px;
+  color: var(--ink-3);
+}
+.tab-name {
+  display: none;
+}
+.settings .section > .note {
+  padding: 0 4px;
+}
+
+/* Home: the record deck between the inputs and the last take. */
+.main > * {
+  flex: none;
+}
+.main > .home {
+  flex: 1 0 auto;
+}
+.home {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-height: 0;
+}
+.home-side,
+.home-after {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.home-side > *,
+.home-after > * {
+  flex: none;
+}
+.home-after:empty {
+  display: none;
+}
+.foot-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  height: 32px;
+  padding: 0 10px 0 7px;
+  border-radius: 8px;
+  color: var(--ink-2);
+  font-weight: 500;
+  font-size: 12.5px;
+}
+.foot-btn:hover:not(:disabled) {
+  background: var(--surface);
+  color: var(--ink);
+}
+.foot-btn:disabled {
+  opacity: 0.35;
+}
+.dialog {
+  max-width: 420px;
+}
+
+/* Wider windows: inputs on the left, a large record deck on the right. */
+@media (min-width: 640px) {
+  .main,
+  .settings,
+  .library {
+    padding: 20px 24px;
+  }
+  .home {
+    display: grid;
+    grid-template-columns: minmax(280px, 400px) minmax(0, 1fr);
+    grid-template-rows: auto 1fr;
+    gap: 16px 24px;
+    align-items: start;
+  }
+  .home-side {
+    grid-column: 1;
+    grid-row: 1;
+  }
+  .home-after {
+    grid-column: 1;
+    grid-row: 2;
+  }
+  .deck {
+    grid-column: 2;
+    grid-row: 1 / span 2;
+    align-self: stretch;
+    min-height: 320px;
+    background: var(--surface);
+    border-radius: 16px;
+  }
+  .deck .deck-row {
+    zoom: 1.2;
+  }
+  .deck .time {
+    font-size: 32px;
+  }
+  .main > .banner {
+    align-self: stretch;
+  }
+
+  /* Settings: the tabs become a side list with names. */
+  .settings {
+    display: grid;
+    grid-template-columns: 200px minmax(0, 640px);
+    grid-template-rows: auto auto 1fr;
+    justify-content: center;
+    align-content: start;
+    gap: 16px 28px;
+  }
+  .settings > .settings-head {
+    grid-column: 1 / -1;
+    margin: 0;
+  }
+  .settings > .tabs {
+    grid-column: 1;
+    grid-row: 2 / span 2;
+    align-self: start;
+    flex-direction: column;
+    top: 0;
+    box-shadow: none;
+  }
+  .settings > .section,
+  .settings > .banner {
+    grid-column: 2;
+    grid-row: 2;
+  }
+  .settings > .banner {
+    grid-row: 3;
+    align-self: start;
+  }
+  .tabs [role="tab"] {
+    flex: none;
+    display: flex;
+    justify-content: flex-start;
+    gap: 10px;
+    height: 36px;
+    padding: 0 12px;
+  }
+  .tab-name {
+    display: inline;
+    font-weight: 500;
+  }
+
+  /* Recordings: cards that fill the width. */
+  .library > * {
+    width: 100%;
+    max-width: 1100px;
+    margin-left: auto;
+    margin-right: auto;
+  }
+  .rec-list {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+    gap: 8px;
+  }
+  .item {
+    min-height: 56px;
+  }
+}
+
+/* Very wide or full screen: everything a bit larger, kept centred. */
+@media (min-width: 1100px) {
+  .main > * {
+    width: 100%;
+    max-width: 1100px;
+    margin-left: auto;
+    margin-right: auto;
+  }
+  .home {
+    grid-template-columns: minmax(320px, 440px) minmax(0, 1fr);
+    gap: 20px 32px;
+  }
+  .deck {
+    min-height: 420px;
+  }
+  .deck .deck-row {
+    zoom: 1.45;
+  }
+  .deck .time {
+    font-size: 38px;
+  }
+}
+@media (min-height: 760px) and (min-width: 640px) {
+  .main {
+    padding-top: 28px;
+  }
 }
