@@ -84,14 +84,6 @@ impl EventLog {
         }
     }
 
-    /// Where to zoom: clicks and typing.
-    pub fn focus_points(&self) -> Vec<Focus> {
-        let mut f: Vec<Focus> =
-            self.clicks.iter().map(|c| Focus { t: c.t, x: c.x, y: c.y }).chain(self.typing.iter().copied()).collect();
-        f.sort_by_key(|p| p.t);
-        f
-    }
-
     /// When the user did something (a silence is not cut right next to it).
     pub fn activity(&self) -> Vec<u64> {
         let mut a: Vec<u64> = self
@@ -122,9 +114,12 @@ impl EventLog {
         self.bubble.iter().rev().find(|b| b.0 <= t).and_then(|b| b.1)
     }
 
-    /// Zoom points while the screen fills the video (no zoom on the camera).
-    pub fn zoom_points(&self) -> Vec<Focus> {
-        self.focus_points().into_iter().filter(|f| self.layout_at(f.t) == Layout::Screen).collect()
+    /// Clicks and typing for the zoom, while the screen fills the video.
+    pub fn zoom_actions(&self) -> (Vec<Focus>, Vec<Focus>) {
+        let screen = |f: &Focus| self.layout_at(f.t) == Layout::Screen;
+        let clicks = self.clicks.iter().map(|c| Focus { t: c.t, x: c.x, y: c.y }).filter(screen).collect();
+        let typing = self.typing.iter().copied().filter(screen).collect();
+        (clicks, typing)
     }
 }
 
@@ -164,8 +159,9 @@ mod tests {
         log.click(100, 0.2, 0.2, false);
         log.click(2000, 0.5, 0.5, false);
         log.typing(4000, 0.7, 0.7);
-        let z = log.zoom_points();
-        assert_eq!(z.iter().map(|f| f.t).collect::<Vec<_>>(), vec![100, 4000]);
+        let (clicks, typing) = log.zoom_actions();
+        assert_eq!(clicks.iter().map(|f| f.t).collect::<Vec<_>>(), vec![100]);
+        assert_eq!(typing.iter().map(|f| f.t).collect::<Vec<_>>(), vec![4000]);
         log.shortcut(50, "Ctrl + C".into());
         assert_eq!(log.activity(), vec![50, 100, 2000, 4000]);
         log.mouse(3000, 0.1, 0.1);

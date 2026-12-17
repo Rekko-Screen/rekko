@@ -132,12 +132,14 @@ impl<'a, P: Pieces> AudioOut<'a, P> {
                     let n = (a + k.len() * PER_MS).min(until) - p;
                     let into = p - a;
                     let len = k.len() as f64;
-                    let (fade_in, fade_out) = (k.src_start > 0, k.src_end < source_ms);
+                    let held_after = i == keeps.len() && self.timeline.hold_ms > 0;
+                    let (fade_in, fade_out) = (k.src_start > 0, k.src_end < source_ms || held_after);
                     self.cursor.take(k.src_start * PER_MS + into, n as usize, &mut self.piece)?;
                     out.reserve(self.piece.len() * 2);
                     for (j, f) in self.piece.chunks_exact(CH).enumerate() {
                         let t = (into + j as u64) as f64 / PER_MS as f64;
-                        let g = edit_plan::edge_gain(t, len, fade_in, fade_out);
+                        let out_ms = (k.out_start as f64) + t;
+                        let g = edit_plan::edge_gain(t, len, fade_in, fade_out) * (1.0 - self.timeline.dim_at(out_ms));
                         for s in f {
                             let v = if g >= 1.0 { *s } else { (*s as f32 * g).round() as i16 };
                             out.extend_from_slice(&v.to_le_bytes());
@@ -146,7 +148,7 @@ impl<'a, P: Pieces> AudioOut<'a, P> {
                     self.pos += n;
                 }
                 None => {
-                    // Intro, outro: silence up to the next kept part.
+                    // Intro, held last picture, outro: silence up to the next kept part.
                     let next = keeps.get(i).map_or(until, |k| k.out_start * PER_MS).min(until).max(p + 1);
                     out.extend(std::iter::repeat_n(0u8, (next - p) as usize * CH * 2));
                     self.pos = next;
@@ -253,5 +255,25 @@ mod tests {
         // Well after the cut the recording continues at 4 s.
         assert_eq!(at(3_500), ((4_500 * PER_MS) % 30000) as i16);
         assert_eq!(at(9_500), 0, "outro is silent");
+    }
+
+    #[test]
+    fn the_sound_fades_with_the_picture_at_the_end() {
+        // 4 s recording with words to the end: 5 s held and dimming, 1 s outro.
+        let tl = Timeline::new(4_000, &[], 0, 1_000).with_end_fade(Some(3_000));
+        assert_eq!(tl.hold_ms, 4_000);
+        let mut a = AudioOut::new(&tl, AudioCursor::new(Some(ramp(4))));
+        assert_eq!(a.total(), 9_000 * PER_MS);
+        let mut out = Vec::new();
+        a.until(a.total(), &mut out).unwrap();
+        let s = samples(&out);
+        let at = |ms: u64| s[(ms * PER_MS) as usize * CH];
+        assert_eq!(at(2_000), ((2_000 * PER_MS) % 30000) as i16, "before the last word: as recorded");
+        let raw = ((3_900 * PER_MS) % 30000) as i16;
+        let quieter = at(3_900);
+        assert!(quieter > 0 && quieter < raw, "{quieter} vs {raw}");
+        // The recording ends while dimming: it fades out, then silence.
+        assert!(s[((4_000 * PER_MS) as usize - 1) * CH].abs() < 100);
+        assert_eq!(at(5_000), 0);
     }
 }

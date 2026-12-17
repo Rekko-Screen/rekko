@@ -155,8 +155,32 @@ export const SUBTITLE_LANGUAGES = [
 export type SubtitleLanguage = (typeof SUBTITLE_LANGUAGES)[number][0];
 
 /** How close the automatic zoom goes. */
-export const ZOOM_LEVELS = [1.5, 2, 2.5] as const;
-export type ZoomLevel = (typeof ZOOM_LEVELS)[number];
+/** Auto zoom strength: 1.25× to 3× in steps of 0.25. */
+export const ZOOM_MIN = 1.25;
+export const ZOOM_MAX = 3;
+export const ZOOM_STEP = 0.25;
+/** Named points on the zoom slider. */
+export const ZOOM_MARKS: readonly { value: number; label: string }[] = [
+  { value: 1.5, label: "Light" },
+  { value: 2, label: "Medium" },
+  { value: 2.5, label: "Strong" },
+  { value: 3, label: "Max" },
+];
+export type ZoomLevel = number;
+
+/** A zoom level on the slider's steps, or `fallback` when it isn't a number. */
+export function zoomLevel(v: unknown, fallback: number): number {
+  if (typeof v !== "number" || !Number.isFinite(v)) return fallback;
+  const c = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, v));
+  return Math.round(c / ZOOM_STEP) * ZOOM_STEP;
+}
+
+/** The name of the slider mark at or just below `v`. */
+export function zoomName(v: number): string {
+  let name = "Subtle";
+  for (const m of ZOOM_MARKS) if (v >= m.value - 1e-6) name = m.label;
+  return name;
+}
 
 /** The shortcut settings, each with what it does (Settings → Shortcuts). */
 export const SHORTCUT_KEYS = [
@@ -273,7 +297,9 @@ export const RESOLUTIONS: readonly Resolution[] = ["original", "2160", "1440", "
 
 /** How a resolution is named in Settings. */
 export function resolutionLabel(r: Resolution): string {
-  return r === "original" ? "Original" : `${r}p`;
+  const names: Partial<Record<Resolution, string>> = { "2160": "4K", "1440": "2K", "1080": "Full HD", "720": "HD" };
+  if (r === "original") return "Original";
+  return names[r] ? `${names[r]} (${r}p)` : `${r}p`;
 }
 
 const oneOf = <T>(v: unknown, allowed: readonly T[], fallback: T): T => (allowed.includes(v as T) ? (v as T) : fallback);
@@ -358,7 +384,7 @@ export function normalizePrefs(raw: unknown): Prefs {
     notesShortcut: shortcut(o.notesShortcut, d.notesShortcut),
     cameraBackground: oneOf(o.cameraBackground, ["off", "blur", "silhouette"] as const, o.cameraBlur === true ? "blur" : d.cameraBackground),
     autoZoom: bool(o.autoZoom, d.autoZoom),
-    zoomLevel: oneOf(o.zoomLevel, ZOOM_LEVELS, d.zoomLevel),
+    zoomLevel: zoomLevel(o.zoomLevel, d.zoomLevel),
     removeSilences: bool(o.removeSilences, d.removeSilences),
     subtitles: bool(o.subtitles, d.subtitles),
     subtitleLanguage: oneOf(o.subtitleLanguage, SUBTITLE_LANGUAGES.map(([c]) => c), d.subtitleLanguage),

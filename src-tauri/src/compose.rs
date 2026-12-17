@@ -399,9 +399,14 @@ pub struct Card<'a> {
     pub logo: Option<&'a Rgba>,
 }
 
-/// Length of the intro and of the outro.
+/// Length of the intro.
 pub const CARD_MS: u64 = 2500;
-const CARD_FADE_MS: f32 = 450.0;
+/// Length of the outro: it comes in and goes out slowly.
+pub const OUTRO_MS: u64 = 4000;
+/// How long the intro card fades in and out.
+pub const CARD_FADE_MS: f32 = 450.0;
+/// How long the outro card fades in and out.
+pub const OUTRO_FADE_MS: f32 = 1200.0;
 
 /// The largest size of the logo on a `w × h` card.
 pub fn card_logo_box(w: usize, h: usize) -> (usize, usize) {
@@ -409,12 +414,14 @@ pub fn card_logo_box(w: usize, h: usize) -> (usize, usize) {
 }
 
 /// Draws the card `t_ms` into its `len_ms`: logo above the name, fading in
-/// and out over the backdrop.
-pub fn draw_card(canvas: &mut Canvas, fonts: Option<&Fonts>, card: &Card, t_ms: f32, len_ms: f32, m: Matrix) {
+/// and out over the backdrop in `fade_ms`.
+pub fn draw_card(canvas: &mut Canvas, fonts: Option<&Fonts>, card: &Card, t_ms: f32, len_ms: f32, fade_ms: f32, m: Matrix) {
     let (w, h) = (canvas.w, canvas.h);
     canvas.clear(rgb(m, BACKDROP));
-    let fade_in = (t_ms / CARD_FADE_MS).clamp(0.0, 1.0);
-    let fade_out = ((len_ms - t_ms) / CARD_FADE_MS).clamp(0.0, 1.0);
+    let ease = |x: f32| x * x * (3.0 - 2.0 * x);
+    let fade_ms = fade_ms.max(1.0);
+    let fade_in = ease((t_ms / fade_ms).clamp(0.0, 1.0));
+    let fade_out = ease(((len_ms - t_ms) / fade_ms).clamp(0.0, 1.0));
     let alpha = fade_in.min(fade_out);
     if alpha <= 0.0 {
         return;
@@ -665,16 +672,16 @@ mod tests {
         let card = Card { name: "Toscani TENEKEU", logo: Some(&logo) };
         let mut out = frame(w, h, 16);
         let mut c = Canvas::new(&mut out, w, h).unwrap();
-        draw_card(&mut c, f.as_deref(), &card, 0.0, 2500.0, M);
+        draw_card(&mut c, f.as_deref(), &card, 0.0, 2500.0, CARD_FADE_MS, M);
         let back = Yuv::rgb(M, BACKDROP.0, BACKDROP.1, BACKDROP.2).0[0];
         assert!(out[..w * h].iter().all(|&v| v == back), "nothing shows at the first instant");
         let mut c = Canvas::new(&mut out, w, h).unwrap();
-        draw_card(&mut c, f.as_deref(), &card, 1250.0, 2500.0, M);
+        draw_card(&mut c, f.as_deref(), &card, 1250.0, 2500.0, CARD_FADE_MS, M);
         assert!(out[..w * h].iter().filter(|&&v| v > 200).count() >= 40 * 20 / 2);
         // A name alone, and an empty card, are fine too.
         let mut c = Canvas::new(&mut out, w, h).unwrap();
-        draw_card(&mut c, f.as_deref(), &Card { name: "Rekko", logo: None }, 1000.0, 2500.0, M);
+        draw_card(&mut c, f.as_deref(), &Card { name: "Rekko", logo: None }, 1000.0, 2500.0, CARD_FADE_MS, M);
         let mut c = Canvas::new(&mut out, w, h).unwrap();
-        draw_card(&mut c, None, &Card { name: "", logo: None }, 1000.0, 2500.0, M);
+        draw_card(&mut c, None, &Card { name: "", logo: None }, 1000.0, 2500.0, CARD_FADE_MS, M);
     }
 }

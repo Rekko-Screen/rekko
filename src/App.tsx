@@ -47,7 +47,11 @@ import {
   SUBTITLE_LANGUAGES,
   VIDEO_FORMATS,
   VIDEO_QUALITIES,
-  ZOOM_LEVELS,
+  ZOOM_MARKS,
+  ZOOM_MAX,
+  ZOOM_MIN,
+  ZOOM_STEP,
+  zoomName,
   activeShortcuts,
   areaLabel,
   availability,
@@ -445,6 +449,45 @@ function Switch(props: { checked: boolean; disabled?: boolean; label: string; on
  * in the name's tooltip (`hint`); `status` is a short line under it, only for
  * what needs attention.
  */
+/** Zoom strength: a slider with named marks under it. */
+function ZoomSlider(props: { value: number; onChange: (v: number) => void }) {
+  const pos = (v: number) => `${((v - ZOOM_MIN) / (ZOOM_MAX - ZOOM_MIN)) * 100}%`;
+  return (
+    <div class="zoom-slider">
+      <div class="zoom-head">
+        <span class="zoom-name">{zoomName(props.value)}</span>
+        <span class="zoom-value">{props.value}×</span>
+      </div>
+      <input
+        type="range"
+        min={ZOOM_MIN}
+        max={ZOOM_MAX}
+        step={ZOOM_STEP}
+        value={props.value}
+        aria-label="Zoom level"
+        aria-valuetext={`${zoomName(props.value)}, ${props.value}×`}
+        style={{ "--fill": pos(props.value) }}
+        onInput={(e) => props.onChange(Number(e.currentTarget.value))}
+      />
+      <div class="zoom-marks">
+        <For each={ZOOM_MARKS}>
+          {(m) => (
+            <button
+              type="button"
+              class="zoom-mark"
+              classList={{ on: Math.abs(props.value - m.value) < 1e-6 }}
+              style={{ left: pos(m.value) }}
+              onClick={() => props.onChange(m.value)}
+            >
+              {m.label}
+            </button>
+          )}
+        </For>
+      </div>
+    </div>
+  );
+}
+
 function Line(props: { icon?: JSX.Element; label: string; hint?: string; kbd?: string; status?: string | null; bad?: boolean; stack?: boolean; children?: JSX.Element }) {
   return (
     <div class="line" classList={{ stack: props.stack }}>
@@ -708,6 +751,47 @@ function ShotMenu(props: { window: boolean; shortcut: string; shortcutTakes: Sho
   );
 }
 
+/** The library's folder button menu: open the videos, audio or images folder. */
+function FolderMenu(props: { dirs: { video: string; audio: string; screenshot: string }; onPick: (dir: string) => void; onClose: () => void }) {
+  let menu: HTMLDivElement | undefined;
+  const items = () => Array.from(menu?.querySelectorAll<HTMLButtonElement>("[role=menuitem]:not(:disabled)") ?? []);
+  onMount(() => items()[0]?.focus());
+  const onKey = (e: KeyboardEvent) => {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      props.onClose();
+      menu?.parentElement?.querySelector<HTMLElement>("[aria-haspopup]")?.focus();
+    } else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      const list = items();
+      const i = list.indexOf(document.activeElement as HTMLButtonElement);
+      list[(i + (e.key === "ArrowDown" ? 1 : list.length - 1)) % list.length]?.focus();
+    }
+  };
+  const onPointer = (e: PointerEvent) => {
+    if (menu && !menu.parentElement?.contains(e.target as Node)) props.onClose();
+  };
+  window.addEventListener("keydown", onKey);
+  window.addEventListener("pointerdown", onPointer);
+  onCleanup(() => {
+    window.removeEventListener("keydown", onKey);
+    window.removeEventListener("pointerdown", onPointer);
+  });
+  const item = (dir: string, label: string, icon: JSX.Element) => (
+    <button type="button" role="menuitem" title={dir || undefined} disabled={!dir} onClick={() => props.onPick(dir)}>
+      {icon}
+      <span>{label}</span>
+    </button>
+  );
+  return (
+    <div class="menu down" role="menu" aria-label="Open folder" ref={menu}>
+      {item(props.dirs.video, "Videos", <IconFilm />)}
+      {item(props.dirs.audio, "Audio", <IconMic />)}
+      {item(props.dirs.screenshot, "Images", <IconShot />)}
+    </div>
+  );
+}
+
 type ConfirmReq = {
   title: string;
   body?: string;
@@ -860,6 +944,7 @@ export default function App() {
   const [selecting, setSelecting] = createSignal(false);
   const [picked, setPicked] = createSignal<Set<string>>(new Set());
   const [shotMenu, setShotMenu] = createSignal(false);
+  const [folderMenu, setFolderMenu] = createSignal(false);
 
   const busy = () => phase() !== "idle";
   const recording = () => phase() === "recording" || phase() === "stopping" || phase() === "restarting";
@@ -1440,6 +1525,7 @@ export default function App() {
   }
 
   function openLibrary() {
+    setFolderMenu(false);
     setLibrary(null);
     endSelecting();
     setView("library");
@@ -2002,9 +2088,29 @@ export default function App() {
                   <button type="button" class="head-btn push" disabled={!library()?.length} onClick={() => setSelecting(true)}>
                     Select
                   </button>
-                  <button type="button" class="icon-btn" title="Open folder" onClick={() => currentFolder() && api.openPath(currentFolder()).catch(() => {})}>
-                    <IconFolder />
-                  </button>
+                  <span class="menu-anchor">
+                    <button
+                      type="button"
+                      class="icon-btn"
+                      classList={{ open: folderMenu() }}
+                      title="Open folder"
+                      aria-haspopup="menu"
+                      aria-expanded={folderMenu()}
+                      onClick={() => setFolderMenu((v) => !v)}
+                    >
+                      <IconFolder />
+                    </button>
+                    <Show when={folderMenu()}>
+                      <FolderMenu
+                        dirs={{ video: folderFor(prefs, "video"), audio: folderFor(prefs, "audio"), screenshot: folderFor(prefs, "screenshot") }}
+                        onPick={(dir) => {
+                          setFolderMenu(false);
+                          void api.openPath(dir).catch(() => {});
+                        }}
+                        onClose={() => setFolderMenu(false)}
+                      />
+                    </Show>
+                  </span>
                 </>
               }
             >
@@ -2428,13 +2534,13 @@ export default function App() {
               <ToggleRow
                 icon={<IconZoom />}
                 label="Auto zoom"
-                note="The video zooms in where you click and type, then back out."
+                note="Zooms in on what you click and type, only as much as keeps it all in view, follows the mouse and skips quick navigation clicks."
                 checked={prefs.autoZoom}
                 onChange={(v) => save("autoZoom", v)}
               />
               <Show when={prefs.autoZoom}>
                 <Line label="Zoom level" stack>
-                  <Choice label="Zoom level" value={prefs.zoomLevel} options={ZOOM_LEVELS.map((z) => ({ value: z, label: `${z}×` }))} onChange={(v) => save("zoomLevel", v)} />
+                  <ZoomSlider value={prefs.zoomLevel} onChange={(v) => save("zoomLevel", v)} />
                 </Line>
               </Show>
               <ToggleRow

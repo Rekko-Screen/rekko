@@ -145,8 +145,7 @@ pub fn build_tile_with(src: &[u8], pitch: usize, w: usize, h: usize, d: usize, m
     if w == 0 || h == 0 || d < 2 || d % 2 != 0 || pitch < w * 4 || src.len() < pitch * (h - 1) + w * 4 {
         return None;
     }
-    let side = w.min(h);
-    let (ox, oy) = ((w - side) / 2, (h - side) / 2);
+    let (ox, oy, side) = source_square(w, h, cutout);
     // Source span [a, b) of output index i along the square's side.
     let span = |i: usize| {
         let a = i * side / d;
@@ -159,22 +158,35 @@ pub fn build_tile_with(src: &[u8], pitch: usize, w: usize, h: usize, d: usize, m
         let (y0, y1) = span(ty);
         for tx in 0..d {
             let (x0, x1) = span(if mirror { d - 1 - tx } else { tx });
+            // Outside the picture (a silhouette's room) is see-through.
             let mut sum = [0u32; 4];
+            let mut inside = 0u32;
             for sy in y0..y1 {
-                let row = (oy + sy) * pitch;
+                let Ok(y) = usize::try_from(oy + sy as isize) else { continue };
+                if y >= h {
+                    continue;
+                }
+                let row = y * pitch;
                 for sx in x0..x1 {
-                    let o = row + (ox + sx) * 4;
+                    let Ok(x) = usize::try_from(ox + sx as isize) else { continue };
+                    if x >= w {
+                        continue;
+                    }
+                    let o = row + x * 4;
                     sum[0] += src[o] as u32;
                     sum[1] += src[o + 1] as u32;
                     sum[2] += src[o + 2] as u32;
                     sum[3] += src[o + 3] as u32;
+                    inside += 1;
                 }
             }
             let n = ((y1 - y0) * (x1 - x0)) as u32;
             let o = (ty * d + tx) * 4;
-            scaled[o] = ((sum[0] + n / 2) / n) as u8;
-            scaled[o + 1] = ((sum[1] + n / 2) / n) as u8;
-            scaled[o + 2] = ((sum[2] + n / 2) / n) as u8;
+            for c in 0..3 {
+                if let Some(v) = (sum[c] + inside / 2).checked_div(inside) {
+                    scaled[o + c] = v as u8;
+                }
+            }
             scaled[o + 3] = ((sum[3] + n / 2) / n) as u8;
         }
     }
@@ -205,10 +217,37 @@ pub fn tile_from_nv12(src: &[u8], w: usize, h: usize, d: usize, mirror: bool) ->
     Some(Tile { d, nv12, alpha: circle_alpha(d) })
 }
 
-/// The silhouette's frame, `d × d`: straight sides and bottom (so the
-/// shoulders end in a clean line, like a portrait), rounded top corners.
-/// About one pixel of soft edge.
+/// How much more of the camera a silhouette shows than the round bubble,
+/// so there is room around the person.
+const PORTRAIT_ROOM: f32 = 1.35;
+/// The silhouette's sides and bottom fade out over this share of its size,
+/// so nothing of the person ends in a hard straight cut or square corner.
+const SIDE_FADE: f64 = 0.12;
+const BOTTOM_FADE: f64 = 0.05;
+
+/// The square of a `w × h` camera picture that a tile shows, in its pixels:
+/// left, top (both may be outside the picture) and side. Round bubble: the
+/// centre square. Silhouette: a wider square resting on the picture's
+/// bottom, so the person has room around them; beyond the picture is
+/// see-through.
+pub fn source_square(w: usize, h: usize, portrait: bool) -> (isize, isize, usize) {
+    let small = w.min(h);
+    if !portrait {
+        return (((w - small) / 2) as isize, ((h - small) / 2) as isize, small);
+    }
+    let side = ((small as f32 * PORTRAIT_ROOM) as usize).min(w.max(h) * 11 / 10).max(small);
+    ((w as isize - side as isize) / 2, h as isize - side as isize, side)
+}
+
+/// The silhouette's frame, `d × d`: a portrait with rounded top corners
+/// whose sides and bottom fade out softly.
 pub fn portrait_alpha(d: usize) -> Vec<u8> {
+    let smooth = |t: f64| {
+        let t = t.clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    };
+    let side_fade = (d as f64 * SIDE_FADE).max(1.0);
+    let bottom_fade = (d as f64 * BOTTOM_FADE).max(1.0);
     let r = (d as f64 / 6.0).max(1.0);
     let mut alpha = vec![0u8; d * d];
     for y in 0..d {
@@ -223,7 +262,8 @@ pub fn portrait_alpha(d: usize) -> Vec<u8> {
                 }
                 _ => 1.0,
             };
-            alpha[y * d + x] = (cover * 255.0).round() as u8;
+            let edge = smooth(px.min(d as f64 - px) / side_fade) * smooth((d as f64 - py) / bottom_fade);
+            alpha[y * d + x] = (cover * edge * 255.0).round() as u8;
         }
     }
     alpha
@@ -296,16 +336,31 @@ mod tests {
         // Left half is the person (opaque), right half see-through.
         let (w, h) = (32, 32);
         let src: Vec<u8> = (0..w * h).flat_map(|i| [200, 100, 50, if i % w < w / 2 { 255 } else { 0 }]).collect();
-        let t = build_tile_with(&src, w * 4, w, h, 16, Matrix::Bt601, false, true).unwrap();
-        // Bottom corners stay square (portrait), top corners are rounded.
-        assert_eq!(t.alpha[15 * 16], 255, "bottom-left corner kept");
-        assert!(t.alpha[0] < 64, "top-left corner rounded away");
-        assert_eq!(t.alpha[15 * 16 + 15], 0, "background removed");
-        assert_eq!(t.alpha[8 * 16 + 3], 255, "person shown");
+        let t = build_tile_with(&src, w * 4, w, h, 64, Matrix::Bt601, false, true).unwrap();
+        let a = |x: usize, y: usize| t.alpha[y * 64 + x];
+        assert!(a(0, 0) < 64, "top-left corner rounded away");
+        assert_eq!(a(60, 50), 0, "background removed");
+        assert_eq!(a(20, 50), 255, "person shown");
+        // The sides and bottom fade: no hard square corner or straight cut.
+        assert!(a(0, 63) < 40, "bottom-left corner faded");
+        assert!(a(0, 50) < 40, "side faded");
+        assert!(a(20, 63) < 128 && a(20, 60) > 200, "bottom fades over a few pixels: {} {}", a(20, 63), a(20, 60));
+        // Room around the person: the top of the frame is above the picture.
+        assert_eq!(a(20, 2), 0);
         // Without the outline it is the usual circle.
         let round = build_tile_with(&src, w * 4, w, h, 16, Matrix::Bt601, false, false).unwrap();
         assert_eq!(round.alpha, circle_alpha(16));
         assert_eq!(round.portrait().alpha, portrait_alpha(16));
+    }
+
+    #[test]
+    fn silhouette_shows_more_of_the_camera() {
+        assert_eq!(source_square(1280, 720, false), (280, 0, 720));
+        let (x, y, side) = source_square(1280, 720, true);
+        assert_eq!((x, y, side), (154, -252, 972));
+        // Square cameras: a little wider than the picture, on its bottom.
+        let (x, y, side) = source_square(480, 480, true);
+        assert!(side > 480 && x < 0 && y + side as isize == 480);
     }
 
     #[test]

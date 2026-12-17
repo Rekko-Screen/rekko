@@ -93,16 +93,21 @@ impl Renderer {
             return;
         }
         self.build_shape(d, portrait);
-        let side = w.min(h);
-        let (x0, y0) = (((w - side) / 2) as f32, ((h - side) / 2) as f32);
+        let (ox, oy, side) = crate::overlay::source_square(w, h, portrait);
+        let (x0, y0) = (ox as f32, oy as f32);
         let scale = side as f32 / d as f32;
         self.taps.clear();
         for &(out, cover, ring) in &self.shape {
             let p = out as usize / 4;
             let (x, y) = (p % d, p / d);
             // Mirrored: the bubble's left shows the picture's right.
-            let sx = (x0 + (d as f32 - (x as f32 + 0.5)) * scale - 0.5).clamp(0.0, (w - 1) as f32);
-            let sy = (y0 + (y as f32 + 0.5) * scale - 0.5).clamp(0.0, (h - 1) as f32);
+            let sx = x0 + (d as f32 - (x as f32 + 0.5)) * scale - 0.5;
+            let sy = y0 + (y as f32 + 0.5) * scale - 0.5;
+            // Beyond the picture (a silhouette's room) stays see-through.
+            if sx < -0.5 || sy < -0.5 || sx > w as f32 - 0.5 || sy > h as f32 - 0.5 {
+                continue;
+            }
+            let (sx, sy) = (sx.clamp(0.0, (w - 1) as f32), sy.clamp(0.0, (h - 1) as f32));
             let (xi, yi) = (sx.floor() as usize, sy.floor() as usize);
             let (x1, y1) = ((xi + 1).min(w - 1), (yi + 1).min(h - 1));
             let at = |px: usize, py: usize| ((py * w + px) * 4) as u32;
@@ -232,11 +237,13 @@ mod tests {
             }
         }
         let img = render(Some(Source { bgra: &pic, width: w, height: h, cutout: true }), 40);
-        assert_eq!(px(&img, 40, 30, 20), [10, 20, 200, 255], "person, no ring");
-        assert_eq!(px(&img, 40, 5, 20)[3], 0, "background gone");
-        // Straight bottom: the bottom-right corner is drawn, a circle's isn't.
-        assert_eq!(px(&img, 40, 39, 39), [10, 20, 200, 255]);
-        assert!(px(&img, 40, 39, 0)[3] < 64, "top corners rounded");
+        assert_eq!(px(&img, 40, 28, 30), [10, 20, 200, 255], "person, no ring");
+        assert_eq!(px(&img, 40, 5, 30)[3], 0, "background gone");
+        // Soft sides and bottom: no hard square corner.
+        assert!(px(&img, 40, 39, 39)[3] < 40, "bottom corner faded");
+        assert!(px(&img, 40, 28, 37)[3] > 200 && px(&img, 40, 28, 39)[3] < 128, "bottom fades softly");
+        // Room around the person: the top is above the picture.
+        assert_eq!(px(&img, 40, 28, 2)[3], 0);
     }
 
     #[test]
