@@ -1,10 +1,16 @@
 //! Automatic zoom and the camera path of the vertical (Shorts) copy.
 //!
-//! Zoom: clicks and typing are grouped (events less than ~2.7 s apart go
-//! together). Each group zooms in smoothly so the zoom is complete at its
-//! first event, follows the events while they last and zooms back out 1.5 s
-//! after the last one. The view pans only when an event falls outside the
-//! middle of what is shown, with a spring so it never jumps.
+//! Zoom: clicks and typing less than 3.5 s apart share one zoom, so the view
+//! never goes out and back in between them. Each zoom:
+//! - is as strong as the actions allow: up to the chosen level for typing in
+//!   one field, less when the actions are spread out, so they stay in view;
+//! - stays still when all its actions fit in view, otherwise pans to them;
+//! - keeps the moving mouse in view (it never leaves the picture);
+//! - steps back a little while it travels far, instead of a fast slide;
+//! - ends as soon as the mouse goes far away after the last action, and at
+//!   most 1.5 s after it.
+//!
+//! A lone click that the mouse leaves at once is navigation: no zoom.
 //!
 //! Shorts: a 9:16 window that follows the mouse across the screen, slowly
 //! and only once the mouse leaves its middle.
@@ -44,13 +50,36 @@ impl View {
     }
 }
 
+/// What the zoom is made from, all in ms on the video's timeline.
+#[derive(Default, Clone, Copy)]
+pub struct Actions<'a> {
+    pub clicks: &'a [Focus],
+    pub typing: &'a [Focus],
+    /// Mouse positions, about ten a second while it moves.
+    pub moves: &'a [Focus],
+}
+
 const STEP_MS: u64 = 10;
 /// Time to zoom in or out.
 const RAMP_MS: u64 = 600;
-/// How long the zoom stays after the last event of a group.
+/// How long the zoom stays after the last action of a group.
 const HOLD_MS: u64 = 1500;
-/// The view starts moving to an event this much before it happens.
+/// Shortest stay after the last action when the mouse goes away.
+const MIN_HOLD_MS: u64 = 500;
+/// The view starts moving to an action this much before it happens.
 const LEAD_MS: u64 = 400;
+/// Actions closer than this share one zoom.
+const MERGE_MS: u64 = 3500;
+/// Room kept around a zoom's actions, as a share of the frame.
+const MARGIN: f32 = 0.2;
+/// Zoom for actions spread too wide to fit (if the chosen level is higher).
+const WIDE_LEVEL: f32 = 1.5;
+/// A lone click that the mouse leaves within this is navigation.
+const NAV_MS: u64 = 1000;
+/// The mouse counts as in use this long after it last moved.
+const MOUSE_FRESH_MS: u64 = 600;
+/// How much a zoom steps back while it travels far (share of the zoom).
+const DIP: f32 = 0.45;
 
 fn ease(t: f32) -> f32 {
     let t = t.clamp(0.0, 1.0);
@@ -71,6 +100,46 @@ impl Spring {
         self.v += a * dt;
         self.x += self.v * dt;
     }
+
+    fn set(&mut self, x: f32) {
+        self.x = x;
+        self.v = 0.0;
+    }
+}
+
+fn clean(points: &[Focus], duration_ms: u64) -> Vec<Focus> {
+    let mut v: Vec<Focus> = points
+        .iter()
+        .filter(|e| e.x.is_finite() && e.y.is_finite() && e.t <= duration_ms)
+        .map(|e| Focus { t: e.t, x: e.x.clamp(0.0, 1.0), y: e.y.clamp(0.0, 1.0) })
+        .collect();
+    v.sort_by_key(|e| e.t);
+    v
+}
+
+/// One zoom: its actions, when it is fully in and out, and how strong.
+struct Group {
+    first: u64,
+    end: u64,
+    level: f32,
+    /// Where the view goes, from when: (time, x, y).
+    anchors: Vec<(u64, f32, f32)>,
+}
+
+impl Group {
+    /// 0 (not zoomed) to 1 (fully zoomed) at `t`.
+    fn amount(&self, t: u64) -> f32 {
+        let start = self.first.saturating_sub(RAMP_MS);
+        if t < start || t > self.end + RAMP_MS {
+            0.0
+        } else if t < self.first {
+            ease((t - start) as f32 / (self.first - start).max(1) as f32)
+        } else if t <= self.end {
+            1.0
+        } else {
+            1.0 - ease((t - self.end) as f32 / RAMP_MS as f32)
+        }
+    }
 }
 
 /// The automatic zoom of a whole video.
@@ -84,90 +153,140 @@ impl ZoomTrack {
         ZoomTrack { views: Vec::new() }
     }
 
-    /// Zoom for `events` in a video of `duration_ms`, at most `level` (1.5,
-    /// 2, 2.5…).
-    pub fn build(events: &[Focus], duration_ms: u64, level: f32) -> Self {
+    /// Zoom for `actions` in a video of `duration_ms`, at most `level` (1.25
+    /// to 3).
+    pub fn build(actions: Actions, duration_ms: u64, level: f32) -> Self {
         let level = if level.is_finite() { level.clamp(1.0, 4.0) } else { 1.0 };
-        let mut ev: Vec<Focus> = events
-            .iter()
-            .filter(|e| e.x.is_finite() && e.y.is_finite() && e.t <= duration_ms)
-            .map(|e| Focus { t: e.t, x: e.x.clamp(0.0, 1.0), y: e.y.clamp(0.0, 1.0) })
-            .collect();
-        ev.sort_by_key(|e| e.t);
+        let clicks = clean(actions.clicks, duration_ms);
+        let typing = clean(actions.typing, duration_ms);
+        let moves = clean(actions.moves, duration_ms);
+        // (place, is a click)
+        let mut ev: Vec<(Focus, bool)> =
+            clicks.iter().map(|&f| (f, true)).chain(typing.iter().map(|&f| (f, false))).collect();
+        ev.sort_by_key(|e| e.0.t);
         if ev.is_empty() || level <= 1.0 || duration_ms == 0 {
             return Self::none();
         }
 
-        // Groups of events close in time: (first index, last index).
-        let mut groups: Vec<(usize, usize)> = Vec::new();
+        // Actions close in time: (first index, last index).
+        let mut spans: Vec<(usize, usize)> = Vec::new();
         for (i, e) in ev.iter().enumerate() {
-            match groups.last_mut() {
-                Some(g) if e.t <= ev[g.1].t + HOLD_MS + 2 * RAMP_MS => g.1 = i,
-                _ => groups.push((i, i)),
+            match spans.last_mut() {
+                Some(g) if e.0.t <= ev[g.1].0.t + MERGE_MS => g.1 = i,
+                _ => spans.push((i, i)),
             }
         }
 
-        // Where the view should go: a new anchor only when an event is out of
-        // the middle of the zoomed view around the current one.
-        let half_view = 0.5 / level;
-        let mut anchors: Vec<(u64, f32, f32)> = Vec::new();
-        for &(a, b) in &groups {
-            let mut cur = (ev[a].x, ev[a].y);
-            anchors.push((ev[a].t.saturating_sub(RAMP_MS + LEAD_MS), cur.0, cur.1));
-            for e in &ev[a + 1..=b] {
-                let out = (e.x - cur.0).abs() > half_view * 0.6 || (e.y - cur.1).abs() > half_view * 0.6;
-                if out {
-                    cur = (e.x, e.y);
-                    anchors.push((e.t.saturating_sub(LEAD_MS), cur.0, cur.1));
+        let mut groups: Vec<Group> = Vec::new();
+        for &(a, b) in &spans {
+            let acts = &ev[a..=b];
+            let (mut x0, mut x1, mut y0, mut y1) = (1.0f32, 0.0f32, 1.0f32, 0.0f32);
+            for (f, _) in acts {
+                x0 = x0.min(f.x);
+                x1 = x1.max(f.x);
+                y0 = y0.min(f.y);
+                y1 = y1.max(f.y);
+            }
+            // As strong as lets every action be seen, but not weaker than a
+            // gentle zoom (it pans then).
+            let fit = 1.0 / ((x1 - x0).max(y1 - y0) + MARGIN);
+            let lvl = level.min(fit.max(WIDE_LEVEL.min(level)));
+            let half = 0.5 / lvl;
+
+            // The mouse going far from the last action ends the zoom early.
+            let last = acts[acts.len() - 1].0;
+            let leave = moves
+                .iter()
+                .skip_while(|m| m.t <= last.t)
+                .take_while(|m| m.t <= last.t + HOLD_MS)
+                .find(|m| (m.x - last.x).abs() > half * 1.5 || (m.y - last.y).abs() > half * 1.5)
+                .map(|m| m.t);
+            // A lone click left at once: just navigating.
+            if acts.len() == 1 && acts[0].1 && leave.is_some_and(|t| t <= last.t + NAV_MS) {
+                continue;
+            }
+            let end = leave.map_or(last.t + HOLD_MS, |t| t.max(last.t + MIN_HOLD_MS));
+
+            let first = acts[0].0;
+            let mut anchors = Vec::new();
+            if fit >= lvl - 1e-4 {
+                // Everything fits: one still view on the middle of it all.
+                anchors.push((first.t.saturating_sub(RAMP_MS + LEAD_MS), (x0 + x1) / 2.0, (y0 + y1) / 2.0));
+            } else {
+                let mut cur = (first.x, first.y);
+                anchors.push((first.t.saturating_sub(RAMP_MS + LEAD_MS), cur.0, cur.1));
+                for (e, _) in &acts[1..] {
+                    if (e.x - cur.0).abs() > half * 0.6 || (e.y - cur.1).abs() > half * 0.6 {
+                        cur = (e.x, e.y);
+                        anchors.push((e.t.saturating_sub(LEAD_MS), cur.0, cur.1));
+                    }
                 }
             }
+            groups.push(Group { first: first.t, end, level: lvl, anchors });
         }
-
-        let amount = |t: u64| -> f32 {
-            let mut best = 0.0f32;
-            for &(a, b) in &groups {
-                let first = ev[a].t;
-                let full_end = ev[b].t + HOLD_MS;
-                let start = first.saturating_sub(RAMP_MS);
-                let v = if t < start || t > full_end + RAMP_MS {
-                    0.0
-                } else if t < first {
-                    ease((t - start) as f32 / (first - start).max(1) as f32)
-                } else if t <= full_end {
-                    1.0
-                } else {
-                    1.0 - ease((t - full_end) as f32 / RAMP_MS as f32)
-                };
-                best = best.max(v);
-            }
-            best
-        };
+        if groups.is_empty() {
+            return Self::none();
+        }
+        let anchors: Vec<(u64, f32, f32)> = groups.iter().flat_map(|g| g.anchors.iter().copied()).collect();
 
         let n = (duration_ms / STEP_MS + 1) as usize;
         let mut views = Vec::with_capacity(n);
-        let mut sx = Spring { x: anchors[0].1, v: 0.0, omega: 7.0 };
-        let mut sy = Spring { x: anchors[0].2, v: 0.0, omega: 7.0 };
-        let mut next = 0;
-        let mut target = (anchors[0].1, anchors[0].2);
         let dt = STEP_MS as f32 / 1000.0;
+        let mut target = (anchors[0].1, anchors[0].2);
+        let mut sx = Spring { x: target.0, v: 0.0, omega: 5.5 };
+        let mut sy = Spring { x: target.1, v: 0.0, omega: 5.5 };
+        let mut dip = Spring { x: 0.0, v: 0.0, omega: 9.0 };
+        let (mut next, mut lo, mut mi) = (0, 0, 0);
+        let mut mouse: Option<Focus> = None;
         for i in 0..n {
             let t = i as u64 * STEP_MS;
             while next < anchors.len() && anchors[next].0 <= t {
                 target = (anchors[next].1, anchors[next].2);
                 next += 1;
             }
-            let k = amount(t);
+            while mi < moves.len() && moves[mi].t <= t {
+                mouse = Some(moves[mi]);
+                mi += 1;
+            }
+            // How zoomed the groups around `t` want to be.
+            while lo < groups.len() && groups[lo].end + RAMP_MS < t {
+                lo += 1;
+            }
+            let mut want = 1.0f32;
+            let mut k = 0.0f32;
+            for g in groups[lo..].iter().take_while(|g| g.first.saturating_sub(RAMP_MS) <= t) {
+                let a = g.amount(t);
+                k = k.max(a);
+                want = want.max(1.0 + (g.level - 1.0) * a);
+            }
+
             if k < 0.001 {
                 // Not zoomed: be where the next zoom starts.
-                sx.x = target.0;
-                sx.v = 0.0;
-                sy.x = target.1;
-                sy.v = 0.0;
-            } else {
-                sx.step(target.0, dt);
-                sy.step(target.1, dt);
+                sx.set(target.0);
+                sy.set(target.1);
+                dip.set(0.0);
+                views.push(View::FULL);
+                continue;
             }
-            let scale = 1.0 + (level - 1.0) * k;
+            let half = 0.5 / want;
+            // Keep a moving mouse inside the middle of the view, following
+            // it more briskly than a jump to the next action.
+            let mut follow = false;
+            if let Some(m) = mouse.filter(|m| t <= m.t + MOUSE_FRESH_MS) {
+                let inner = half * 0.5;
+                let kept = (target.0.clamp(m.x - inner, m.x + inner), target.1.clamp(m.y - inner, m.y + inner));
+                follow = kept != target;
+                target = kept;
+            }
+            let omega = if follow { 9.0 } else { 5.5 };
+            sx.omega = omega;
+            sy.omega = omega;
+            sx.step(target.0, dt);
+            sy.step(target.1, dt);
+            // Far to go: step back a little while travelling.
+            let far = (target.0 - sx.x).abs().max((target.1 - sy.x).abs()) / half;
+            dip.step(((far - 0.7) / 1.5).clamp(0.0, 1.0), dt);
+            let scale = 1.0 + (want - 1.0) * (1.0 - DIP * dip.x.clamp(0.0, 1.0));
             let half = 0.5 / scale;
             views.push(View { scale, cx: sx.x.clamp(half, 1.0 - half), cy: sy.x.clamp(half, 1.0 - half) });
         }
@@ -253,17 +372,38 @@ mod tests {
         Focus { t, x, y }
     }
 
+    fn clicks(c: &[Focus]) -> Actions<'_> {
+        Actions { clicks: c, ..Actions::default() }
+    }
+
+    /// No jumps between 10 ms samples.
+    fn assert_smooth(z: &ZoomTrack, dur: u64) {
+        let mut prev = z.at(0.0);
+        for t in (0..dur).step_by(10) {
+            let v = z.at(t as f64);
+            assert!((v.scale - prev.scale).abs() < 0.05, "{t} {prev:?} {v:?}");
+            assert!((v.cx - prev.cx).abs() < 0.02 && (v.cy - prev.cy).abs() < 0.02, "{t} {prev:?} {v:?}");
+            prev = v;
+        }
+    }
+
+    fn sees(v: View, x: f32, y: f32) -> bool {
+        let (cx, cy, w, h) = v.crop(1000, 1000);
+        let (px, py) = (x * 1000.0, y * 1000.0);
+        px >= cx - 0.5 && px <= cx + w + 0.5 && py >= cy - 0.5 && py <= cy + h + 0.5
+    }
+
     #[test]
     fn no_events_no_zoom() {
-        let z = ZoomTrack::build(&[], 10_000, 2.0);
+        let z = ZoomTrack::build(Actions::default(), 10_000, 2.0);
         assert_eq!(z.at(5000.0), View::FULL);
         assert!(!z.is_active());
-        assert_eq!(ZoomTrack::build(&[click(1000, 0.5, 0.5)], 10_000, 1.0).at(1000.0), View::FULL);
+        assert_eq!(ZoomTrack::build(clicks(&[click(1000, 0.5, 0.5)]), 10_000, 1.0).at(1000.0), View::FULL);
     }
 
     #[test]
     fn one_click_zooms_in_holds_and_out() {
-        let z = ZoomTrack::build(&[click(3000, 0.3, 0.4)], 10_000, 2.0);
+        let z = ZoomTrack::build(clicks(&[click(3000, 0.3, 0.4)]), 10_000, 2.0);
         assert_eq!(z.at(1000.0).scale, 1.0);
         let mid = z.at(2700.0).scale;
         assert!(mid > 1.0 && mid < 2.0, "{mid}");
@@ -273,42 +413,112 @@ mod tests {
         assert!((z.at(4400.0).scale - 2.0).abs() < 1e-4);
         assert_eq!(z.at(5200.0).scale, 1.0);
         assert!(z.is_active());
-        // Smooth: no big jump between 10 ms samples.
-        let mut prev = z.at(0.0);
-        for t in (0..10_000).step_by(10) {
-            let v = z.at(t as f64);
-            assert!((v.scale - prev.scale).abs() < 0.05);
-            assert!((v.cx - prev.cx).abs() < 0.02 && (v.cy - prev.cy).abs() < 0.02);
-            prev = v;
-        }
+        assert_smooth(&z, 10_000);
     }
 
     #[test]
-    fn close_events_stay_zoomed_and_pan() {
+    fn actions_spread_wide_zoom_less_and_pan() {
         let ev = [click(2000, 0.2, 0.2), click(3500, 0.8, 0.8), click(5000, 0.8, 0.82)];
-        let z = ZoomTrack::build(&ev, 12_000, 2.0);
+        let z = ZoomTrack::build(clicks(&ev), 12_000, 2.0);
+        // Too wide to fit: a gentle zoom that never goes out in between.
         for t in (2000..6500).step_by(50) {
-            assert!((z.at(t as f64).scale - 2.0).abs() < 1e-3, "{t}");
+            let s = z.at(t as f64).scale;
+            assert!(s > 1.2 && s <= 1.5 + 1e-4, "{t} {s}");
         }
         let early = z.at(2000.0);
         let late = z.at(5000.0);
-        assert!(early.cx < 0.35 && late.cx > 0.65, "{early:?} {late:?}");
+        assert!(early.cx < 0.4 && late.cx > 0.6, "{early:?} {late:?}");
+        assert!(sees(early, 0.2, 0.2) && sees(late, 0.8, 0.82));
         assert_eq!(z.at(9000.0).scale, 1.0);
+        assert_smooth(&z, 12_000);
     }
 
     #[test]
-    fn small_moves_inside_the_view_do_not_pan() {
-        let ev = [click(2000, 0.5, 0.5), click(2500, 0.55, 0.52), click(3000, 0.45, 0.5)];
-        let z = ZoomTrack::build(&ev, 8000, 2.0);
+    fn actions_that_fit_get_one_still_view() {
+        let ev = [click(2000, 0.4, 0.5), click(2500, 0.55, 0.52), click(3000, 0.45, 0.5)];
+        let z = ZoomTrack::build(clicks(&ev), 8000, 3.0);
+        let first = z.at(2000.0);
+        // Strong, but every click stays in view.
+        assert!(first.scale > 2.5, "{first:?}");
         for t in (2000..4000).step_by(50) {
             let v = z.at(t as f64);
-            assert!((v.cx - 0.5).abs() < 1e-3 && (v.cy - 0.5).abs() < 1e-3, "{t} {v:?}");
+            assert_eq!(v, first, "{t}");
         }
+        for e in &ev {
+            assert!(sees(first, e.x, e.y), "{e:?}");
+        }
+    }
+
+    #[test]
+    fn typing_in_one_place_zooms_fully() {
+        let typing: Vec<Focus> = (0..20).map(|i| click(2000 + i * 250, 0.3, 0.6)).collect();
+        let z = ZoomTrack::build(Actions { typing: &typing, ..Actions::default() }, 12_000, 2.5);
+        for t in (2000..6700).step_by(100) {
+            assert!((z.at(t as f64).scale - 2.5).abs() < 1e-3, "{t}");
+        }
+    }
+
+    #[test]
+    fn the_mouse_stays_in_view() {
+        let ev = [click(2000, 0.5, 0.5), click(5000, 0.5, 0.5)];
+        let moves: Vec<Focus> = (0..10).map(|i| click(2500 + i * 100, 0.5 + 0.045 * i as f32, 0.5)).collect();
+        let z = ZoomTrack::build(Actions { clicks: &ev, moves: &moves, ..Actions::default() }, 8000, 2.0);
+        // The mouse went right to 0.905: the view followed it.
+        for t in (3500..4000).step_by(50) {
+            assert!(sees(z.at(t as f64), 0.905, 0.5), "{t} {:?}", z.at(t as f64));
+        }
+        assert_smooth(&z, 8000);
+        // Without the mouse moving, the same clicks don't pan.
+        let still = ZoomTrack::build(clicks(&ev), 8000, 2.0);
+        assert!((still.at(3800.0).cx - 0.5).abs() < 1e-3);
+    }
+
+    #[test]
+    fn an_idle_mouse_does_not_pull_the_view_from_typing() {
+        let typing: Vec<Focus> = (0..12).map(|i| click(3000 + i * 250, 0.3, 0.3)).collect();
+        let moves = [click(500, 0.9, 0.9)];
+        let z = ZoomTrack::build(Actions { typing: &typing, moves: &moves, ..Actions::default() }, 10_000, 2.0);
+        let v = z.at(4000.0);
+        assert!((v.cx - 0.3).abs() < 1e-3 && (v.cy - 0.3).abs() < 1e-3, "{v:?}");
+    }
+
+    #[test]
+    fn a_lone_click_left_at_once_is_navigation() {
+        let ev = [click(2000, 0.5, 0.5)];
+        let moves = [click(2300, 0.7, 0.6), click(2500, 0.95, 0.9)];
+        let z = ZoomTrack::build(Actions { clicks: &ev, moves: &moves, ..Actions::default() }, 6000, 2.0);
+        assert!(!z.is_active());
+        // The same click with the mouse staying near it zooms.
+        let near = [click(2300, 0.52, 0.5)];
+        let z = ZoomTrack::build(Actions { clicks: &ev, moves: &near, ..Actions::default() }, 6000, 2.0);
+        assert!(z.is_active());
+    }
+
+    #[test]
+    fn moving_on_ends_the_zoom_early() {
+        let ev = [click(2000, 0.5, 0.5), click(2500, 0.5, 0.5)];
+        let moves = [click(3000, 0.95, 0.95)];
+        let z = ZoomTrack::build(Actions { clicks: &ev, moves: &moves, ..Actions::default() }, 8000, 2.0);
+        assert_eq!(z.at(3700.0).scale, 1.0);
+        let held = ZoomTrack::build(clicks(&ev), 8000, 2.0);
+        assert!((held.at(3700.0).scale - 2.0).abs() < 1e-4);
+        assert_smooth(&z, 8000);
+    }
+
+    #[test]
+    fn a_long_trip_steps_back_a_little() {
+        let typing: Vec<Focus> =
+            (0..8).map(|i| click(2000 + i * 300, 0.15, 0.15)).chain((0..8).map(|i| click(5000 + i * 300, 0.85, 0.85))).collect();
+        let z = ZoomTrack::build(Actions { typing: &typing, ..Actions::default() }, 12_000, 1.5);
+        let lowest = (4000..6000).step_by(10).map(|t| z.at(t as f64).scale).fold(f32::MAX, f32::min);
+        assert!(lowest < 1.45 && lowest > 1.15, "{lowest}");
+        assert!((z.at(7000.0).scale - 1.5).abs() < 0.01);
+        assert_smooth(&z, 12_000);
     }
 
     #[test]
     fn far_groups_zoom_twice() {
-        let z = ZoomTrack::build(&[click(1000, 0.5, 0.5), click(9000, 0.5, 0.5)], 15_000, 2.5);
+        let z = ZoomTrack::build(clicks(&[click(1000, 0.5, 0.5), click(9000, 0.5, 0.5)]), 15_000, 2.5);
         assert!((z.at(1000.0).scale - 2.5).abs() < 1e-4);
         assert_eq!(z.at(5500.0).scale, 1.0);
         assert!((z.at(9000.0).scale - 2.5).abs() < 1e-4);
@@ -317,21 +527,20 @@ mod tests {
     #[test]
     fn view_stays_inside_the_frame() {
         let ev = [click(500, 0.0, 1.0), click(4000, 1.0, 0.0)];
-        let z = ZoomTrack::build(&ev, 8000, 2.0);
+        let z = ZoomTrack::build(clicks(&ev), 8000, 2.0);
         for t in (0..8000).step_by(10) {
             let v = z.at(t as f64);
             let (x, y, w, h) = v.crop(1920, 1080);
             assert!(x >= 0.0 && y >= 0.0 && x + w <= 1920.01 && y + h <= 1080.01, "{t} {v:?}");
         }
-        let (x, y, w, h) = z.at(500.0).crop(1920, 1080);
+        let (x, y, _, h) = z.at(500.0).crop(1920, 1080);
         assert_eq!((x, y + h), (0.0, 1080.0));
-        assert!((w - 960.0).abs() < 0.1);
     }
 
     #[test]
     fn events_at_the_start_and_bad_values_are_fine() {
         let ev = [click(0, 0.5, 0.5), click(100, f32::NAN, 0.5), click(50_000, 0.5, 0.5)];
-        let z = ZoomTrack::build(&ev, 3000, 2.0);
+        let z = ZoomTrack::build(clicks(&ev), 3000, 2.0);
         assert!((z.at(0.0).scale - 2.0).abs() < 1e-4);
         assert_eq!(z.at(f64::NAN), View::FULL);
         assert_eq!(z.at(1e12), z.at(3000.0));

@@ -25,7 +25,7 @@ use crate::overlay;
 use crate::paint::{self, Canvas};
 use crate::speech;
 use crate::text::Fonts;
-use crate::zoom::{Focus, FollowTrack, View, ZoomTrack};
+use crate::zoom::{Actions, Focus, FollowTrack, View, ZoomTrack};
 
 /// Set to stop the editing in progress (the original is kept).
 pub static CANCEL: AtomicBool = AtomicBool::new(false);
@@ -485,9 +485,16 @@ fn render(
     let to_out = |pts: &[Focus]| -> Vec<Focus> {
         pts.iter().filter_map(|f| timeline.to_output(f.t).map(|t| Focus { t, ..*f })).collect()
     };
-    let zoom = if fx.auto_zoom { ZoomTrack::build(&to_out(&log.zoom_points()), out_dur, fx.zoom()) } else { ZoomTrack::none() };
+    let moves = to_out(&log.moves);
+    let zoom = if fx.auto_zoom {
+        let (clicks, typing) = log.zoom_actions();
+        let (clicks, typing) = (to_out(&clicks), to_out(&typing));
+        ZoomTrack::build(Actions { clicks: &clicks, typing: &typing, moves: &moves }, out_dur, fx.zoom())
+    } else {
+        ZoomTrack::none()
+    };
     let (sw, sh) = short_size(h);
-    let follow = FollowTrack::build(&to_out(&log.moves), out_dur, (h as f32 * 9.0 / 16.0 / w as f32).min(1.0));
+    let follow = FollowTrack::build(&moves, out_dur, (h as f32 * 9.0 / 16.0 / w as f32).min(1.0));
 
     let logo = if fx.has_intro() && !fx.intro_logo.trim().is_empty() {
         match compose::load_logo(Path::new(fx.intro_logo.trim())) {

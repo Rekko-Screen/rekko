@@ -4,6 +4,25 @@ All notable changes to Rekko are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [0.13.0] - 2026-12-17
+
+Download `Rekko_0.13.0_x64_Setup.exe` (installer) or `Rekko_0.13.0_x64_portable.zip` (unzip and
+run `Rekko.exe`, no installation). Windows 10 1903+ or Windows 11 (64-bit) with WebView2.
+
+### Added
+- Settings → Editing: the zoom level is now a slider from 1.25× to 3×, with Light, Medium,
+  Strong and Max marks.
+- Library: the folder button next to Select opens a menu to open the Videos, Audio or
+  Images folder.
+
+### Changed
+- Auto zoom is smarter: it zooms only as much as keeps the whole area of action in view,
+  groups nearby clicks and typing, follows the mouse, skips quick navigation clicks, zooms
+  out early when you move on and steps back a little on long mouse trips.
+- Camera Silhouette shows more of the camera around the person, with soft side and bottom
+  edges instead of square corners.
+- Resolutions are named 4K (2160p), 2K (1440p), Full HD (1080p) and HD (720p).
+
 ## [0.12.0] - 2026-12-17
 
 Download `Rekko_0.12.0_x64_Setup.exe` (installer) or `Rekko_0.12.0_x64_portable.zip` (unzip and

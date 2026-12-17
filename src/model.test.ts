@@ -22,6 +22,7 @@ import {
   recordOptions,
   resetPrefs,
   resolutionLabel,
+  zoomName,
   screenshotSource,
   sourceExists,
   type Env,
@@ -121,7 +122,7 @@ test("resolution presets", () => {
   assert.equal(DEFAULT_PREFS.resolution, "original");
   assert.equal(recordOptions(prefs(), screen, 1).resolution, "original");
   assert.equal(recordOptions(prefs({ resolution: "720" }), screen, 1).resolution, "720");
-  assert.deepEqual(RESOLUTIONS.map(resolutionLabel), ["Original", "2160p", "1440p", "1080p", "720p", "480p", "360p", "240p", "144p"]);
+  assert.deepEqual(RESOLUTIONS.map(resolutionLabel), ["Original", "4K (2160p)", "2K (1440p)", "Full HD (1080p)", "HD (720p)", "480p", "360p", "240p", "144p"]);
   assert.equal(normalizePrefs({ resolution: "1080" }).resolution, "1080");
   assert.equal(normalizePrefs({ resolution: "1081" }).resolution, "original");
   assert.equal(normalizePrefs({ resolution: 720 }).resolution, "original");
@@ -360,7 +361,14 @@ test("subtitle language and zoom level are checked when loaded", () => {
   assert.equal(normalizePrefs({ subtitleLanguage: "fr" }).subtitleLanguage, "fr");
   assert.equal(normalizePrefs({ subtitleLanguage: "xx" }).subtitleLanguage, "auto");
   assert.equal(normalizePrefs({ zoomLevel: 2.5 }).zoomLevel, 2.5);
-  assert.equal(normalizePrefs({ zoomLevel: 9 }).zoomLevel, DEFAULT_PREFS.zoomLevel);
+  assert.equal(normalizePrefs({ zoomLevel: 9 }).zoomLevel, 3);
+  assert.equal(normalizePrefs({ zoomLevel: 1.1 }).zoomLevel, 1.25);
+  assert.equal(normalizePrefs({ zoomLevel: 2.6 }).zoomLevel, 2.5);
+  assert.equal(normalizePrefs({ zoomLevel: "2" }).zoomLevel, DEFAULT_PREFS.zoomLevel);
+  assert.equal(zoomName(1.25), "Subtle");
+  assert.equal(zoomName(1.75), "Light");
+  assert.equal(zoomName(2), "Medium");
+  assert.equal(zoomName(3), "Max");
   assert.equal(normalizePrefs({ introName: "x".repeat(200) }).introName.length, 60);
 });
 
