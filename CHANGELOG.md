@@ -22,6 +22,8 @@ run `Rekko.exe`, no installation). Windows 10 1903+ or Windows 11 (64-bit) with 
 - Camera Silhouette shows more of the camera around the person, with soft side and bottom
   edges instead of square corners.
 - Resolutions are named 4K (2160p), 2K (1440p), Full HD (1080p) and HD (720p).
+- A softer ending: with the intro and outro on, the picture dims slowly over 5 s after your
+  last word, the sound fades with it, and the outro card fades in and out gently.
 
 ## [0.12.0] - 2026-12-17
 

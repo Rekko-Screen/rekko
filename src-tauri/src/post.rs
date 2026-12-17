@@ -115,7 +115,8 @@ fn run_inner(job: &Job, progress: &mut dyn FnMut(&str, u32)) -> Result<Edited, S
     let wants_cuts = fx.remove_silences || (fx.redo && !job.log.redos.is_empty());
     let mut env = Vec::new();
     let mut has_audio = job.config.audio;
-    if wants_cuts && has_audio {
+    // The outro waits for the last word, so the sound is read for it too.
+    if (wants_cuts || fx.has_intro()) && has_audio {
         progress("Finding silences", 0);
         let mut e = Envelope::new();
         let mut last = 0;
@@ -148,11 +149,22 @@ fn run_inner(job: &Job, progress: &mut dyn FnMut(&str, u32)) -> Result<Edited, S
             }
         }
     }
-    let card_ms = if fx.has_intro() { compose::CARD_MS } else { 0 };
-    let mut timeline = Timeline::new(dur, &cuts, card_ms, card_ms);
+    // With the outro, the picture dims slowly for 5 s after the last word;
+    // what was recorded after that is left out.
+    let last_voice = if fx.has_intro() && has_audio { edit_plan::last_voice_ms(&env) } else { None };
+    if let Some(v) = last_voice {
+        if v + edit_plan::END_FADE_MS < dur {
+            cuts.push((v + edit_plan::END_FADE_MS, dur));
+        }
+    }
+    let (card_ms, outro_ms) = if fx.has_intro() { (compose::CARD_MS, compose::OUTRO_MS) } else { (0, 0) };
+    let mut timeline = Timeline::new(dur, &cuts, card_ms, outro_ms);
     if timeline.kept_ms() == 0 {
         out.warnings.push("Nothing was cut: the cuts would have removed everything.".into());
-        timeline = Timeline::new(dur, &[], card_ms, card_ms);
+        timeline = Timeline::new(dur, &[], card_ms, outro_ms);
+    }
+    if fx.has_intro() {
+        timeline = timeline.with_end_fade(last_voice);
     }
 
     // 2. Chapters (a text file; no editing needed for these alone).
@@ -449,6 +461,33 @@ impl Fade {
     }
 }
 
+/// Length and fade of the intro or outro card.
+fn card_timing(at: At) -> (f32, f32) {
+    match at {
+        At::Outro(_) => (compose::OUTRO_MS as f32, compose::OUTRO_FADE_MS),
+        _ => (compose::CARD_MS as f32, compose::CARD_FADE_MS),
+    }
+}
+
+/// Moves an NV12 frame `dim` (0 to 1) of the way to the cards' backdrop, so
+/// the end of the video goes dark slowly and meets the outro without a jump.
+fn dim_to_backdrop(buf: &mut [u8], w: usize, h: usize, dim: f32, m: Matrix) {
+    if dim <= 0.0 {
+        return;
+    }
+    let (r, g, b) = compose::BACKDROP;
+    let [y, u, v] = crate::nv12::rgb_to_yuv(m, r, g, b);
+    let k = (dim.clamp(0.0, 1.0) * 256.0) as u32;
+    let (luma, chroma) = buf.split_at_mut((w * h).min(buf.len()));
+    for p in luma {
+        *p = ((*p as u32 * (256 - k) + y as u32 * k) >> 8) as u8;
+    }
+    for (i, p) in chroma.iter_mut().enumerate() {
+        let to = if i % 2 == 0 { u } else { v };
+        *p = ((*p as u32 * (256 - k) + to as u32 * k) >> 8) as u8;
+    }
+}
+
 /// `dst` becomes `from` × (1 − k) + `dst` × k, byte by byte (fine for NV12).
 fn blend(dst: &mut [u8], from: &[u8], k: f32) {
     let k = (k.clamp(0.0, 1.0) * 256.0) as u32;
@@ -555,6 +594,7 @@ fn render(
         let out_ms = out_ms_f as u64;
         let at = timeline.at(out_ms_f);
         let since_cut = timeline.since_cut(out_ms_f);
+        let dim = timeline.dim_at(out_ms_f);
 
         // The main video.
         let frame = match at {
@@ -584,12 +624,14 @@ fn render(
                         captions.draw(&mut c, Some(s), out_ms, m);
                     }
                     fade.end(buf);
+                    dim_to_backdrop(buf, w, h, dim, m);
                 })?
             }
             At::Intro(t) | At::Outro(t) => VideoFrame::filled(w as u32, h as u32, |buf| {
                 if let Some(mut c) = Canvas::new(buf, w, h) {
                     let card = Card { name, logo: logo_main.as_ref() };
-                    compose::draw_card(&mut c, fonts, &card, t as f32, compose::CARD_MS as f32, m);
+                    let (len, fade) = card_timing(at);
+                    compose::draw_card(&mut c, fonts, &card, t as f32, len, fade, m);
                     captions.draw(&mut c, None, out_ms, m);
                 }
             })?,
@@ -624,12 +666,14 @@ fn render(
                             captions.draw(&mut c, Some(s), out_ms, sm);
                         }
                         fade.end(buf);
+                        dim_to_backdrop(buf, sw, sh, dim, sm);
                     })?
                 }
                 At::Intro(t) | At::Outro(t) => VideoFrame::filled(sw as u32, sh as u32, |buf| {
                     if let Some(mut c) = Canvas::new(buf, sw, sh) {
                         let card = Card { name, logo: logo_short.as_ref() };
-                        compose::draw_card(&mut c, fonts, &card, t as f32, compose::CARD_MS as f32, sm);
+                        let (len, fade) = card_timing(at);
+                        compose::draw_card(&mut c, fonts, &card, t as f32, len, fade, sm);
                         captions.draw(&mut c, None, out_ms, sm);
                     }
                 })?,
@@ -890,9 +934,11 @@ mod windows_tests {
         assert!(out.edited, "{out:?}");
         assert!(out.warnings.is_empty(), "{:?}", out.warnings);
         assert!(!steps.is_empty() && steps.iter().all(|s| s.1 <= 100), "{steps:?}");
-        // About 3.3 s of silence cut, 2 × 2.5 s of intro and outro added.
+        // About 3.3 s of silence cut, 2.5 s of intro, 5 s of the last picture
+        // dimming after the last word (the sound goes on to the end), 4 s of
+        // outro.
         let after = mf_writer::duration_ms(&path).unwrap();
-        assert!((8500..=11000).contains(&after), "edited video is {after} ms");
+        assert!((14_500..=17_500).contains(&after), "edited video is {after} ms");
         assert!(after.abs_diff(out.duration_ms) < 200, "{after} vs {}", out.duration_ms);
         let n = frames(&path, W as usize, H as usize);
         assert!(n as u64 >= after * FPS as u64 / 1000 * 9 / 10, "{n} frames for {after} ms");

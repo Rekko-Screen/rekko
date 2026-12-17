@@ -281,6 +281,24 @@ impl Keep {
     }
 }
 
+/// After the last word, the picture dims slowly into the outro over this long.
+pub const END_FADE_MS: u64 = 5000;
+
+/// When the last word ends (recording ms): the end of the last loud stretch
+/// that is more than a click or a breath. None if nobody speaks.
+pub fn last_voice_ms(env: &[f32]) -> Option<u64> {
+    if env.is_empty() {
+        return None;
+    }
+    let end = env.len() as u64 * STEP_MS;
+    let quiet = quiet_runs(env, quiet_threshold(env), 0);
+    match quiet.last() {
+        Some(&(0, b)) if b >= end => None,
+        Some(&(a, b)) if b >= end => Some(a),
+        _ => Some(end),
+    }
+}
+
 /// What is shown at a moment of the edited video.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum At {
@@ -292,13 +310,18 @@ pub enum At {
     Outro(f64),
 }
 
-/// The edited video: intro, kept parts, outro.
+/// The edited video: intro, kept parts, the last picture held while it
+/// dims, outro.
 #[derive(Clone, Debug)]
 pub struct Timeline {
     pub keeps: Vec<Keep>,
     pub intro_ms: u64,
     pub outro_ms: u64,
     pub source_ms: u64,
+    /// The last picture stays this long after the recording ends.
+    pub hold_ms: u64,
+    /// Video time where the picture starts to dim before the outro.
+    pub dim_from: Option<u64>,
 }
 
 impl Timeline {
@@ -310,7 +333,32 @@ impl Timeline {
             keeps.push(Keep { src_start: a, src_end: b, out_start: out });
             out += b - a;
         }
-        Timeline { keeps, intro_ms, outro_ms, source_ms }
+        Timeline { keeps, intro_ms, outro_ms, source_ms, hold_ms: 0, dim_from: None }
+    }
+
+    /// Dims the picture slowly for `END_FADE_MS` from the last word
+    /// (recording ms), holding the last picture if the recording ends sooner.
+    /// Without a word, the last `END_FADE_MS` dim.
+    pub fn with_end_fade(mut self, last_voice: Option<u64>) -> Self {
+        let body_end = self.intro_ms + self.kept_ms();
+        let from = match last_voice {
+            Some(v) => self.to_output_clamped(v.min(self.source_ms)),
+            None => body_end.saturating_sub(END_FADE_MS).max(self.intro_ms),
+        };
+        self.hold_ms = (from + END_FADE_MS).saturating_sub(body_end);
+        self.dim_from = Some(from);
+        self
+    }
+
+    /// How dim the picture is at `out` ms: 0 (as recorded) to 1 (gone), with
+    /// a gentle start and end.
+    pub fn dim_at(&self, out: f64) -> f32 {
+        let Some(from) = self.dim_from else { return 0.0 };
+        if !out.is_finite() {
+            return 0.0;
+        }
+        let x = ((out - from as f64) / END_FADE_MS as f64).clamp(0.0, 1.0) as f32;
+        x * x * (3.0 - 2.0 * x)
     }
 
     /// Length of the recording part of the video.
@@ -320,13 +368,13 @@ impl Timeline {
 
     /// Length of the whole video.
     pub fn output_ms(&self) -> u64 {
-        self.intro_ms + self.kept_ms() + self.outro_ms
+        self.intro_ms + self.kept_ms() + self.hold_ms + self.outro_ms
     }
 
     /// True if nothing is cut and there is no intro or outro.
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn is_identity(&self) -> bool {
-        self.intro_ms == 0 && self.outro_ms == 0 && self.kept_ms() == self.source_ms
+        self.intro_ms == 0 && self.outro_ms == 0 && self.hold_ms == 0 && self.kept_ms() == self.source_ms
     }
 
     /// What the video shows at `out` ms.
@@ -337,8 +385,9 @@ impl Timeline {
         }
         let body_end = (self.intro_ms + self.kept_ms()) as f64;
         if out >= body_end {
-            if self.outro_ms > 0 {
-                return At::Outro((out - body_end).min(self.outro_ms as f64));
+            let outro_start = body_end + self.hold_ms as f64;
+            if self.outro_ms > 0 && out >= outro_start {
+                return At::Outro((out - outro_start).min(self.outro_ms as f64));
             }
             return At::Source(self.keeps.last().map_or(0.0, |k| k.src_end as f64));
         }
@@ -685,6 +734,54 @@ mod tests {
                 panic!("{out}");
             }
         }
+    }
+
+    #[test]
+    fn the_end_dims_slowly_after_the_last_word() {
+        // 20 s recording, last word at 12 s: 5 s of it dim, the rest goes.
+        let t = Timeline::new(20_000, &[(17_000, 20_000)], 2500, 4000).with_end_fade(Some(12_000));
+        assert_eq!(t.hold_ms, 0);
+        assert_eq!(t.dim_from, Some(14_500));
+        assert_eq!(t.output_ms(), 2500 + 17_000 + 4000);
+        assert_eq!(t.dim_at(14_000.0), 0.0);
+        assert!((t.dim_at(17_000.0) - 0.5).abs() < 1e-6);
+        assert_eq!(t.dim_at(19_500.0), 1.0);
+        assert_eq!(t.at(19_600.0), At::Outro(100.0));
+        let mut last = 0.0;
+        for out in (14_500..19_500).step_by(40) {
+            let d = t.dim_at(out as f64);
+            assert!(d >= last && d - last < 0.02, "{out}: {last} → {d}");
+            last = d;
+        }
+
+        // Speaking to the very end: the last picture is held while it dims.
+        let t = Timeline::new(8000, &[], 2500, 4000).with_end_fade(Some(8000));
+        assert_eq!(t.hold_ms, 5000);
+        assert_eq!(t.output_ms(), 2500 + 8000 + 5000 + 4000);
+        assert_eq!(t.at(12_000.0), At::Source(8000.0));
+        assert_eq!(t.at(15_499.0), At::Source(8000.0));
+        assert_eq!(t.at(15_500.0), At::Outro(0.0));
+        assert_eq!(t.since_cut(12_000.0), None);
+        assert!(t.dim_at(13_000.0) > 0.0 && t.dim_at(13_000.0) < 1.0);
+
+        // Nobody speaks: the last 5 s dim, or a short recording and a hold.
+        let t = Timeline::new(20_000, &[], 0, 4000).with_end_fade(None);
+        assert_eq!((t.dim_from, t.hold_ms), (Some(15_000), 0));
+        let t = Timeline::new(3000, &[], 1000, 4000).with_end_fade(None);
+        assert_eq!((t.dim_from, t.hold_ms), (Some(1000), 2000));
+
+        // Without the end fade nothing dims.
+        assert_eq!(Timeline::new(5000, &[], 0, 0).dim_at(4000.0), 0.0);
+    }
+
+    #[test]
+    fn finds_the_last_word() {
+        assert_eq!(last_voice_ms(&[]), None);
+        assert_eq!(last_voice_ms(&env(&[(-80.0, 5000)])), None);
+        assert_eq!(last_voice_ms(&env(&[(-80.0, 1000), (-15.0, 3000), (-80.0, 4000)])), Some(4000));
+        assert_eq!(last_voice_ms(&env(&[(-80.0, 1000), (-15.0, 3000)])), Some(4000));
+        // A click after the last word is not a word.
+        assert_eq!(last_voice_ms(&env(&[(-80.0, 1000), (-15.0, 3000), (-80.0, 2000), (-15.0, 40), (-80.0, 2000)])), Some(4000));
     }
 
     #[test]
