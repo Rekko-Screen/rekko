@@ -18,6 +18,7 @@ import {
   formatProblem,
   libraryFolders,
   launchPrefs,
+  inUse,
   normalizePrefs,
   recordOptions,
   resetPrefs,
@@ -33,6 +34,8 @@ import { readFileSync } from "node:fs";
 
 const env: Env = { busy: false, shooting: false, cameras: 1, captureSupported: true, hasSource: true };
 const prefs = (p: Partial<Prefs> = {}): Prefs => ({ ...DEFAULT_PREFS, videoDir: "V", audioDir: "A", screenshotDir: "S", ...p });
+/** Settings in Artisan mode, where the helpers apply. */
+const artisan = (p: Partial<Prefs> = {}): Prefs => prefs({ experience: "artisan", ...p });
 const screen = { kind: "monitor", id: "1" } as const;
 const area: AreaSel = { kind: "area", monitor: "2", x: 100, y: 50, width: 1280, height: 720 };
 const sources: Sources = {
@@ -389,7 +392,7 @@ test("effects sent with a recording match the backend's fields", () => {
 });
 
 test("record options carry the effects of screen recordings only", () => {
-  const p = prefs({ drawing: true, subtitles: true, subtitleLanguage: "fr", introName: "  Toscani  ", zoomLevel: 1.5 });
+  const p = artisan({ drawing: true, subtitles: true, subtitleLanguage: "fr", introName: "  Toscani  ", zoomLevel: 1.5 });
   const v = recordOptions(p, screen, 1);
   assert.equal(v.effects?.drawing, true);
   assert.equal(v.effects?.subtitles, true);
@@ -401,17 +404,17 @@ test("record options carry the effects of screen recordings only", () => {
 });
 
 test("a shortcut is registered only while its feature is on", () => {
-  const off = activeShortcuts(prefs());
+  const off = activeShortcuts(artisan());
   assert.equal(off.record, DEFAULT_PREFS.recordShortcut);
   assert.equal(off.screenshot, DEFAULT_PREFS.screenshotShortcut);
   for (const a of ["draw", "layout", "chapter", "redo", "notes"] as const) assert.equal(off[a], null, a);
-  const on = activeShortcuts(prefs({ drawing: true, layouts: true, chapters: true, redo: true, notes: true }));
+  const on = activeShortcuts(artisan({ drawing: true, layouts: true, chapters: true, redo: true, notes: true }));
   assert.equal(on.draw, DEFAULT_PREFS.drawShortcut);
   assert.equal(on.layout, DEFAULT_PREFS.layoutShortcut);
   assert.equal(on.chapter, DEFAULT_PREFS.chapterShortcut);
   assert.equal(on.redo, DEFAULT_PREFS.redoShortcut);
   assert.equal(on.notes, DEFAULT_PREFS.notesShortcut);
-  assert.equal(activeShortcuts(prefs({ layouts: true, mode: "audio" })).layout, null);
+  assert.equal(activeShortcuts(artisan({ layouts: true, mode: "audio" })).layout, null);
 });
 
 test("two actions can't share a shortcut", () => {
@@ -427,10 +430,33 @@ test("two actions can't share a shortcut", () => {
 });
 
 test("editing after recording only when an editing feature is on", () => {
-  assert.equal(editsAfterRecording(prefs()), false);
-  assert.equal(editsAfterRecording(prefs({ cursorHighlight: true, drawing: true, layouts: true })), false, "live effects need no editing");
+  assert.equal(editsAfterRecording(artisan()), false);
+  assert.equal(editsAfterRecording(artisan({ cursorHighlight: true, drawing: true, layouts: true })), false, "live effects need no editing");
   for (const f of ["autoZoom", "removeSilences", "subtitles", "intro", "shortExport", "redo", "chapters"] as const) {
-    assert.equal(editsAfterRecording(prefs({ [f]: true })), true, f);
+    assert.equal(editsAfterRecording(artisan({ [f]: true })), true, f);
   }
-  assert.equal(editsAfterRecording(prefs({ autoZoom: true, mode: "audio" })), false);
+  assert.equal(editsAfterRecording(artisan({ autoZoom: true, mode: "audio" })), false);
+});
+
+test("Normal mode pauses the Artisan helpers and keeps their settings", () => {
+  const p = prefs({ autoZoom: true, drawing: true, cameraBackground: "blur", subtitles: true });
+  assert.equal(p.experience, "normal");
+  assert.equal(recordOptions(p, screen, 1).effects?.autoZoom, false);
+  assert.equal(recordOptions(p, screen, 1).effects?.subtitles, false);
+  assert.equal(activeShortcuts(p).draw, null);
+  assert.equal(editsAfterRecording(p), false);
+  assert.equal(inUse(p).cameraBackground, "off");
+  assert.equal(p.autoZoom, true, "the setting itself is kept");
+  const a = { ...p, experience: "artisan" as const };
+  assert.equal(recordOptions(a, screen, 1).effects?.autoZoom, true);
+  assert.equal(inUse(a).cameraBackground, "blur");
+});
+
+test("settings from before the modes open in Artisan only when a helper is on", () => {
+  assert.equal(normalizePrefs({}).experience, "normal");
+  assert.equal(normalizePrefs({ autoZoom: true }).experience, "artisan");
+  assert.equal(normalizePrefs({ cameraBackground: "silhouette" }).experience, "artisan");
+  assert.equal(normalizePrefs({ autoZoom: true, experience: "normal" }).experience, "normal");
+  assert.equal(normalizePrefs({ experience: "artisan" }).experience, "artisan");
+  assert.equal(normalizePrefs({ experience: "wizard" }).experience, "normal");
 });

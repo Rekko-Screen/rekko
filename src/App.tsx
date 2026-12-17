@@ -54,6 +54,9 @@ import {
   ZOOM_STEP,
   zoomName,
   activeShortcuts,
+  inUse,
+  usesArtisan,
+  type Experience,
   areaLabel,
   availability,
   bubbleOptions,
@@ -653,16 +656,22 @@ const TAB_ICONS: Record<string, () => JSX.Element> = {
   "Save to": IconFolder,
   About: IconInfo,
 };
+/** Tabs only Artisan mode shows. */
+const ARTISAN_TABS = ["Effects", "Editing"];
+/** The Settings tabs a mode shows. */
+const tabsFor = (e: Experience) => (e === "artisan" ? SETTINGS_TABS : SETTINGS_TABS.filter((t) => !ARTISAN_TABS.includes(t)));
+/** Shortcuts of Artisan helpers; Normal mode hides them. */
+const ARTISAN_SHORTCUTS: ShortcutKey[] = ["drawShortcut", "layoutShortcut", "chapterShortcut", "redoShortcut", "notesShortcut"];
 /** The open Settings tab; kept for the whole session. */
 const [settingsTab, setSettingsTab] = createSignal(SETTINGS_TABS[0]);
 
 /** The tab bar above the settings: one tab per Section. */
-function SettingsTabs() {
+function SettingsTabs(props: { tabs: string[] }) {
   let list: HTMLDivElement | undefined;
   const tabs = () => Array.from(list?.querySelectorAll<HTMLButtonElement>("[role=tab]") ?? []);
-  const pick = (i: number) => setSettingsTab(SETTINGS_TABS[i]);
+  const pick = (i: number) => setSettingsTab(props.tabs[i]);
   const onKey = (e: KeyboardEvent) => {
-    const next = tabKeyTarget(e.key, SETTINGS_TABS.indexOf(settingsTab()), SETTINGS_TABS.length);
+    const next = tabKeyTarget(e.key, props.tabs.indexOf(settingsTab()), props.tabs.length);
     if (next === null) return;
     e.preventDefault();
     pick(next);
@@ -670,7 +679,7 @@ function SettingsTabs() {
   };
   return (
     <div class="tabs" role="tablist" aria-label="Settings" ref={list} onKeyDown={onKey}>
-      <For each={SETTINGS_TABS}>
+      <For each={props.tabs}>
         {(t, i) => (
           <button
             type="button"
@@ -689,6 +698,34 @@ function SettingsTabs() {
           </button>
         )}
       </For>
+    </div>
+  );
+}
+
+/** Normal or Artisan settings; Wizard comes later. */
+function ExperiencePicker(props: { value: Experience; kept: boolean; onChange: (e: Experience) => void }) {
+  const item = (e: Experience, label: string, title: string) => (
+    <button type="button" role="radio" aria-checked={props.value === e} title={title} classList={{ on: props.value === e }} onClick={() => props.onChange(e)}>
+      <span>{label}</span>
+    </button>
+  );
+  return (
+    <div class="modes">
+      <div class="choice" role="radiogroup" aria-label="Settings mode">
+        {item("normal", "Normal", "The essentials")}
+        {item("artisan", "Artisan", "The essentials and every helper")}
+        <button type="button" role="radio" aria-checked="false" disabled title="Wizard mode isn't available yet">
+          <span>Wizard</span>
+          <span class="soon">Soon</span>
+        </button>
+      </div>
+      <small class="note">
+        {props.value === "artisan"
+          ? "Everything in Normal, plus the helpers that make recording and editing easier: effects, editing after recording and camera background."
+          : props.kept
+            ? "The essentials to record your screen, sound and camera. Your Artisan helpers are paused and come back when you pick Artisan."
+            : "The essentials to record your screen, sound and camera."}
+      </small>
     </div>
   );
 }
@@ -1356,7 +1393,13 @@ export default function App() {
   });
 
   // Camera background blur is read by the camera thread.
-  createEffect(() => void api.setCameraBackground(prefs.cameraBackground).catch(() => {}));
+  createEffect(() => void api.setCameraBackground(inUse(prefs).cameraBackground).catch(() => {}));
+
+  /** Switches Normal / Artisan; a tab the mode hides gives way to the first one. */
+  function pickExperience(e: Experience) {
+    save("experience", e);
+    if (!tabsFor(e).includes(settingsTab())) setSettingsTab(SETTINGS_TABS[0]);
+  }
 
   let pollTimer: number | undefined;
   function startPolling() {
@@ -2330,7 +2373,8 @@ export default function App() {
               <IconRestart />
             </button>
           </header>
-          <SettingsTabs />
+          <ExperiencePicker value={prefs.experience} kept={usesArtisan(prefs)} onChange={pickExperience} />
+          <SettingsTabs tabs={tabsFor(prefs.experience)} />
 
           <Section title="Recording">
             <Card>
@@ -2522,30 +2566,32 @@ export default function App() {
                 />
               </Line>
             </Card>
-            <Card>
-              <Line
-                icon={<IconPerson />}
-                label="Background"
-                hint="Blur softens what is behind you. Silhouette removes it: only you appear on the screen, in a portrait frame. Both use more of the processor."
-                stack
-              >
-                <Choice
-                  label="Camera background"
-                  value={prefs.cameraBackground}
-                  options={[
-                    { value: "off", label: "Off", title: "The camera as it is" },
-                    { value: "blur", label: "Blur", title: "Blur what is behind you" },
-                    { value: "silhouette", label: "Silhouette", title: "Only you, background removed" },
-                  ]}
-                  onChange={(v) => save("cameraBackground", v)}
-                />
-              </Line>
-            </Card>
+            <Show when={prefs.experience === "artisan"}>
+              <Card>
+                <Line
+                  icon={<IconPerson />}
+                  label="Background"
+                  hint="Blur softens what is behind you. Silhouette removes it: only you appear on the screen, in a portrait frame. Both use more of the processor."
+                  stack
+                >
+                  <Choice
+                    label="Camera background"
+                    value={prefs.cameraBackground}
+                    options={[
+                      { value: "off", label: "Off", title: "The camera as it is" },
+                      { value: "blur", label: "Blur", title: "Blur what is behind you" },
+                      { value: "silhouette", label: "Silhouette", title: "Only you, background removed" },
+                    ]}
+                    onChange={(v) => save("cameraBackground", v)}
+                  />
+                </Line>
+              </Card>
+            </Show>
           </Section>
 
           <Section title="Shortcuts">
             <Card>
-              <For each={[...SHORTCUT_KEYS]}>
+              <For each={SHORTCUT_KEYS.filter((k) => prefs.experience === "artisan" || !ARTISAN_SHORTCUTS.includes(k))}>
                 {(key) => {
                   const action = ACTION_OF[key];
                   const off = () => activeShortcuts(prefs)[action] === null;

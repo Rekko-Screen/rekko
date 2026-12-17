@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { adviceFor, listOf, needsMic } from "./advice.ts";
 import { DEFAULT_PREFS, type Prefs } from "./model.ts";
 
-const base = (o: Partial<Prefs> = {}): Prefs => ({ ...DEFAULT_PREFS, ...o });
+const base = (o: Partial<Prefs> = {}): Prefs => ({ ...DEFAULT_PREFS, experience: "artisan", ...o });
 
 test("defaults give no advice", () => {
   assert.deepEqual(adviceFor(base(), base()), []);
@@ -38,4 +38,10 @@ test("features that need the microphone", () => {
   assert.deepEqual(needsMic(base({ subtitles: true, removeSilences: true })), ["subtitles", "silence removal"]);
   assert.equal(listOf(["a"]), "a");
   assert.equal(listOf(["a", "b", "c"]), "a, b and c");
+});
+
+test("Normal mode gives no advice about the helpers it pauses", () => {
+  const before = { ...DEFAULT_PREFS };
+  assert.deepEqual(adviceFor(before, { ...before, cursorHighlight: true, cursor: false }), []);
+  assert.deepEqual(needsMic({ ...before, subtitles: true }), []);
 });

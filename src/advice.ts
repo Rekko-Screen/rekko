@@ -1,4 +1,4 @@
-import type { Prefs } from "./model.ts";
+import { type Prefs, inUse } from "./model.ts";
 
 /** A warning about settings that get in each other's way, with a way out. */
 export type Advice = {
@@ -56,11 +56,14 @@ const RULES: Rule[] = [
 /** Warnings that the change from `before` to `after` just caused (not ones
  *  that were already there). */
 export function adviceFor(before: Prefs, after: Prefs): Advice[] {
-  return RULES.filter((r) => r.when(after) && !r.when(before)).map((r) => ({ id: r.id, ...r.advice(after) }));
+  const was = inUse(before);
+  const now = inUse(after);
+  return RULES.filter((r) => r.when(now) && !r.when(was)).map((r) => ({ id: r.id, ...r.advice(now) }));
 }
 
 /** Features that use the microphone and do nothing without it. */
-export function needsMic(p: Prefs): string[] {
+export function needsMic(prefs: Prefs): string[] {
+  const p = inUse(prefs);
   const out: string[] = [];
   if (p.subtitles) out.push("subtitles");
   if (p.removeSilences) out.push("silence removal");
