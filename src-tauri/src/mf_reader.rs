@@ -108,7 +108,23 @@ impl VideoIn {
         out.resize(w * h * 3 / 2, 0);
         unsafe {
             let buffer = sample.ConvertToContiguousBuffer().map_err(err("frame"))?;
-            // A 2D buffer knows its real row pitch.
+            // A 2D buffer knows its real row pitch. Lock2DSize also gives the
+            // buffer's real length: GetContiguousLength is the tight size,
+            // which is shorter than pitch × rows when the width isn't a
+            // multiple of 16 (a Short, an area recording).
+            if let Ok(b2) = buffer.cast::<IMF2DBuffer2>() {
+                let (mut line0, mut pitch, mut start, mut size) = (std::ptr::null_mut(), 0i32, std::ptr::null_mut(), 0u32);
+                if b2.Lock2DSize(MF2DBuffer_LockFlags_Read, &mut line0, &mut pitch, &mut start, &mut size).is_ok() {
+                    let before = (line0 as usize).wrapping_sub(start as usize);
+                    let r = if pitch > 0 && before <= size as usize {
+                        copy_nv12(line0, pitch as usize, size as usize - before, w, h, out)
+                    } else {
+                        Err("upside-down frame".into())
+                    };
+                    let _ = b2.Unlock2D();
+                    return r;
+                }
+            }
             if let Ok(b2) = buffer.cast::<IMF2DBuffer>() {
                 let (mut ptr, mut pitch) = (std::ptr::null_mut(), 0i32);
                 if b2.Lock2D(&mut ptr, &mut pitch).is_ok() {
