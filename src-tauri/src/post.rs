@@ -806,9 +806,10 @@ mod windows_tests {
         assert!(n as u64 >= after * FPS as u64 / 1000 * 9 / 10, "{n} frames for {after} ms");
         assert!(mf_reader::for_each_audio(&path, |_, _| Ok(())).unwrap(), "the sound is kept");
 
+        // The video is about 10 s long, so the mark at 6.5 s breaks YouTube's
+        // 10 s rule and only the start is listed (edit_plan tests the rest).
         let chapters = out.chapters.as_deref().unwrap();
-        assert!(chapters.starts_with("0:00"), "{chapters}");
-        assert_eq!(chapters.lines().count(), 2, "{chapters}");
+        assert_eq!(chapters, "0:00 Start\n");
         assert!(Path::new(out.chapters_path.as_deref().unwrap()).exists());
 
         let short = PathBuf::from(out.short_path.as_deref().unwrap());
