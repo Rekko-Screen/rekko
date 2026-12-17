@@ -12,6 +12,8 @@ mod camera_bubble;
 mod camera_hub;
 #[cfg(windows)]
 mod countdown_overlay;
+#[cfg(windows)]
+mod draw_overlay;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod dsp;
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -20,7 +22,11 @@ mod formats;
 mod framing;
 mod hotkey;
 #[cfg(windows)]
+mod input_hook;
+#[cfg(windows)]
 mod library;
+#[cfg(windows)]
+mod live;
 mod logger;
 #[cfg(windows)]
 mod mf_writer;
@@ -41,6 +47,34 @@ mod snip;
 #[cfg(windows)]
 mod snip_overlay;
 mod update;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod blur;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod compose;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod edit_audio;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod edit_plan;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod effects;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod events;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod ink;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod keys;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod paint;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod speech;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod text;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod zoom;
+#[cfg(windows)]
+mod mf_reader;
+#[cfg(windows)]
+mod post;
 
 use parking_lot::Mutex;
 use serde::Serialize;
@@ -53,11 +87,28 @@ use recorder::{EncoderPref, Finished, GpuProbe, ProbeCell, RecordOptions, Sessio
 #[cfg(windows)]
 use std::sync::Arc;
 
+/// What a global shortcut does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum Action {
+    Record,
+    Screenshot,
+    Draw,
+    Layout,
+    Chapter,
+    Redo,
+    Notes,
+}
+
+impl Action {
+    const ALL: [Action; 7] =
+        [Action::Record, Action::Screenshot, Action::Draw, Action::Layout, Action::Chapter, Action::Redo, Action::Notes];
+}
+
 /// The global shortcuts currently registered.
 #[derive(Default)]
 struct Hotkeys {
-    record: Option<Shortcut>,
-    screenshot: Option<Shortcut>,
+    keys: Vec<(Action, Shortcut)>,
 }
 
 struct AppState {
@@ -180,51 +231,146 @@ struct ShortcutResult {
     error: Option<String>,
 }
 
-#[derive(Serialize)]
-struct ShortcutsResult {
-    record: ShortcutResult,
-    screenshot: ShortcutResult,
-}
-
-/// Replaces the global shortcuts. `None` turns one off (the UI does that
-/// while the user types a new one in Settings).
+/// Replaces the global shortcuts: one per action, `None` (or a missing
+/// action) for none. The UI leaves out the actions whose feature is off, and
+/// turns them all off while the user types a new one in Settings.
 #[tauri::command]
 fn set_shortcuts(
     app: AppHandle,
     state: State<'_, AppState>,
-    record: Option<String>,
-    screenshot: Option<String>,
-) -> ShortcutsResult {
+    shortcuts: std::collections::HashMap<Action, Option<String>>,
+) -> std::collections::HashMap<Action, ShortcutResult> {
     let gs = app.global_shortcut();
     let mut keys = state.hotkeys.lock();
-    for old in [keys.record.take(), keys.screenshot.take()].into_iter().flatten() {
+    for (_, old) in keys.keys.drain(..) {
         let _ = gs.unregister(old);
     }
-    let register = |text: Option<String>, other: Option<Shortcut>| -> (Option<Shortcut>, ShortcutResult) {
-        let Some(text) = text else { return (None, ShortcutResult { ok: true, error: None }) };
-        let shortcut = match hotkey::parse(&text) {
-            Ok(combo) => match to_shortcut(&combo) {
-                Some(s) => s,
-                None => return (None, ShortcutResult { ok: false, error: Some(format!("{text} can't be used.")) }),
-            },
-            Err(e) => return (None, ShortcutResult { ok: false, error: Some(e) }),
+    let mut results = std::collections::HashMap::new();
+    let mut labels = Vec::new();
+    // In a fixed order, so the same clash always goes to the same action.
+    for action in Action::ALL {
+        let Some(Some(text)) = shortcuts.get(&action) else {
+            results.insert(action, ShortcutResult { ok: true, error: None });
+            continue;
         };
-        if other == Some(shortcut) {
-            return (None, ShortcutResult { ok: false, error: Some("Both shortcuts are the same.".into()) });
+        let result = match hotkey::parse(text) {
+            Ok(combo) => match to_shortcut(&combo) {
+                None => Err(format!("{text} can't be used.")),
+                Some(s) if keys.keys.iter().any(|(_, k)| *k == s) => Err(format!("{text} is used twice.")),
+                Some(s) => match gs.register(s) {
+                    Ok(()) => {
+                        keys.keys.push((action, s));
+                        labels.push(combo.label());
+                        Ok(())
+                    }
+                    Err(e) => {
+                        log::warn!("couldn't register {text}: {e}");
+                        Err(format!("{text} is already used by another app."))
+                    }
+                },
+            },
+            Err(e) => Err(e),
+        };
+        results.insert(
+            action,
+            match result {
+                Ok(()) => ShortcutResult { ok: true, error: None },
+                Err(e) => ShortcutResult { ok: false, error: Some(e) },
+            },
+        );
+    }
+    // Rekko's own shortcuts never show up as keys pressed in a video.
+    keys::set_hidden(&labels);
+    results
+}
+
+/// A global shortcut was pressed.
+fn on_hotkey(app: &AppHandle, action: Action) {
+    match action {
+        // The UI owns these (it knows the settings and what is on screen).
+        Action::Record => {
+            let _ = app.emit("hotkey-toggle", ());
         }
-        match gs.register(shortcut) {
-            Ok(()) => (Some(shortcut), ShortcutResult { ok: true, error: None }),
-            Err(e) => {
-                log::warn!("couldn't register {text}: {e}");
-                (None, ShortcutResult { ok: false, error: Some(format!("{text} is already used by another app.")) })
+        Action::Screenshot => {
+            let _ = app.emit("hotkey-screenshot", ());
+        }
+        Action::Notes => toggle_notes(app),
+        #[cfg(windows)]
+        Action::Draw | Action::Layout | Action::Chapter | Action::Redo => {
+            let state = app.state::<AppState>();
+            let session = state.session.lock();
+            let Some(s) = session.as_ref() else { return };
+            match action {
+                Action::Draw => {
+                    if let Some(source) = s.drawing_source() {
+                        // The window takes a moment to open; don't hold the session.
+                        drop(session);
+                        let app = app.clone();
+                        std::thread::spawn(move || {
+                            let on = draw_overlay::toggle(source.as_ref());
+                            let _ = app.emit("drawing", on);
+                        });
+                    }
+                }
+                Action::Layout => {
+                    if let Some(layout) = s.next_layout() {
+                        let _ = app.emit("layout", layout.label());
+                    }
+                }
+                Action::Chapter => {
+                    if s.chapter() {
+                        let _ = app.emit("chapter", ());
+                    }
+                }
+                Action::Redo if s.redo() => {
+                    let _ = app.emit("redo", ());
+                }
+                _ => {}
             }
         }
-    };
-    let (rec, record) = register(record, None);
-    let (shot, screenshot) = register(screenshot, rec);
-    keys.record = rec;
-    keys.screenshot = shot;
-    ShortcutsResult { record, screenshot }
+        #[cfg(not(windows))]
+        _ => {}
+    }
+}
+
+/// Opens the notes window (which recordings leave out), or hides it.
+fn toggle_notes(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window("notes") {
+        if w.is_visible().unwrap_or(false) {
+            let _ = w.hide();
+        } else {
+            let _ = w.show();
+            let _ = w.set_focus();
+        }
+        return;
+    }
+    let made = tauri::WebviewWindowBuilder::new(app, "notes", tauri::WebviewUrl::App("index.html?view=notes".into()))
+        .title("Rekko notes")
+        .inner_size(340.0, 420.0)
+        .min_inner_size(220.0, 160.0)
+        .always_on_top(true)
+        .build();
+    match made {
+        Ok(w) => {
+            #[cfg(windows)]
+            if let Ok(hwnd) = w.hwnd() {
+                use windows::Win32::Foundation::HWND;
+                use windows::Win32::UI::WindowsAndMessaging::{SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE};
+                if let Err(e) = unsafe { SetWindowDisplayAffinity(HWND(hwnd.0 as _), WDA_EXCLUDEFROMCAPTURE) } {
+                    log::warn!("notes window would show in recordings: {e}");
+                }
+            }
+            #[cfg(not(windows))]
+            let _ = w;
+        }
+        Err(e) => log::warn!("couldn't open the notes window: {e}"),
+    }
+}
+
+/// The notes button in the app.
+#[tauri::command]
+fn open_notes(app: AppHandle) {
+    toggle_notes(&app);
 }
 
 #[cfg(windows)]
@@ -273,9 +419,193 @@ async fn stop_recording(app: AppHandle) -> Result<Finished, StopError> {
         message: "Not recording".into(),
         gpu_failed: false,
     })?;
-    tauri::async_runtime::spawn_blocking(move || session.stop())
+    let mut finished = tauri::async_runtime::spawn_blocking(move || session.stop())
         .await
-        .map_err(|e| StopError { message: e.to_string(), gpu_failed: false })?
+        .map_err(|e| StopError { message: e.to_string(), gpu_failed: false })??;
+    queue_edit(&app, &mut finished);
+    Ok(finished)
+}
+
+/// Starts the editing pass of a finished recording, when it needs one.
+/// Recordings are edited one at a time, in order.
+#[cfg(windows)]
+fn queue_edit(app: &AppHandle, finished: &mut Finished) {
+    use std::sync::mpsc::Sender;
+    static QUEUE: Mutex<Option<Sender<post::Job>>> = Mutex::new(None);
+    let Some(edit) = finished.edit.take() else { return };
+    let data_dir = match app.path().app_data_dir() {
+        Ok(d) => d,
+        Err(e) => {
+            log::warn!("no data folder for the editing: {e}");
+            finished.editing = false;
+            return;
+        }
+    };
+    let exe = std::env::current_exe().unwrap_or_default();
+    let job = post::Job {
+        path: finished.path.clone().into(),
+        config: edit.config,
+        duration_ms: finished.duration_ms,
+        log: edit.log,
+        effects: edit.effects,
+        data_dir,
+        exe,
+    };
+    let mut queue = QUEUE.lock();
+    let job = match queue.as_ref() {
+        Some(q) => match q.send(job) {
+            Ok(()) => return,
+            Err(e) => e.0, // the editing thread is gone: start another
+        },
+        None => job,
+    };
+    let (tx, rx) = std::sync::mpsc::channel::<post::Job>();
+    let app = app.clone();
+    let spawned = std::thread::Builder::new().name("rekko-edit".into()).spawn(move || {
+        for job in rx {
+            let path = job.path.to_string_lossy().into_owned();
+            let mut last = (String::new(), u32::MAX);
+            let result = post::run(job, |label, percent| {
+                if last.0 != label || last.1 != percent {
+                    last = (label.to_string(), percent);
+                    let _ = app.emit("post-progress", PostProgress { path: &path, label, percent });
+                }
+            });
+            let _ = app.emit("post-done", PostDone { path: &path, result: result.as_ref().ok(), error: result.as_ref().err() });
+        }
+    });
+    match spawned {
+        Ok(_) => {
+            let _ = tx.send(job);
+            *queue = Some(tx);
+        }
+        Err(e) => {
+            log::warn!("couldn't start the editing: {e}");
+            finished.editing = false;
+        }
+    }
+}
+
+#[cfg(windows)]
+#[derive(Serialize, Clone)]
+struct PostProgress<'a> {
+    path: &'a str,
+    label: &'a str,
+    percent: u32,
+}
+
+#[cfg(windows)]
+#[derive(Serialize, Clone)]
+struct PostDone<'a> {
+    path: &'a str,
+    result: Option<&'a post::Edited>,
+    error: Option<&'a String>,
+}
+
+/// Stops the editing in progress; the recording stays as it was recorded.
+#[cfg(windows)]
+#[tauri::command]
+fn cancel_editing() {
+    post::CANCEL.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// Background blur of the camera on or off (applies at once).
+#[cfg(windows)]
+#[tauri::command]
+fn set_camera_blur(on: bool) {
+    blur::set_enabled(on);
+}
+
+/// Whether the speech model for subtitles is here.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ModelStatus {
+    ready: bool,
+    downloading: bool,
+    /// This processor can run it.
+    supported: bool,
+}
+
+static MODEL_DOWNLOADING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static MODEL_CANCEL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[tauri::command]
+fn subtitle_model_status(app: AppHandle) -> ModelStatus {
+    let ready = app.path().app_data_dir().map(|d| speech::model_ready(&speech::model_path(&d))).unwrap_or(false);
+    ModelStatus {
+        ready,
+        downloading: MODEL_DOWNLOADING.load(std::sync::atomic::Ordering::SeqCst),
+        supported: speech::cpu_supported(),
+    }
+}
+
+#[derive(Serialize, Clone)]
+struct ModelProgress {
+    done: u64,
+    total: u64,
+}
+
+#[derive(Serialize, Clone)]
+struct ModelDone {
+    ok: bool,
+    error: Option<String>,
+}
+
+/// Downloads the speech model in the background. Emits `model-progress`
+/// and then `model-done`.
+#[tauri::command]
+fn download_subtitle_model(app: AppHandle) -> Result<(), String> {
+    use std::sync::atomic::Ordering;
+    let model = speech::model_path(&app.path().app_data_dir().map_err(|e| e.to_string())?);
+    if speech::model_ready(&model) {
+        let _ = app.emit("model-done", ModelDone { ok: true, error: None });
+        return Ok(());
+    }
+    if MODEL_DOWNLOADING.swap(true, Ordering::SeqCst) {
+        return Ok(()); // already on its way
+    }
+    MODEL_CANCEL.store(false, Ordering::SeqCst);
+    let spawned = std::thread::Builder::new().name("rekko-model".into()).spawn(move || {
+        let mut last = std::time::Instant::now();
+        let result = speech::download_model(&model, &MODEL_CANCEL, |done, total| {
+            if last.elapsed().as_millis() >= 200 || done == total {
+                last = std::time::Instant::now();
+                let _ = app.emit("model-progress", ModelProgress { done, total });
+            }
+        });
+        MODEL_DOWNLOADING.store(false, Ordering::SeqCst);
+        if let Err(e) = &result {
+            log::warn!("speech model: {e}");
+        }
+        let _ = app.emit("model-done", ModelDone { ok: result.is_ok(), error: result.err() });
+    });
+    if let Err(e) = spawned {
+        MODEL_DOWNLOADING.store(false, Ordering::SeqCst);
+        return Err(e.to_string());
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn cancel_model_download() {
+    MODEL_CANCEL.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// `Rekko.exe --transcribe …`: speech recognition in a process of its own
+/// (see `speech`). Its exit code, or None for a normal start.
+pub fn child_process() -> Option<i32> {
+    let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(String::as_str) != Some("--transcribe") {
+        return None;
+    }
+    #[cfg(all(windows, feature = "subtitles"))]
+    {
+        Some(speech::run_child(&args[2..]))
+    }
+    #[cfg(not(all(windows, feature = "subtitles")))]
+    {
+        Some(2)
+    }
 }
 
 /// Default microphone and playback device names (shown next to the toggles).
@@ -485,13 +815,13 @@ pub fn run() {
                     if event.state() != ShortcutState::Pressed {
                         return;
                     }
-                    // The UI owns the settings, so it decides what to do.
-                    let keys = app.state::<AppState>();
-                    let keys = keys.hotkeys.lock();
-                    if keys.record.as_ref() == Some(shortcut) {
-                        let _ = app.emit("hotkey-toggle", ());
-                    } else if keys.screenshot.as_ref() == Some(shortcut) {
-                        let _ = app.emit("hotkey-screenshot", ());
+                    let action = {
+                        let keys = app.state::<AppState>();
+                        let keys = keys.hotkeys.lock();
+                        keys.keys.iter().find(|(_, k)| k == shortcut).map(|(a, _)| *a)
+                    };
+                    if let Some(action) = action {
+                        on_hotkey(app, action);
                     }
                 })
                 .build(),
@@ -520,8 +850,14 @@ pub fn run() {
         app_info,
         default_dirs,
         set_shortcuts,
+        open_notes,
+        subtitle_model_status,
+        download_subtitle_model,
+        cancel_model_download,
         list_sources,
         list_cameras,
+        cancel_editing,
+        set_camera_blur,
         camera_bubble::set_camera_bubble,
         take_screenshot,
         screenshot::take_screenshot_area,
@@ -551,6 +887,10 @@ pub fn run() {
         app_info,
         default_dirs,
         set_shortcuts,
+        open_notes,
+        subtitle_model_status,
+        download_subtitle_model,
+        cancel_model_download,
         open_path,
         open_url,
         update::check_update,
@@ -564,7 +904,18 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building Rekko")
         .run(|_app, event| {
+            // The notes window goes with the main window.
+            if let RunEvent::WindowEvent { label, event: tauri::WindowEvent::Destroyed, .. } = &event {
+                if label == "main" {
+                    if let Some(w) = _app.get_webview_window("notes") {
+                        let _ = w.destroy();
+                    }
+                }
+            }
             if let RunEvent::Exit = event {
+                // Editing stops; the recording stays as it was recorded.
+                #[cfg(windows)]
+                post::CANCEL.store(true, std::sync::atomic::Ordering::SeqCst);
                 // Finalise any in-progress recording so the MP4 stays playable.
                 #[cfg(windows)]
                 if let Some(session) = _app.state::<AppState>().session.lock().take() {

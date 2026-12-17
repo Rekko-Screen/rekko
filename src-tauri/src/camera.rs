@@ -284,10 +284,15 @@ impl Camera {
                         }
                     };
                     let mut seq = 0u64;
+                    // Background blur (Settings), applied to every picture so
+                    // the preview, the bubble and the video all show it.
+                    let mut blur = crate::blur::Blur::new();
                     while !stop.load(Ordering::SeqCst) {
                         match reader.next(seq + 1) {
-                            Ok(Some(p)) => {
+                            Ok(Some(mut p)) => {
                                 seq = p.seq;
+                                let (w, h) = (p.width, p.height);
+                                blur.process(&mut p.bgra, w, h, crate::blur::enabled());
                                 *latest.lock() = Some(Arc::new(p));
                             }
                             Ok(None) => {}

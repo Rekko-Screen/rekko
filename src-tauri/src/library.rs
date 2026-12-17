@@ -27,8 +27,8 @@ pub struct Recording {
 /// "video", "audio" or "screenshot" for a file Rekko makes.
 pub fn kind_of(path: &Path) -> Option<&'static str> {
     let name = path.file_name()?.to_string_lossy().to_lowercase();
-    if name.contains(".converting.") {
-        return None; // a recording that is still being saved
+    if name.contains(".converting.") || name.contains(".editing.") {
+        return None; // a recording that is still being saved or edited
     }
     crate::formats::kind_of_ext(&path.extension()?.to_string_lossy())
 }

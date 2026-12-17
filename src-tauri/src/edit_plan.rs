@@ -1,0 +1,711 @@
+//! What the editing pass after a recording cuts, and how times move.
+//!
+//! - `Envelope`: loudness of the microphone, 10 ms at a time.
+//! - `silence_cuts`: long pauses, kept short instead of removed, and never
+//!   while something happens on screen.
+//! - `redo_cuts`: the sentence before each "Redo last sentence" mark.
+//! - `Timeline`: the kept parts of the recording, plus the intro and outro,
+//!   and the mapping between recording time and video time.
+//! - `chapters_text`, `Cue`, `split_cues`, `srt`: chapters and subtitles.
+//!
+//! Platform independent; all times are milliseconds.
+
+/// Length of one envelope step.
+pub const STEP_MS: u64 = 10;
+/// Loudness of digital silence.
+pub const FLOOR_DB: f32 = -100.0;
+
+/// Loudness (dB, full scale) of 16-bit stereo audio at 48 kHz, one value per
+/// 10 ms, built from chunks of any size.
+pub struct Envelope {
+    db: Vec<f32>,
+    sum: f64,
+    count: usize,
+    per_step: usize,
+    /// A left sample waiting for its right one when a chunk ends mid-pair.
+    half: Option<i16>,
+}
+
+impl Default for Envelope {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Envelope {
+    pub fn new() -> Self {
+        Envelope { db: Vec::new(), sum: 0.0, count: 0, per_step: 48_000 * STEP_MS as usize / 1000, half: None }
+    }
+
+    /// Adds interleaved stereo samples.
+    pub fn push(&mut self, stereo: &[i16]) {
+        let mut rest = stereo;
+        if let (Some(l), Some((&r, tail))) = (self.half, rest.split_first()) {
+            self.half = None;
+            self.add(l, r);
+            rest = tail;
+        }
+        let mut pairs = rest.chunks_exact(2);
+        for pair in &mut pairs {
+            self.add(pair[0], pair[1]);
+        }
+        if let [l] = pairs.remainder() {
+            self.half = Some(*l);
+        }
+    }
+
+    fn add(&mut self, l: i16, r: i16) {
+        let m = (l as f64 + r as f64) / 2.0;
+        self.sum += m * m;
+        self.count += 1;
+        if self.count == self.per_step {
+            self.close();
+        }
+    }
+
+    fn close(&mut self) {
+        let rms = (self.sum / self.count.max(1) as f64).sqrt() / 32768.0;
+        self.db.push(if rms > 0.0 { (20.0 * rms.log10()) as f32 } else { FLOOR_DB }.max(FLOOR_DB));
+        self.sum = 0.0;
+        self.count = 0;
+    }
+
+    pub fn finish(mut self) -> Vec<f32> {
+        if self.count > 0 {
+            self.close();
+        }
+        self.db
+    }
+}
+
+/// The level under which the microphone counts as quiet: 10 dB over the
+/// background noise (the quietest tenth of the recording), kept between
+/// -55 and -32 dB so a very quiet or very noisy room still works.
+pub fn quiet_threshold(env: &[f32]) -> f32 {
+    if env.is_empty() {
+        return -45.0;
+    }
+    let mut sorted: Vec<f32> = env.iter().copied().filter(|v| v.is_finite()).collect();
+    if sorted.is_empty() {
+        return -45.0;
+    }
+    sorted.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    let p10 = sorted[sorted.len() / 10];
+    (p10 + 10.0).clamp(-55.0, -32.0)
+}
+
+/// Quiet stretches: (start, end) in ms, at least `min_ms` long. A burst
+/// shorter than 60 ms (a click, a breath) does not break a quiet stretch.
+pub fn quiet_runs(env: &[f32], threshold: f32, min_ms: u64) -> Vec<(u64, u64)> {
+    let loud: Vec<bool> = env.iter().map(|v| *v >= threshold).collect();
+    let mut cleaned = loud.clone();
+    let mut i = 0;
+    while i < loud.len() {
+        if loud[i] {
+            let start = i;
+            while i < loud.len() && loud[i] {
+                i += 1;
+            }
+            let short = (i - start) as u64 * STEP_MS <= 60;
+            let quiet_around = start > 0 && i < loud.len();
+            if short && quiet_around {
+                cleaned[start..i].iter_mut().for_each(|v| *v = false);
+            }
+        } else {
+            i += 1;
+        }
+    }
+    let mut runs = Vec::new();
+    let mut i = 0;
+    while i < cleaned.len() {
+        if cleaned[i] {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < cleaned.len() && !cleaned[i] {
+            i += 1;
+        }
+        let (a, b) = (start as u64 * STEP_MS, i as u64 * STEP_MS);
+        if b - a >= min_ms {
+            runs.push((a, b));
+        }
+    }
+    runs
+}
+
+/// Pauses of at least this long are shortened.
+pub const SILENCE_MIN_MS: u64 = 1000;
+/// What is left of a pause at each side.
+pub const SILENCE_PAD_MS: u64 = 250;
+/// Nothing is cut this close to a click, a keystroke or scrolling.
+pub const ACTIVITY_GUARD_MS: u64 = 1000;
+/// Pieces of a cut shorter than this are kept.
+const MIN_CUT_MS: u64 = 300;
+
+/// Parts to remove because nobody speaks: pauses of a second or more, minus
+/// a quarter second at each end, and never within a second of something
+/// happening on screen (`activity`, ms).
+pub fn silence_cuts(env: &[f32], activity: &[u64], duration_ms: u64) -> Vec<(u64, u64)> {
+    let threshold = quiet_threshold(env);
+    let mut guards: Vec<(u64, u64)> = activity
+        .iter()
+        .map(|t| (t.saturating_sub(ACTIVITY_GUARD_MS), t + ACTIVITY_GUARD_MS))
+        .collect();
+    guards = merge(guards);
+    let mut cuts = Vec::new();
+    for (a, b) in quiet_runs(env, threshold, SILENCE_MIN_MS) {
+        let b = b.min(duration_ms);
+        // At the very start and end nothing needs to be kept of the pause.
+        let a = if a == 0 { 0 } else { a + SILENCE_PAD_MS };
+        let b = if b >= duration_ms { duration_ms } else { b.saturating_sub(SILENCE_PAD_MS) };
+        if b <= a {
+            continue;
+        }
+        for piece in subtract((a, b), &guards) {
+            if piece.1 - piece.0 >= MIN_CUT_MS {
+                cuts.push(piece);
+            }
+        }
+    }
+    cuts
+}
+
+/// How far back "Redo last sentence" looks for the start of the sentence.
+pub const REDO_LOOKBACK_MS: u64 = 15_000;
+/// Without a pause to go by, this much is removed.
+pub const REDO_FALLBACK_MS: u64 = 5_000;
+/// The pause between two sentences is at least this long.
+const SENTENCE_PAUSE_MS: u64 = 350;
+/// The sentence is at least this long.
+const MIN_SENTENCE_MS: u64 = 600;
+/// A little after the key press is removed too (the key sound).
+const REDO_AFTER_MS: u64 = 250;
+
+/// Parts to remove for each "Redo last sentence" press at `marks` (ms):
+/// from the middle of the last pause before the sentence to just after the
+/// press. `env` is empty when no microphone was recorded.
+pub fn redo_cuts(env: &[f32], marks: &[u64], duration_ms: u64) -> Vec<(u64, u64)> {
+    let pauses = if env.is_empty() {
+        Vec::new()
+    } else {
+        quiet_runs(env, quiet_threshold(env), SENTENCE_PAUSE_MS)
+    };
+    let mut cuts = Vec::new();
+    for &m in marks {
+        if m > duration_ms {
+            continue;
+        }
+        let earliest = m.saturating_sub(REDO_LOOKBACK_MS);
+        let start = pauses
+            .iter()
+            .rev()
+            .find(|(a, b)| *b + MIN_SENTENCE_MS <= m && *a >= earliest)
+            .map(|(a, b)| (a + b) / 2)
+            .unwrap_or_else(|| m.saturating_sub(REDO_FALLBACK_MS));
+        let end = (m + REDO_AFTER_MS).min(duration_ms);
+        if end > start {
+            cuts.push((start, end));
+        }
+    }
+    cuts
+}
+
+/// Sorts and joins overlapping or touching ranges.
+pub fn merge(mut ranges: Vec<(u64, u64)>) -> Vec<(u64, u64)> {
+    ranges.retain(|(a, b)| b > a);
+    ranges.sort();
+    let mut out: Vec<(u64, u64)> = Vec::with_capacity(ranges.len());
+    for (a, b) in ranges {
+        match out.last_mut() {
+            Some(last) if a <= last.1 => last.1 = last.1.max(b),
+            _ => out.push((a, b)),
+        }
+    }
+    out
+}
+
+/// `range` minus every range of `holes` (sorted, not overlapping).
+fn subtract(range: (u64, u64), holes: &[(u64, u64)]) -> Vec<(u64, u64)> {
+    let mut out = Vec::new();
+    let mut start = range.0;
+    for &(a, b) in holes {
+        if b <= start || a >= range.1 {
+            continue;
+        }
+        if a > start {
+            out.push((start, a));
+        }
+        start = start.max(b);
+    }
+    if start < range.1 {
+        out.push((start, range.1));
+    }
+    out
+}
+
+/// A kept part of the recording and where it lands in the video.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Keep {
+    pub src_start: u64,
+    pub src_end: u64,
+    pub out_start: u64,
+}
+
+impl Keep {
+    pub fn len(&self) -> u64 {
+        self.src_end - self.src_start
+    }
+    #[allow(dead_code)] // pairs with len()
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
+/// What is shown at a moment of the edited video.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum At {
+    /// The intro, `ms` into it.
+    Intro(f64),
+    /// The recording at `ms`.
+    Source(f64),
+    /// The outro, `ms` into it.
+    Outro(f64),
+}
+
+/// The edited video: intro, kept parts, outro.
+#[derive(Clone, Debug)]
+pub struct Timeline {
+    pub keeps: Vec<Keep>,
+    pub intro_ms: u64,
+    pub outro_ms: u64,
+    pub source_ms: u64,
+}
+
+impl Timeline {
+    pub fn new(source_ms: u64, cuts: &[(u64, u64)], intro_ms: u64, outro_ms: u64) -> Self {
+        let cuts = merge(cuts.iter().map(|&(a, b)| (a.min(source_ms), b.min(source_ms))).collect());
+        let mut keeps = Vec::new();
+        let mut out = intro_ms;
+        for (a, b) in subtract((0, source_ms), &cuts) {
+            keeps.push(Keep { src_start: a, src_end: b, out_start: out });
+            out += b - a;
+        }
+        Timeline { keeps, intro_ms, outro_ms, source_ms }
+    }
+
+    /// Length of the recording part of the video.
+    pub fn kept_ms(&self) -> u64 {
+        self.keeps.iter().map(Keep::len).sum()
+    }
+
+    /// Length of the whole video.
+    pub fn output_ms(&self) -> u64 {
+        self.intro_ms + self.kept_ms() + self.outro_ms
+    }
+
+    /// True if nothing is cut and there is no intro or outro.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn is_identity(&self) -> bool {
+        self.intro_ms == 0 && self.outro_ms == 0 && self.kept_ms() == self.source_ms
+    }
+
+    /// What the video shows at `out` ms.
+    pub fn at(&self, out: f64) -> At {
+        let out = if out.is_finite() { out.max(0.0) } else { 0.0 };
+        if out < self.intro_ms as f64 {
+            return At::Intro(out);
+        }
+        let body_end = (self.intro_ms + self.kept_ms()) as f64;
+        if out >= body_end {
+            if self.outro_ms > 0 {
+                return At::Outro((out - body_end).min(self.outro_ms as f64));
+            }
+            return At::Source(self.keeps.last().map_or(0.0, |k| k.src_end as f64));
+        }
+        let i = self.keeps.partition_point(|k| (k.out_start as f64) <= out).saturating_sub(1);
+        let k = self.keeps[i];
+        At::Source(k.src_start as f64 + (out - k.out_start as f64).min(k.len() as f64))
+    }
+
+    /// Where recording time `src` lands in the video, or None if it was cut.
+    pub fn to_output(&self, src: u64) -> Option<u64> {
+        let i = self.keeps.partition_point(|k| k.src_start <= src).checked_sub(1)?;
+        let k = self.keeps[i];
+        (src < k.src_end || (src == k.src_end && i + 1 == self.keeps.len()))
+            .then(|| k.out_start + (src - k.src_start))
+    }
+
+    /// Like `to_output`, but a cut time moves to where the video goes on.
+    pub fn to_output_clamped(&self, src: u64) -> u64 {
+        if let Some(t) = self.to_output(src) {
+            return t;
+        }
+        match self.keeps.iter().find(|k| k.src_start >= src) {
+            Some(k) => k.out_start,
+            None => self.intro_ms + self.kept_ms(),
+        }
+    }
+}
+
+/// Audio fade at the edges of a kept part, so a cut never clicks.
+pub const FADE_MS: f64 = 10.0;
+
+/// Volume (0 to 1) at `t` ms into a kept part of `len` ms. `fade_in` and
+/// `fade_out` say which edges are cuts.
+pub fn edge_gain(t: f64, len: f64, fade_in: bool, fade_out: bool) -> f32 {
+    let mut g = 1.0f64;
+    if fade_in {
+        g = g.min(t / FADE_MS);
+    }
+    if fade_out {
+        g = g.min((len - t) / FADE_MS);
+    }
+    g.clamp(0.0, 1.0) as f32
+}
+
+/// A time as YouTube wants it in a description: 1:05, or 1:02:03 for a
+/// video of an hour or more.
+pub fn timestamp(ms: u64, long: bool) -> String {
+    let s = ms / 1000;
+    if long {
+        format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
+    } else {
+        format!("{}:{:02}", s / 60, s % 60)
+    }
+}
+
+/// Chapters are at least this far apart (YouTube's own rule).
+pub const CHAPTER_MIN_MS: u64 = 10_000;
+
+/// The chapter list for a video description: "0:00 Start", then one line
+/// per mark (recording ms), moved through the cuts and the intro. Marks
+/// less than 10 s after the previous chapter or before the end are left out.
+pub fn chapters_text(marks: &[u64], timeline: &Timeline) -> String {
+    let end = timeline.output_ms();
+    let long = end >= 3_600_000;
+    let mut times = vec![0u64];
+    let mut sorted = marks.to_vec();
+    sorted.sort();
+    for m in sorted {
+        let t = timeline.to_output_clamped(m);
+        if t >= times.last().unwrap() + CHAPTER_MIN_MS && t + CHAPTER_MIN_MS <= end {
+            times.push(t);
+        }
+    }
+    let mut out = String::new();
+    for (i, t) in times.iter().enumerate() {
+        let name = if i == 0 { "Start".to_string() } else { format!("Chapter {i}") };
+        out.push_str(&format!("{} {}\n", timestamp(*t, long), name));
+    }
+    out
+}
+
+/// One subtitle on screen.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Cue {
+    pub start: u64,
+    pub end: u64,
+    /// One or two lines.
+    pub lines: Vec<String>,
+}
+
+/// Longest subtitle line, in characters.
+pub const LINE_CHARS: usize = 42;
+
+/// Splits what the speech model heard (`start`, `end`, text) into cues of at
+/// most two lines of 42 characters, sharing the time by length of text.
+pub fn split_cues(segments: &[(u64, u64, String)]) -> Vec<Cue> {
+    let mut cues = Vec::new();
+    for (start, end, text) in segments {
+        let (start, end) = (*start, (*end).max(*start));
+        let lines = wrap_chars(text.trim(), LINE_CHARS);
+        if lines.is_empty() {
+            continue;
+        }
+        let groups: Vec<Vec<String>> = lines.chunks(2).map(|c| c.to_vec()).collect();
+        let total: usize = groups.iter().map(|g| g.iter().map(|l| l.chars().count()).sum::<usize>()).sum();
+        let span = (end - start) as f64;
+        let mut done = 0usize;
+        for g in groups {
+            let n: usize = g.iter().map(|l| l.chars().count()).sum();
+            let a = start + (span * done as f64 / total.max(1) as f64).round() as u64;
+            done += n;
+            let b = start + (span * done as f64 / total.max(1) as f64).round() as u64;
+            cues.push(Cue { start: a, end: b, lines: g });
+        }
+    }
+    cues
+}
+
+/// Words into lines of at most `max` characters; a longer word (or text
+/// without spaces) is broken.
+pub fn wrap_chars(text: &str, max: usize) -> Vec<String> {
+    let max = max.max(1);
+    let mut lines = Vec::new();
+    let mut line = String::new();
+    for word in text.split_whitespace() {
+        let mut word: Vec<char> = word.chars().collect();
+        while word.len() > max {
+            if !line.is_empty() {
+                lines.push(std::mem::take(&mut line));
+            }
+            lines.push(word[..max].iter().collect());
+            word.drain(..max);
+        }
+        if word.is_empty() {
+            continue;
+        }
+        let w: String = word.iter().collect();
+        let need = line.chars().count() + usize::from(!line.is_empty()) + word.len();
+        if need > max && !line.is_empty() {
+            lines.push(std::mem::take(&mut line));
+        }
+        if !line.is_empty() {
+            line.push(' ');
+        }
+        line.push_str(&w);
+    }
+    if !line.is_empty() {
+        lines.push(line);
+    }
+    lines
+}
+
+/// The cue on screen at `t` ms.
+pub fn cue_at(cues: &[Cue], t: u64) -> Option<&Cue> {
+    let i = cues.partition_point(|c| c.start <= t).checked_sub(1)?;
+    let c = &cues[i];
+    (t < c.end).then_some(c)
+}
+
+fn srt_time(ms: u64) -> String {
+    format!("{:02}:{:02}:{:02},{:03}", ms / 3_600_000, ms / 60_000 % 60, ms / 1000 % 60, ms % 1000)
+}
+
+/// Subtitles as an .srt file.
+pub fn srt(cues: &[Cue]) -> String {
+    let mut out = String::new();
+    for (i, c) in cues.iter().enumerate() {
+        out.push_str(&format!("{}\n{} --> {}\n{}\n\n", i + 1, srt_time(c.start), srt_time(c.end), c.lines.join("\n")));
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An envelope from (dB, ms) pieces.
+    fn env(parts: &[(f32, u64)]) -> Vec<f32> {
+        parts.iter().flat_map(|&(db, ms)| std::iter::repeat_n(db, (ms / STEP_MS) as usize)).collect()
+    }
+
+    #[test]
+    fn envelope_measures_loudness() {
+        let mut e = Envelope::new();
+        // 20 ms of silence, then 20 ms of a full-scale square wave, in odd chunks.
+        let mut pcm = vec![0i16; 960 * 2];
+        pcm.extend((0..960 * 2).map(|i| if (i / 2) % 2 == 0 { 32767i16 } else { -32767 }));
+        for chunk in pcm.chunks(777) {
+            e.push(chunk);
+        }
+        let db = e.finish();
+        assert_eq!(db.len(), 4);
+        assert_eq!(db[0], FLOOR_DB);
+        assert!(db[3] > -0.1 && db[3] <= 0.0, "{}", db[3]);
+        // A half step at the end still counts.
+        let mut e = Envelope::new();
+        e.push(&[1000i16; 480]);
+        assert_eq!(e.finish().len(), 1);
+    }
+
+    #[test]
+    fn threshold_follows_the_room() {
+        let quiet_room = env(&[(-70.0, 2000), (-20.0, 8000)]);
+        assert_eq!(quiet_threshold(&quiet_room), -55.0);
+        let normal = env(&[(-50.0, 2000), (-20.0, 8000)]);
+        assert_eq!(quiet_threshold(&normal), -40.0);
+        let noisy = env(&[(-30.0, 10000)]);
+        assert_eq!(quiet_threshold(&noisy), -32.0);
+        assert_eq!(quiet_threshold(&[]), -45.0);
+    }
+
+    #[test]
+    fn short_bursts_do_not_break_a_pause() {
+        let e = env(&[(-20.0, 1000), (-60.0, 800), (-10.0, 50), (-60.0, 800), (-20.0, 1000)]);
+        assert_eq!(quiet_runs(&e, -40.0, 1000), vec![(1000, 2650)]);
+        // A real word does.
+        let e = env(&[(-20.0, 1000), (-60.0, 800), (-10.0, 200), (-60.0, 800), (-20.0, 1000)]);
+        assert!(quiet_runs(&e, -40.0, 1000).is_empty());
+    }
+
+    #[test]
+    fn long_pauses_are_shortened() {
+        // 2 s speech, 3 s pause, 2 s speech, 0.8 s pause, 2 s speech, 2 s pause at the end.
+        let e = env(&[(-15.0, 2000), (-60.0, 3000), (-15.0, 2000), (-60.0, 800), (-15.0, 2000), (-60.0, 2000)]);
+        let cuts = silence_cuts(&e, &[], 11_800);
+        assert_eq!(cuts, vec![(2250, 4750), (9800 + 250, 11_800)]);
+    }
+
+    #[test]
+    fn leading_silence_goes_completely() {
+        let e = env(&[(-60.0, 3000), (-15.0, 2000)]);
+        assert_eq!(silence_cuts(&e, &[], 5000), vec![(0, 2750)]);
+    }
+
+    #[test]
+    fn nothing_is_cut_near_clicks() {
+        let e = env(&[(-15.0, 1000), (-60.0, 6000), (-15.0, 1000)]);
+        // A click in the middle of the pause at 4 s keeps 3 s to 5 s.
+        let cuts = silence_cuts(&e, &[4000], 8000);
+        assert_eq!(cuts, vec![(1250, 3000), (5000, 6750)]);
+        // Clicks all along keep everything.
+        let cuts = silence_cuts(&e, &[1500, 3000, 4500, 6000], 8000);
+        assert!(cuts.is_empty(), "{cuts:?}");
+    }
+
+    #[test]
+    fn redo_removes_the_last_sentence() {
+        // Sentence 1, pause 600 ms, bad sentence 3 s, pause, press at 6.5 s.
+        let e = env(&[(-15.0, 2000), (-60.0, 600), (-15.0, 3000), (-60.0, 1500), (-15.0, 2000)]);
+        let cuts = redo_cuts(&e, &[6500], 9100);
+        assert_eq!(cuts, vec![(2300, 6750)]);
+        // Short gaps between words are not sentence breaks.
+        let e = env(&[(-15.0, 2000), (-60.0, 200), (-15.0, 3000), (-60.0, 1500)]);
+        let cuts = redo_cuts(&e, &[6000], 6700);
+        assert_eq!(cuts, vec![(1000, 6250)]);
+    }
+
+    #[test]
+    fn redo_without_microphone_takes_five_seconds() {
+        assert_eq!(redo_cuts(&[], &[8000], 20_000), vec![(3000, 8250)]);
+        assert_eq!(redo_cuts(&[], &[2000], 20_000), vec![(0, 2250)]);
+        assert_eq!(redo_cuts(&[], &[19_900], 20_000), vec![(14_900, 20_000)]);
+        assert!(redo_cuts(&[], &[30_000], 20_000).is_empty());
+    }
+
+    #[test]
+    fn redo_looks_back_at_most_15_seconds() {
+        let e = env(&[(-15.0, 1000), (-60.0, 1000), (-15.0, 20_000)]);
+        assert_eq!(redo_cuts(&e, &[21_000], 22_000), vec![(16_000, 21_250)]);
+    }
+
+    #[test]
+    fn merge_joins_overlaps() {
+        assert_eq!(merge(vec![(5, 10), (0, 3), (3, 4), (8, 12), (20, 20)]), vec![(0, 4), (5, 12)]);
+        assert_eq!(subtract((0, 10), &[(2, 3), (5, 20)]), vec![(0, 2), (3, 5)]);
+        assert_eq!(subtract((0, 10), &[]), vec![(0, 10)]);
+    }
+
+    #[test]
+    fn timeline_maps_both_ways() {
+        let t = Timeline::new(10_000, &[(2000, 3000), (5000, 6000)], 2500, 2500);
+        assert_eq!(t.kept_ms(), 8000);
+        assert_eq!(t.output_ms(), 13_000);
+        assert!(!t.is_identity());
+        assert_eq!(t.at(0.0), At::Intro(0.0));
+        assert_eq!(t.at(2500.0), At::Source(0.0));
+        assert_eq!(t.at(4499.0), At::Source(1999.0));
+        assert_eq!(t.at(4500.0), At::Source(3000.0));
+        assert_eq!(t.at(10_500.0), At::Outro(0.0));
+        assert_eq!(t.at(1e9), At::Outro(2500.0));
+        assert_eq!(t.to_output(0), Some(2500));
+        assert_eq!(t.to_output(2500), None);
+        assert_eq!(t.to_output(3000), Some(4500));
+        assert_eq!(t.to_output(10_000), Some(10_500));
+        assert_eq!(t.to_output_clamped(2500), 4500);
+        assert_eq!(t.to_output_clamped(5500), 6500);
+        // Every output time maps back to a source time that maps forward again.
+        for out in (2500..10_500).step_by(7) {
+            if let At::Source(s) = t.at(out as f64) {
+                assert_eq!(t.to_output(s as u64), Some(out));
+            } else {
+                panic!("{out}");
+            }
+        }
+    }
+
+    #[test]
+    fn timeline_without_edits_is_identity() {
+        let t = Timeline::new(5000, &[], 0, 0);
+        assert!(t.is_identity());
+        assert_eq!(t.at(1234.0), At::Source(1234.0));
+        assert_eq!(t.at(9999.0), At::Source(5000.0));
+        // Cuts past the end are clamped; a cut of everything leaves nothing.
+        let t = Timeline::new(5000, &[(4000, 9000)], 0, 0);
+        assert_eq!(t.output_ms(), 4000);
+        let t = Timeline::new(5000, &[(0, 5000)], 1000, 0);
+        assert_eq!(t.output_ms(), 1000);
+        assert_eq!(t.to_output_clamped(100), 1000);
+    }
+
+    #[test]
+    fn fades_at_cut_edges() {
+        assert_eq!(edge_gain(0.0, 1000.0, true, true), 0.0);
+        assert!((edge_gain(5.0, 1000.0, true, true) - 0.5).abs() < 1e-6);
+        assert_eq!(edge_gain(500.0, 1000.0, true, true), 1.0);
+        assert_eq!(edge_gain(0.0, 1000.0, false, true), 1.0);
+        assert!((edge_gain(995.0, 1000.0, true, true) - 0.5).abs() < 1e-6);
+        // A piece shorter than two fades never gets loud, and never jumps.
+        assert!(edge_gain(5.0, 10.0, true, true) <= 0.5);
+    }
+
+    #[test]
+    fn timestamps() {
+        assert_eq!(timestamp(0, false), "0:00");
+        assert_eq!(timestamp(65_999, false), "1:05");
+        assert_eq!(timestamp(3_723_000, true), "1:02:03");
+        assert_eq!(timestamp(5_000, true), "0:00:05");
+    }
+
+    #[test]
+    fn chapters_follow_the_edit() {
+        let t = Timeline::new(120_000, &[(10_000, 20_000)], 2500, 0);
+        let text = chapters_text(&[30_000, 35_000, 60_000, 15_000, 115_000], &t);
+        // 15 s was cut: it moves to 12.5 s. 35 s is too close to 30 s; 115 s too close to the end.
+        assert_eq!(text, "0:00 Start\n0:12 Chapter 1\n0:22 Chapter 2\n0:52 Chapter 3\n");
+        assert_eq!(chapters_text(&[], &t), "0:00 Start\n");
+        let long = Timeline::new(4_000_000, &[], 0, 0);
+        assert_eq!(chapters_text(&[3_700_000], &long), "0:00:00 Start\n1:01:40 Chapter 1\n");
+    }
+
+    #[test]
+    fn wrapping_keeps_words_whole() {
+        let l = wrap_chars("the quick brown fox jumps over the lazy dog and keeps running far away", 20);
+        assert!(l.iter().all(|x| x.chars().count() <= 20), "{l:?}");
+        assert_eq!(l.join(" "), "the quick brown fox jumps over the lazy dog and keeps running far away");
+        let cjk = wrap_chars("这是一个没有空格的很长的句子这是一个没有空格的很长的句子", 10);
+        assert!(cjk.iter().all(|x| x.chars().count() <= 10));
+        assert_eq!(cjk.concat(), "这是一个没有空格的很长的句子这是一个没有空格的很长的句子");
+        assert!(wrap_chars("   ", 10).is_empty());
+    }
+
+    #[test]
+    fn cues_are_two_lines_at_most_and_share_time() {
+        let text = "Bonjour à tous, aujourd'hui on va voir comment enregistrer son écran facilement avec Rekko sur Windows.";
+        let cues = split_cues(&[(1000, 7000, text.to_string()), (8000, 9000, "  ".into()), (9000, 10_000, "Ok.".into())]);
+        assert!(cues.len() >= 2);
+        for c in &cues {
+            assert!(!c.lines.is_empty() && c.lines.len() <= 2);
+            assert!(c.lines.iter().all(|l| l.chars().count() <= LINE_CHARS));
+            assert!(c.end >= c.start);
+        }
+        assert_eq!(cues[0].start, 1000);
+        assert_eq!(cues[cues.len() - 2].end, 7000);
+        for w in cues.windows(2) {
+            assert!(w[0].end <= w[1].start);
+        }
+        let last = cues.last().unwrap();
+        assert_eq!((last.start, last.end, last.lines.clone()), (9000, 10_000, vec!["Ok.".to_string()]));
+        assert_eq!(cue_at(&cues, 9500).unwrap().lines[0], "Ok.");
+        assert!(cue_at(&cues, 7500).is_none());
+        assert!(cue_at(&cues, 0).is_none());
+    }
+
+    #[test]
+    fn srt_format() {
+        let cues = vec![Cue { start: 1500, end: 3_723_004, lines: vec!["a".into(), "b".into()] }];
+        assert_eq!(srt(&cues), "1\n00:00:01,500 --> 01:02:03,004\na\nb\n\n");
+    }
+}

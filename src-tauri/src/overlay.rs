@@ -162,8 +162,23 @@ pub fn build_tile(src: &[u8], pitch: usize, w: usize, h: usize, d: usize, m: Mat
 
     let mut nv12 = vec![0u8; d * d * 3 / 2];
     bgra_to_nv12(&scaled, d * 4, d, d, d, d, &mut nv12, m);
+    Some(Tile { d, nv12, alpha: circle_alpha(d) })
+}
 
-    // Anti-aliased circle: about one pixel of soft edge.
+/// Builds a tile from an NV12 picture (`w × h`, e.g. a decoded camera
+/// video): the centre square, scaled to `d × d`.
+pub fn tile_from_nv12(src: &[u8], w: usize, h: usize, d: usize, mirror: bool) -> Option<Tile> {
+    if w < 2 || h < 2 || d < 2 || d % 2 != 0 || w % 2 != 0 || h % 2 != 0 || src.len() < w * h * 3 / 2 {
+        return None;
+    }
+    let mut nv12 = vec![0u8; d * d * 3 / 2];
+    let mut canvas = crate::paint::Canvas::new(&mut nv12, d, d)?;
+    canvas.draw_frame(src, w, h, crate::paint::cover_crop(w, h, d, d), 0, 0, d, d, mirror);
+    Some(Tile { d, nv12, alpha: circle_alpha(d) })
+}
+
+/// Anti-aliased circle: about one pixel of soft edge.
+fn circle_alpha(d: usize) -> Vec<u8> {
     let r = d as f64 / 2.0;
     let mut alpha = vec![0u8; d * d];
     for y in 0..d {
@@ -173,7 +188,7 @@ pub fn build_tile(src: &[u8], pitch: usize, w: usize, h: usize, d: usize, m: Mat
             alpha[y * d + x] = (cover * 255.0).round() as u8;
         }
     }
-    Some(Tile { d, nv12, alpha })
+    alpha
 }
 
 fn blend(base: u8, over: u8, a: u32) -> u8 {
@@ -309,6 +324,25 @@ mod tests {
         let y = |t: &Tile, x: usize| t.nv12[10 * 20 + x];
         assert_eq!((y(&plain, 4), y(&plain, 15)), (235, 16));
         assert_eq!((y(&mirrored, 4), y(&mirrored, 15)), (16, 235));
+    }
+
+    #[test]
+    fn tile_from_nv12_crops_the_centre_and_mirrors() {
+        // 64 x 32 NV12: left half dark, right half light.
+        let (w, h) = (64, 32);
+        let mut src = vec![128u8; w * h * 3 / 2];
+        for y in 0..h {
+            for x in 0..w {
+                src[y * w + x] = if x < w / 2 { 30 } else { 220 };
+            }
+        }
+        let t = tile_from_nv12(&src, w, h, 16, false).unwrap();
+        assert!(t.nv12[8 * 16 + 2] < 60 && t.nv12[8 * 16 + 13] > 190);
+        assert_eq!(t.alpha, circle_alpha(16));
+        let m = tile_from_nv12(&src, w, h, 16, true).unwrap();
+        assert!(m.nv12[8 * 16 + 2] > 190 && m.nv12[8 * 16 + 13] < 60);
+        assert!(tile_from_nv12(&src, w, h, 15, false).is_none());
+        assert!(tile_from_nv12(&src[..10], w, h, 16, false).is_none());
     }
 
     #[test]

@@ -104,7 +104,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
 }
 
 /// The whole screen the recording is on.
-fn screen_of(source: Option<&SourceSel>) -> Option<Bounds> {
+pub(crate) fn screen_of(source: Option<&SourceSel>) -> Option<Bounds> {
     let monitor = unsafe {
         match source {
             Some(SourceSel::Monitor { id }) | Some(SourceSel::Area { monitor: id, .. }) => {

@@ -35,6 +35,11 @@ use windows_capture::window::Window;
 use crate::audio::{AudioDevices, AudioPump, AudioSel, Levels};
 use crate::area_outline::AreaOutline;
 use crate::camera::{self, Camera};
+use crate::compose::Layout;
+use crate::effects::Effects;
+use crate::events::EventLog;
+use crate::input_hook::Watcher;
+use crate::live::Live;
 use crate::formats::{AudioFormat, Encoding, VideoFormat};
 use crate::framing::{self, Area, Framing};
 use crate::mf_writer::{self, FrameReader, Mp4Writer, VideoFrame, WriterConfig, HNS_PER_SEC};
@@ -250,6 +255,9 @@ pub struct RecordOptions {
     /// nothing until `Session::go`, which the countdown calls at zero.
     #[serde(default)]
     pub armed: bool,
+    /// Effects turned on in Settings (drawing, cursor, shortcuts, editing…).
+    #[serde(default)]
+    pub effects: Effects,
 }
 
 #[derive(Serialize, Clone)]
@@ -259,6 +267,14 @@ pub struct StartInfo {
     /// Name of the camera drawn into the video, if any.
     pub camera: Option<String>,
     pub encoder: &'static str,
+}
+
+/// What the editing pass after the recording needs.
+#[derive(Clone)]
+pub struct EditInput {
+    pub config: WriterConfig,
+    pub log: EventLog,
+    pub effects: Effects,
 }
 
 #[derive(Serialize, Clone)]
@@ -277,6 +293,10 @@ pub struct Finished {
     pub gpu_failed: bool,
     /// Saved, but with a caveat worth telling the user.
     pub warning: Option<String>,
+    /// The editing pass runs next (see `post`).
+    pub editing: bool,
+    #[serde(skip)]
+    pub edit: Option<EditInput>,
 }
 
 #[derive(Serialize, Debug)]
@@ -683,6 +703,8 @@ pub struct Shared {
     camera: Mutex<Option<Arc<Camera>>>,
     /// Camera bubble for the newest camera picture: (picture seq, diameter, tile).
     tile: Mutex<Option<(u64, usize, Arc<Tile>)>>,
+    /// Effects drawn live and the log of what happened.
+    pub live: Live,
 }
 
 /// A new file name like `Rekko 2026-12-13 11-23-37.mp4` in `dir`.
@@ -717,7 +739,7 @@ fn mmss(d: Duration) -> String {
 }
 
 impl Shared {
-    fn new(plan: Plan, hardware: bool) -> Self {
+    fn new(plan: Plan, hardware: bool, live: Live) -> Self {
         Self {
             slot: Mutex::new(Slot {
                 writer: None,
@@ -758,7 +780,23 @@ impl Shared {
             discard: AtomicBool::new(false),
             camera: Mutex::new(None),
             tile: Mutex::new(None),
+            live,
         }
+    }
+
+    /// Time on the recording's timeline (ms) of something that happened at
+    /// `at` (now if None). None while nothing is being written: before the
+    /// start, counting down, paused or stopping.
+    pub fn rec_ms(&self, at: Option<Instant>) -> Option<u64> {
+        if self.armed.load(Ordering::SeqCst)
+            || self.paused.load(Ordering::SeqCst)
+            || self.stopping.load(Ordering::SeqCst)
+            || self.first_frame_at.lock().is_none()
+        {
+            return None;
+        }
+        let ago = at.map(|a| a.elapsed()).unwrap_or_default();
+        Some(self.elapsed().saturating_sub(ago).as_millis() as u64)
     }
 
     fn current_path(&self) -> PathBuf {
@@ -869,16 +907,51 @@ impl Shared {
         Some((tile, place))
     }
 
-    /// `base` with the camera bubble drawn in (or `base` itself when there is
-    /// no camera picture).
-    fn with_camera(&self, base: &VideoFrame) -> VideoFrame {
+    /// `base` (the screen picture) with everything drawn live: the layout,
+    /// the drawing, the cursor, the camera bubble and the shortcuts. `base`
+    /// itself when there is nothing to draw.
+    fn decorate(&self, base: &VideoFrame) -> VideoFrame {
         let (w, h) = *self.size.lock();
-        let Some((tile, p)) = self.camera_tile(w, h) else { return base.clone() };
-        base.edited(w, h, |d| overlay::composite(d, w as usize, h as usize, &tile, p.x, p.y))
-            .unwrap_or_else(|e| {
-                log::warn!("camera bubble skipped: {e}");
-                base.clone()
+        let live = &self.live;
+        let layout = live.layout();
+        let rec = self.rec_ms(None);
+        let extras = live.extras(w, h, layout);
+        let attempt = if layout == Layout::Screen {
+            let tile = self.camera_tile(w, h);
+            if self.plan.camera.is_some() {
+                live.bubble(rec, tile.as_ref().map(|t| t.1));
+            }
+            if tile.is_none() && extras.is_empty() {
+                return base.clone();
+            }
+            base.edited(w, h, |d| {
+                live.draw_under(&extras, d, w, h);
+                if let Some((tile, p)) = &tile {
+                    overlay::composite(d, w as usize, h as usize, tile, p.x, p.y);
+                }
+                live.draw_over(&extras, d, w, h);
             })
+        } else {
+            live.bubble(rec, None);
+            let m = Matrix::for_height(h);
+            let picture = self.camera.lock().as_ref().and_then(|c| c.latest());
+            let cam = picture.and_then(|p| live.camera_frame(&p, m));
+            let len = (w * h * 3 / 2) as usize;
+            VideoFrame::filled(w, h, |d| {
+                let drawn = base.read(len, |src| live.draw_layout(d, w, h, &src[..len], cam.as_deref(), layout));
+                if drawn.is_err() {
+                    let (y, uv) = d.split_at_mut((w * h) as usize);
+                    y.fill(16);
+                    uv.fill(128);
+                }
+                live.draw_under(&extras, d, w, h);
+                live.draw_over(&extras, d, w, h);
+            })
+        };
+        attempt.unwrap_or_else(|e| {
+            log::warn!("live drawing skipped: {e}");
+            base.clone()
+        })
     }
 
     /// Closes a writer on a helper thread (it may hang if it is broken).
@@ -1103,6 +1176,7 @@ impl GraphicsCaptureApiHandler for Handler {
                     f.height
                 );
             }
+            shared.live.set_framing(f.region, f.width, f.height);
             self.framing = Some(f);
         }
         let Some(framing) = self.framing else { return Ok(()) };
@@ -1124,8 +1198,8 @@ impl GraphicsCaptureApiHandler for Handler {
                 return Ok(());
             }
         };
-        // Camera bubble: drawn on a copy, outside the lock.
-        let out = if shared.plan.camera.is_some() { shared.with_camera(&vf) } else { vf.clone() };
+        // Camera bubble and live effects: drawn on a copy, outside the lock.
+        let out = if shared.plan.camera.is_some() || shared.live.redraws() { shared.decorate(&vf) } else { vf.clone() };
 
         let waited = Instant::now();
         let mut guard = shared.slot.lock();
@@ -1180,7 +1254,8 @@ impl GraphicsCaptureApiHandler for Handler {
 /// rate so the camera keeps moving.
 fn ticker(shared: Arc<Shared>, stop: Arc<AtomicBool>) {
     ensure_com();
-    let camera = shared.plan.camera.is_some();
+    // The camera moves and live drawings change while the screen is still.
+    let camera = shared.plan.camera.is_some() || shared.live.redraws();
     let frame_interval = Duration::from_micros(1_000_000 / shared.plan.fps.max(1) as u64);
     // With the camera, check often so a still screen is filled on time.
     let tick = if camera { (frame_interval / 2).min(Duration::from_millis(100)) } else { Duration::from_millis(100) };
@@ -1237,7 +1312,7 @@ fn ticker(shared: Arc<Shared>, stop: Arc<AtomicBool>) {
                 // Drawing the bubble copies a whole frame: do it without the
                 // lock, so the capture thread never waits behind it.
                 drop(guard);
-                let frame = shared.with_camera(&base);
+                let frame = shared.decorate(&base);
                 guard = shared.slot.lock();
                 // A real frame (or a new file) arrived meanwhile: skip.
                 if guard.generation != generation || guard.last_write != last_write {
@@ -1264,6 +1339,8 @@ pub struct Session {
     ticker: Option<(Arc<AtomicBool>, JoinHandle<()>)>,
     /// Outline around a recorded area; removed when recording ends.
     outline: Option<AreaOutline>,
+    /// Watches the mouse and keyboard for the live effects.
+    input: Option<Watcher>,
     shared: Arc<Shared>,
     done: bool,
 }
@@ -1335,7 +1412,7 @@ fn finish_with_watchdog(writer: Mp4Writer, path: &Path, end: Option<i64>) -> Res
 
 /// Rewrites a finished fragmented MP4 as a regular MP4 (no re-encoding),
 /// replacing the original only once the copy is complete.
-fn convert_to_regular(path: &Path) -> Result<(), String> {
+pub(crate) fn convert_to_regular(path: &Path) -> Result<(), String> {
     let tmp = converting_path(path);
     let _ = std::fs::remove_file(&tmp);
     let (tx, rx) = mpsc::channel();
@@ -1415,8 +1492,13 @@ impl Session {
             allow_fallback,
             encoding,
         };
-        let shared = Arc::new(Shared::new(plan, hardware));
+        let effects = if video { opts.effects.clone() } else { Effects::default() };
+        let live = Live::new(effects.clone(), camera_opts.is_some(), source.clone());
+        let shared = Arc::new(Shared::new(plan, hardware, live));
         shared.armed.store(opts.armed, Ordering::SeqCst);
+        shared.live.begin();
+        // A drawing left from before isn't part of this recording.
+        crate::ink::INK.lock().clear();
 
         // Open the camera and audio first so device errors surface before
         // anything starts. A camera already open for the preview is reused.
@@ -1460,6 +1542,25 @@ impl Session {
             _ => None,
         };
 
+        // The mouse and keyboard, for the cursor, shortcuts, automatic zoom,
+        // the drawing's place, and what counts as activity.
+        let input = if video && (effects.watches_input() || effects.drawing) {
+            let keyboard = effects.keystrokes || effects.auto_zoom || effects.short_export || effects.remove_silences;
+            let sh = shared.clone();
+            match Watcher::start(keyboard, 33, move |ev| {
+                let at = ev.as_ref().map(|e| e.0);
+                sh.live.on_input(ev, sh.rec_ms(at));
+            }) {
+                Ok(w) => Some(w),
+                Err(e) => {
+                    log::warn!("mouse and keyboard not watched: {e}");
+                    None
+                }
+            }
+        } else {
+            None
+        };
+
         let stop = Arc::new(AtomicBool::new(false));
         let ticker = std::thread::Builder::new()
             .name("rekko-ticker".into())
@@ -1479,7 +1580,8 @@ impl Session {
             camera: camera_name,
             encoder: encoder_label(hardware),
         };
-        Ok((Self { control, audio, ticker: Some((stop, ticker)), outline, shared, done: false }, info))
+        log::info!("effects: {effects:?}");
+        Ok((Self { control, audio, ticker: Some((stop, ticker)), outline, input, shared, done: false }, info))
     }
 
     pub fn status(&self) -> Status {
@@ -1541,7 +1643,30 @@ impl Session {
             *self.shared.first_frame_at.lock() = Some(now);
         }
         self.shared.armed.store(false, Ordering::SeqCst);
+        self.shared.live.begin();
         log::info!("countdown over: recording");
+    }
+
+    /// Switches the layout (screen, camera, side by side). None when the
+    /// layout can't change (no camera, or the effect is off).
+    pub fn next_layout(&self) -> Option<Layout> {
+        self.shared.live.next_layout(self.shared.rec_ms(None))
+    }
+
+    /// Marks a chapter here. False when nothing was marked.
+    pub fn chapter(&self) -> bool {
+        self.shared.rec_ms(None).is_some_and(|t| self.shared.live.chapter(t))
+    }
+
+    /// Marks "redo the last sentence" here.
+    pub fn redo(&self) -> bool {
+        self.shared.rec_ms(None).is_some_and(|t| self.shared.live.redo(t))
+    }
+
+    /// The recorded screen, window or area, when drawing on it is switched on.
+    pub fn drawing_source(&self) -> Option<Option<SourceSel>> {
+        let live = &self.shared.live;
+        (live.effects.drawing && self.shared.plan.video).then(|| live.source().cloned())
     }
 
     /// Pauses: frames and sound are ignored until `resume`, and the paused
@@ -1602,7 +1727,10 @@ impl Session {
         self.done = true;
         ensure_com();
         let shared = self.shared.clone();
+        // Drawing ends with the recording (and its strokes are wiped).
+        crate::draw_overlay::close();
         drop(self.outline.take());
+        drop(self.input.take());
 
         // 1. Stop feeding frames and audio. A pause is closed first so the
         //    paused time isn't added to the end of the video.
@@ -1713,6 +1841,26 @@ impl Session {
             }
         }
         let (width, height) = *shared.size.lock();
+        // The editing pass: only for a single, whole file.
+        let log = shared.live.take_log();
+        let effects = shared.live.effects.clone();
+        let edit = match *shared.config.lock() {
+            Some(config) if !discarding && shared.plan.video && effects.needs_post(&log) => {
+                if keep.len() == 1 {
+                    Some(EditInput { config, log, effects })
+                } else {
+                    log::warn!("editing skipped: the recording is in {} parts", keep.len());
+                    if warning.is_none() {
+                        warning = Some(
+                            "The encoder was replaced during the recording, so the automatic editing was skipped."
+                                .into(),
+                        );
+                    }
+                    None
+                }
+            }
+            _ => None,
+        };
         log::info!(
             "recording saved: {} part(s), {} ms, captured={} dropped={} warning={warning:?}",
             keep.len(),
@@ -1730,6 +1878,8 @@ impl Session {
             encoder: encoder_label(hardware),
             gpu_failed,
             warning,
+            editing: edit.is_some(),
+            edit,
         })
     }
 }

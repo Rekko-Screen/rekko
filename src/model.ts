@@ -64,7 +64,71 @@ export type Prefs = {
   deleteWithoutAsking: boolean;
   /** Download and install new versions on their own (when not recording). Off: only say a new version is out. */
   autoUpdate: boolean;
+  /** Colours of the app: dark, light, or the same as Windows. */
+  theme: Theme;
+
+  // While recording (each off by default, each with its own switch).
+  /** A soft halo around the mouse and a ripple on every click. */
+  cursorHighlight: boolean;
+  /** Keyboard shortcuts pressed (Ctrl+S…) shown at the bottom of the video. */
+  keystrokes: boolean;
+  /** Draw on the screen (pen, arrows, circles) with `drawShortcut`. */
+  drawing: boolean;
+  drawShortcut: string;
+  /** Switch the layout (screen, camera, side by side) with `layoutShortcut`. */
+  layouts: boolean;
+  layoutShortcut: string;
+  /** Mark a chapter with `chapterShortcut`; a list for YouTube comes with the video. */
+  chapters: boolean;
+  chapterShortcut: string;
+  /** Cut the last sentence out with `redoShortcut`, to say it again. */
+  redo: boolean;
+  redoShortcut: string;
+  /** A notes window you see but the recording doesn't, opened with `notesShortcut`. */
+  notes: boolean;
+  notesShortcut: string;
+  /** Blur what is behind you in the camera. */
+  cameraBlur: boolean;
+
+  // After recording (each off by default).
+  /** Zoom in where you click and type. */
+  autoZoom: boolean;
+  zoomLevel: ZoomLevel;
+  /** Cut the silent pauses out of the video. */
+  removeSilences: boolean;
+  /** Subtitles from your voice, written into the video. */
+  subtitles: boolean;
+  /** An intro and an outro with your logo and name. */
+  intro: boolean;
+  introName: string;
+  /** Path of the logo picture (PNG or JPG); "" for none. */
+  introLogo: string;
+  /** Also save a vertical 9:16 copy for Shorts, Reels and TikTok, following the mouse. */
+  shortExport: boolean;
 };
+
+export type Theme = "dark" | "light" | "system";
+
+/** How close the automatic zoom goes. */
+export const ZOOM_LEVELS = [1.5, 2, 2.5] as const;
+export type ZoomLevel = (typeof ZOOM_LEVELS)[number];
+
+/** The shortcut settings, each with what it does (Settings → Shortcuts). */
+export const SHORTCUT_KEYS = [
+  "recordShortcut",
+  "screenshotShortcut",
+  "drawShortcut",
+  "layoutShortcut",
+  "chapterShortcut",
+  "redoShortcut",
+  "notesShortcut",
+] as const;
+export type ShortcutKey = (typeof SHORTCUT_KEYS)[number];
+
+/** True when any change made after recording is on (the video is processed when it stops). */
+export function editsAfterRecording(p: Prefs): boolean {
+  return p.mode === "screen" && (p.autoZoom || p.removeSilences || p.subtitles || p.intro || p.shortExport || p.cursorHighlight || p.keystrokes);
+}
 
 /** Countdown choices before recording, in seconds; 0 is off. */
 export const COUNTDOWNS = [0, 3, 5, 10] as const;
@@ -102,6 +166,28 @@ export const DEFAULT_PREFS: Prefs = {
   recordCountdown: 3,
   deleteWithoutAsking: false,
   autoUpdate: false,
+  theme: "dark",
+  cursorHighlight: false,
+  keystrokes: false,
+  drawing: false,
+  drawShortcut: DEFAULT_SHORTCUTS.draw,
+  layouts: false,
+  layoutShortcut: DEFAULT_SHORTCUTS.layout,
+  chapters: false,
+  chapterShortcut: DEFAULT_SHORTCUTS.chapter,
+  redo: false,
+  redoShortcut: DEFAULT_SHORTCUTS.redo,
+  notes: false,
+  notesShortcut: DEFAULT_SHORTCUTS.notes,
+  cameraBlur: false,
+  autoZoom: false,
+  zoomLevel: 2,
+  removeSilences: false,
+  subtitles: false,
+  intro: false,
+  introName: "",
+  introLogo: "",
+  shortExport: false,
 };
 
 type FormatInfo<T> = { id: T; label: string; note: string };
@@ -198,13 +284,85 @@ export function normalizePrefs(raw: unknown): Prefs {
     recordCountdown: oneOf(o.recordCountdown, COUNTDOWNS, o.countdown ? oneOf(o.countdown, COUNTDOWNS, d.recordCountdown) : d.recordCountdown),
     deleteWithoutAsking: bool(o.deleteWithoutAsking, d.deleteWithoutAsking),
     autoUpdate: bool(o.autoUpdate, d.autoUpdate),
+    theme: oneOf(o.theme, ["dark", "light", "system"] as const, d.theme),
+    cursorHighlight: bool(o.cursorHighlight, d.cursorHighlight),
+    keystrokes: bool(o.keystrokes, d.keystrokes),
+    drawing: bool(o.drawing, d.drawing),
+    drawShortcut: shortcut(o.drawShortcut, d.drawShortcut),
+    layouts: bool(o.layouts, d.layouts),
+    layoutShortcut: shortcut(o.layoutShortcut, d.layoutShortcut),
+    chapters: bool(o.chapters, d.chapters),
+    chapterShortcut: shortcut(o.chapterShortcut, d.chapterShortcut),
+    redo: bool(o.redo, d.redo),
+    redoShortcut: shortcut(o.redoShortcut, d.redoShortcut),
+    notes: bool(o.notes, d.notes),
+    notesShortcut: shortcut(o.notesShortcut, d.notesShortcut),
+    cameraBlur: bool(o.cameraBlur, d.cameraBlur),
+    autoZoom: bool(o.autoZoom, d.autoZoom),
+    zoomLevel: oneOf(o.zoomLevel, ZOOM_LEVELS, d.zoomLevel),
+    removeSilences: bool(o.removeSilences, d.removeSilences),
+    subtitles: bool(o.subtitles, d.subtitles),
+    intro: bool(o.intro, d.intro),
+    introName: str(o.introName, d.introName).slice(0, 60),
+    introLogo: str(o.introLogo, d.introLogo),
+    shortExport: bool(o.shortExport, d.shortExport),
   };
-  if (normalizeShortcut(p.recordShortcut) === normalizeShortcut(p.screenshotShortcut)) {
-    p.recordShortcut = d.recordShortcut;
-    p.screenshotShortcut = d.screenshotShortcut;
-  }
+  // Two actions can't share a shortcut: any clash puts every shortcut back to its default.
+  const seen = new Set<string>();
+  const clash = SHORTCUT_KEYS.some((k) => {
+    const n = normalizeShortcut(p[k]) ?? p[k];
+    if (seen.has(n)) return true;
+    seen.add(n);
+    return false;
+  });
+  if (clash) for (const k of SHORTCUT_KEYS) p[k] = d[k];
   return p;
 }
+
+/** The shortcuts to register: an action whose feature is off gets none, so its keys stay free for other apps. */
+export function activeShortcuts(p: Prefs): Record<ShortcutAction, string | null> {
+  return {
+    record: p.recordShortcut,
+    screenshot: p.screenshotShortcut,
+    draw: p.drawing ? p.drawShortcut : null,
+    layout: p.layouts && p.mode === "screen" ? p.layoutShortcut : null,
+    chapter: p.chapters ? p.chapterShortcut : null,
+    redo: p.redo ? p.redoShortcut : null,
+    notes: p.notes ? p.notesShortcut : null,
+  };
+}
+
+export type ShortcutAction = "record" | "screenshot" | "draw" | "layout" | "chapter" | "redo" | "notes";
+
+/** The shortcut setting of an action. */
+export const SHORTCUT_OF: Record<ShortcutAction, ShortcutKey> = {
+  record: "recordShortcut",
+  screenshot: "screenshotShortcut",
+  draw: "drawShortcut",
+  layout: "layoutShortcut",
+  chapter: "chapterShortcut",
+  redo: "redoShortcut",
+  notes: "notesShortcut",
+};
+
+/** Why `value` can't be the shortcut of `key` (another action already has it), or null. */
+export function shortcutClash(p: Prefs, key: ShortcutKey, value: string): string | null {
+  const n = normalizeShortcut(value);
+  if (n === null) return null;
+  const other = SHORTCUT_KEYS.find((k) => k !== key && normalizeShortcut(p[k]) === n);
+  return other ? `${n} is already the ${SHORTCUT_NAMES[other]} shortcut.` : null;
+}
+
+/** How each shortcut is named in Settings. */
+export const SHORTCUT_NAMES: Record<ShortcutKey, string> = {
+  recordShortcut: "Record",
+  screenshotShortcut: "Screenshot",
+  drawShortcut: "Draw on screen",
+  layoutShortcut: "Switch layout",
+  chapterShortcut: "Add a chapter",
+  redoShortcut: "Redo last sentence",
+  notesShortcut: "Notes",
+};
 
 /** What the app knows about this PC and the current state. */
 export type Env = {

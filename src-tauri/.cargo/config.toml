@@ -1,0 +1,9 @@
+# whisper.cpp (automatic subtitles): use the bindings that ship with the
+# crate, and build for any PC with AVX2 rather than for the build machine.
+[env]
+WHISPER_DONT_GENERATE_BINDINGS = "1"
+GGML_NATIVE = "OFF"
+GGML_AVX = "ON"
+GGML_AVX2 = "ON"
+GGML_FMA = "ON"
+GGML_F16C = "ON"
