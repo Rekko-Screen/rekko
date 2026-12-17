@@ -5,15 +5,18 @@ import { createEffect, createMemo, createSignal, on, onCleanup, onMount, type JS
 import { api, type Levels } from "./api";
 import { HOT_LEVEL, POLL_MS, TRACE_LENGTH, maskLevels, pushLevel, traceBars } from "./levels";
 
-const SILENT: Levels = { mic: 0, system: 0 };
+/** Levels plus whether the microphone has finished starting. */
+export type LiveLevels = { mic: number; system: number; micReady: boolean };
+
+const SILENT: LiveLevels = { mic: 0, system: 0, micReady: false };
 
 /**
  * Keeps the audio inputs open for the meters while `want().mic` or
  * `want().system` is on, and returns the latest levels (0..1).
  */
-export function createLiveLevels(want: () => { mic: boolean; system: boolean }): () => Levels {
-  const [levels, setLevels] = createSignal<Levels>(SILENT, {
-    equals: (a, b) => a.mic === b.mic && a.system === b.system,
+export function createLiveLevels(want: () => { mic: boolean; system: boolean }): () => LiveLevels {
+  const [levels, setLevels] = createSignal<LiveLevels>(SILENT, {
+    equals: (a, b) => a.mic === b.mic && a.system === b.system && a.micReady === b.micReady,
   });
   const mic = createMemo(() => want().mic);
   const system = createMemo(() => want().system);
@@ -32,10 +35,12 @@ export function createLiveLevels(want: () => { mic: boolean; system: boolean }):
     if (busy) return;
     busy = true;
     try {
-      const l = await api.audioLevels();
-      if (alive && timer !== undefined) setLevels(maskLevels(l, { mic: mic(), system: system() }));
+      const l: Levels = await api.audioLevels();
+      if (alive && timer !== undefined) setLevels({ ...maskLevels(l, { mic: mic(), system: system() }), micReady: mic() && l.mic_ready !== false });
     } catch {
-      // Not available (no backend, or not Windows): the meters stay flat.
+      // Not available (no backend, or not Windows): the meters stay flat,
+      // and nothing waits for the microphone.
+      if (alive && timer !== undefined) setLevels((x) => ({ ...x, micReady: true }));
     } finally {
       busy = false;
     }
@@ -50,7 +55,8 @@ export function createLiveLevels(want: () => { mic: boolean; system: boolean }):
       sendPreview(m, s);
       if (m || s) {
         if (timer === undefined) timer = setInterval(poll, POLL_MS);
-        setLevels((l) => maskLevels(l, { mic: m, system: s }));
+        // A microphone just turned on is starting until the backend says it captures.
+        setLevels((l) => ({ ...maskLevels(l, { mic: m, system: s }), micReady: m && l.micReady }));
       } else {
         stopPolling();
         setLevels(SILENT);

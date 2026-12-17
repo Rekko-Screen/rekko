@@ -210,6 +210,8 @@ export type Env = {
   captureSupported: boolean;
   /** A screen, window or area is picked. */
   hasSource: boolean;
+  /** The microphone is on and still starting up. */
+  micStarting?: boolean;
 };
 
 /** Whether a control can be used and, if not, a short reason. */
@@ -254,6 +256,7 @@ export function availability(p: Prefs, env: Env): Availability {
   if (audio && !p.mic && !p.system) record = no("Turn on the microphone or system sound.");
   else if (!audio && !env.captureSupported) record = no("Screen capture needs Windows 10 version 1903 or newer.");
   else if (!audio && !env.hasSource) record = no("Choose a screen, window or area to record.");
+  else if (p.mic && env.micStarting) record = no("The microphone is starting…");
 
   return {
     source: env.busy ? no(RECORDING) : yes,
