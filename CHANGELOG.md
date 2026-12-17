@@ -4,6 +4,17 @@ All notable changes to Rekko are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [0.10.3] - 2026-12-17
+
+### Fixed
+
+- Microphone arrays that send one capsule in opposite phase (common on
+  laptops) no longer cancel themselves out: the level showed no wave and the
+  recording was nearly silent, while other apps recorded fine. Rekko now
+  follows how the channels relate, flips the inverted one and leaves out
+  channels that carry nothing. The log notes each channel's level and
+  polarity a few seconds after the microphone opens.
+
 ## [0.10.2] - 2026-12-17
 
 Download `Rekko_0.10.2_x64_Setup.exe` (installer) or `Rekko_0.10.2_x64_portable.zip` (unzip and

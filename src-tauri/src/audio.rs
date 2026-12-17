@@ -552,8 +552,9 @@ fn open_stream(
                 stream_config.clone(),
                 {
                     let tx = tx.clone();
+                    let mut mix = MicMix::new(&name, channels, rate);
                     move |data: &[$t], info: &cpal::InputCallbackInfo| {
-                        push_chunk(kind, data, channels, rate, info.timestamp(), &tx)
+                        push_chunk(kind, data, channels, rate, info.timestamp(), &tx, &mut mix)
                     }
                 },
                 err_fn,
@@ -578,10 +579,51 @@ fn open_stream(
     Ok((stream, rate, name))
 }
 
+/// The microphone's channels to mono, logging once how they relate (which
+/// one runs in opposite phase, which carry nothing), so a log shows it.
+struct MicMix {
+    downmix: dsp::MicDownmix,
+    name: String,
+    frames: u64,
+    logged: bool,
+    log_after: u64,
+}
+
+impl MicMix {
+    fn new(name: &str, channels: usize, rate: u32) -> Self {
+        Self {
+            downmix: dsp::MicDownmix::new(channels, rate),
+            name: name.to_string(),
+            frames: 0,
+            logged: false,
+            log_after: rate as u64 * 3,
+        }
+    }
+
+    fn frame(&mut self, frame: &[f32]) -> f32 {
+        let y = self.downmix.frame(frame);
+        if !self.logged {
+            self.frames += 1;
+            if self.frames >= self.log_after {
+                self.logged = true;
+                log::info!("microphone \"{}\" channels: {}", self.name, self.downmix.describe());
+            }
+        }
+        y
+    }
+}
+
 /// Converts a device packet to f32 (mono for the microphone, stereo for
 /// system sound) and stamps it with its capture time.
-fn push_chunk<T>(kind: Kind, data: &[T], channels: usize, rate: u32, ts: InputStreamTimestamp, tx: &SyncSender<Chunk>)
-where
+fn push_chunk<T>(
+    kind: Kind,
+    data: &[T],
+    channels: usize,
+    rate: u32,
+    ts: InputStreamTimestamp,
+    tx: &SyncSender<Chunk>,
+    mix: &mut MicMix,
+) where
     T: SizedSample,
     f32: FromSample<T>,
 {
@@ -601,14 +643,14 @@ where
     let captured = now.checked_sub(age).unwrap_or(now);
 
     let mut out = Vec::with_capacity(frames * kind.channels());
-    let mut tmp = [0f32; 8];
+    let mut tmp = [0f32; dsp::MIC_MAX_CHANNELS];
     let n = channels.min(tmp.len());
     for frame in data.chunks_exact(channels) {
         for (t, s) in tmp.iter_mut().zip(&frame[..n]) {
             *t = s.to_sample::<f32>();
         }
         match kind {
-            Kind::Mic => out.push(dsp::mic_mono(&tmp[..n])),
+            Kind::Mic => out.push(mix.frame(&tmp[..n])),
             Kind::System => {
                 let (l, r) = dsp::speakers_stereo(&tmp[..n]);
                 out.push(l);
