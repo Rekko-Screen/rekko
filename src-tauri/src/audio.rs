@@ -52,11 +52,13 @@ const IDLE_AFTER: Duration = Duration::from_millis(100);
 /// While nothing is being written, keep at most this much audio (frames).
 const IDLE_KEEP_FRAMES: usize = (OUT_RATE / 4) as usize;
 const PUMP_TICK: Duration = Duration::from_millis(10);
-/// A microphone that delivers only digital silence for this long after its
-/// first packet is taken as ready anyway (it is muted, or very quiet).
-const QUIET_READY: Duration = Duration::from_millis(1500);
 /// Never wait longer than this for a microphone to start.
 const WARMUP_LIMIT: Duration = Duration::from_secs(4);
+/// A microphone that sent no real sound for this long (only digital silence,
+/// or nothing at all) is reported, and opened again once.
+const SILENT_AFTER: Duration = Duration::from_secs(3);
+/// Open a silent microphone again after this long, once per switch-on.
+const REOPEN_AFTER: Duration = Duration::from_secs(6);
 
 #[derive(Clone, Copy, Debug, Default, serde::Deserialize)]
 pub struct AudioSel {
@@ -167,16 +169,43 @@ impl Drop for Claim {
 }
 
 /// Live input levels (0..1) for the UI.
-#[derive(Serialize, Clone, Copy, Default, Debug)]
+#[derive(Serialize, Clone, Default, Debug)]
 pub struct LiveLevels {
     pub mic: f32,
     pub system: f32,
-    /// The microphone is open and really capturing (false while it starts).
+    /// The microphone is not starting up any more (false while it starts).
     pub mic_ready: bool,
+    /// "off", "starting", "ok", "silent" (only digital silence comes in:
+    /// muted), "nodata" (nothing comes in) or "error" (see `mic_error`).
+    pub mic_state: &'static str,
+    pub mic_error: Option<String>,
 }
 
-/// Set by the preview while the microphone it holds is capturing.
-static MIC_READY: AtomicBool = AtomicBool::new(false);
+/// What the preview knows about the microphone it holds.
+#[derive(Clone, Debug, PartialEq)]
+enum MicState {
+    Off,
+    Starting,
+    Ok,
+    Silent,
+    NoData,
+    Error(String),
+}
+
+static MIC_STATE: Mutex<MicState> = Mutex::new(MicState::Off);
+
+fn set_mic_state(state: MicState) {
+    let mut cur = MIC_STATE.lock();
+    if *cur != state {
+        match &state {
+            MicState::Silent => log::warn!("microphone: only digital silence comes in (muted, or blocked by Windows privacy settings)"),
+            MicState::NoData => log::warn!("microphone: no audio packets arrive"),
+            MicState::Error(e) => log::warn!("microphone: {e}"),
+            _ => log::info!("microphone: {state:?}"),
+        }
+        *cur = state;
+    }
+}
 
 /// The recording's levels for the devices it records, the preview's for the
 /// others. Same meter (peak with a 20 %-per-10 ms fall) in both.
@@ -185,8 +214,17 @@ pub fn live_levels() -> LiveLevels {
         let from = if recording_count(kind).load(Ordering::SeqCst) > 0 { &RECORDING_LEVELS } else { &PREVIEW_LEVELS };
         Levels::get(from.slot(kind))
     };
-    let mic_ready = recording_count(Kind::Mic).load(Ordering::SeqCst) > 0 || MIC_READY.load(Ordering::SeqCst);
-    LiveLevels { mic: pick(Kind::Mic), system: pick(Kind::System), mic_ready }
+    let held = recording_count(Kind::Mic).load(Ordering::SeqCst) > 0;
+    let state = if held { MicState::Ok } else { MIC_STATE.lock().clone() };
+    let (mic_state, mic_error) = match state {
+        MicState::Off => ("off", None),
+        MicState::Starting => ("starting", None),
+        MicState::Ok => ("ok", None),
+        MicState::Silent => ("silent", None),
+        MicState::NoData => ("nodata", None),
+        MicState::Error(e) => ("error", Some(e)),
+    };
+    LiveLevels { mic: pick(Kind::Mic), system: pick(Kind::System), mic_ready: mic_state != "starting", mic_state, mic_error }
 }
 
 /// Keeps the microphone and/or system sound open for the meters (`false`
@@ -268,9 +306,11 @@ struct OpenDevice {
     name: String,
     dead: Arc<AtomicBool>,
     opened: Instant,
-    first_data: Option<Instant>,
-    /// Real sound arrived (not just the digital silence of a starting device).
-    heard: bool,
+    /// When the last packet arrived.
+    last_packet: Option<Instant>,
+    /// When real sound last arrived (not the digital silence of a starting
+    /// or muted device: a working microphone is never exactly silent).
+    last_heard: Option<Instant>,
     level: f32,
 }
 
@@ -280,7 +320,7 @@ impl OpenDevice {
         let (tx, rx) = mpsc::sync_channel(256);
         let dead = Arc::new(AtomicBool::new(false));
         let (stream, rate, name) = open_stream(kind, tx, Some(dead.clone()))?;
-        Ok(Self { _stream: stream, rx, rate, name, dead, opened: Instant::now(), first_data: None, heard: false, level: 0.0 })
+        Ok(Self { _stream: stream, rx, rate, name, dead, opened: Instant::now(), last_packet: None, last_heard: None, level: 0.0 })
     }
 
     fn dead(&self) -> bool {
@@ -289,19 +329,31 @@ impl OpenDevice {
 
     /// Notes a packet for `ready`.
     fn note(&mut self, data: &[f32]) {
-        self.first_data.get_or_insert_with(Instant::now);
-        if !self.heard && data.iter().any(|v| v.abs() > 1e-6) {
-            self.heard = true;
+        let now = Instant::now();
+        self.last_packet = Some(now);
+        if data.iter().any(|v| v.abs() > 1e-7) {
+            self.last_heard = Some(now);
         }
     }
 
     /// The device delivers sound. Only the microphone has to start up;
     /// system sound sends nothing at all while nothing plays.
     fn ready(&self, kind: Kind) -> bool {
-        kind == Kind::System
-            || self.heard
-            || self.first_data.is_some_and(|t| t.elapsed() >= QUIET_READY)
-            || self.opened.elapsed() >= WARMUP_LIMIT
+        kind == Kind::System || self.last_heard.is_some() || self.opened.elapsed() >= WARMUP_LIMIT
+    }
+
+    /// How the microphone is doing.
+    fn mic_state(&self) -> MicState {
+        let quiet_since = self.last_heard.unwrap_or(self.opened);
+        if quiet_since.elapsed() < SILENT_AFTER && self.last_heard.is_some() {
+            MicState::Ok
+        } else if self.last_heard.is_none() && self.opened.elapsed() < WARMUP_LIMIT {
+            MicState::Starting
+        } else if self.last_packet.is_some_and(|t| t.elapsed() < Duration::from_secs(1)) {
+            MicState::Silent
+        } else {
+            MicState::NoData
+        }
     }
 }
 
@@ -330,35 +382,53 @@ fn hand_back(kind: Kind, dev: OpenDevice) {
 fn preview_thread(ctl: Arc<PreviewCtl>) {
     ensure_com();
     let mut retry_at: [Option<Instant>; 2] = [None, None];
+    // The silent microphone was opened again since it was switched on.
+    let mut reopened = false;
     while !ctl.stop.load(Ordering::SeqCst) {
         thread::sleep(PUMP_TICK);
         for (i, kind) in [Kind::Mic, Kind::System].into_iter().enumerate() {
             let held = recording_count(kind).load(Ordering::SeqCst) > 0;
-            let mut slot = open_slot(kind).lock();
-            if slot.as_ref().is_some_and(OpenDevice::dead) {
-                // Unplugged: try again in a moment (maybe another default).
-                *slot = None;
-                retry_at[i] = Some(Instant::now() + Duration::from_secs(2));
-            }
-            if !ctl.wants(kind) {
-                *slot = None;
-                retry_at[i] = None;
-            } else if !held && slot.is_none() && retry_at[i].is_none_or(|t| Instant::now() >= t) {
+            let wants = ctl.wants(kind);
+            let need_open = {
+                let mut slot = open_slot(kind).lock();
+                if slot.as_ref().is_some_and(OpenDevice::dead) {
+                    // Unplugged: try again in a moment (maybe another default).
+                    *slot = None;
+                    retry_at[i] = Some(Instant::now() + Duration::from_secs(2));
+                }
+                if !wants {
+                    *slot = None;
+                    retry_at[i] = None;
+                    if kind == Kind::Mic {
+                        reopened = false;
+                    }
+                }
+                wants && !held && slot.is_none() && retry_at[i].is_none_or(|t| Instant::now() >= t)
+            };
+            // Opening can take a while: not under the lock the recording
+            // takes the device from.
+            if need_open {
                 match OpenDevice::open(kind) {
                     Ok(dev) => {
-                        *slot = Some(dev);
+                        let mut slot = open_slot(kind).lock();
+                        if slot.is_none() && recording_count(kind).load(Ordering::SeqCst) == 0 {
+                            *slot = Some(dev);
+                        }
                         retry_at[i] = None;
                     }
                     Err(e) => {
-                        if retry_at[i].is_none() {
+                        if kind == Kind::Mic {
+                            set_mic_state(MicState::Error(e));
+                        } else if retry_at[i].is_none() {
                             log::warn!("level preview: {e}");
                         }
                         retry_at[i] = Some(Instant::now() + Duration::from_secs(3));
                     }
                 }
             }
+            let mut slot = open_slot(kind).lock();
             // While a recording holds the device, its levels come from there.
-            let (level, ready) = match slot.as_mut().filter(|_| !held) {
+            let level = match slot.as_mut().filter(|_| !held) {
                 Some(dev) => {
                     let mut peak = 0f32;
                     while let Ok(c) = dev.rx.try_recv() {
@@ -366,20 +436,42 @@ fn preview_thread(ctl: Arc<PreviewCtl>) {
                         peak = peak.max(dsp::peak(&c.data));
                     }
                     dev.level = dsp::meter(dev.level, peak);
-                    (dev.level, dev.ready(kind))
+                    dev.level
                 }
-                None => (0.0, held),
+                None => 0.0,
             };
+            if kind == Kind::Mic && !held {
+                match slot.as_ref() {
+                    Some(dev) => {
+                        let state = dev.mic_state();
+                        // A device that stays silent may just be stuck:
+                        // open it again, once.
+                        if matches!(state, MicState::Silent | MicState::NoData)
+                            && !reopened
+                            && dev.opened.elapsed() >= REOPEN_AFTER
+                        {
+                            log::info!("microphone: opening it again");
+                            *slot = None;
+                            reopened = true;
+                        }
+                        set_mic_state(state);
+                    }
+                    None if !wants => set_mic_state(MicState::Off),
+                    // Opening, or waiting to try again after an error.
+                    None => {
+                        if !matches!(*MIC_STATE.lock(), MicState::Error(_) | MicState::Silent | MicState::NoData) {
+                            set_mic_state(MicState::Starting);
+                        }
+                    }
+                }
+            }
             drop(slot);
             PREVIEW_LEVELS.set(kind, level);
-            if kind == Kind::Mic {
-                MIC_READY.store(ready, Ordering::SeqCst);
-            }
         }
     }
     *OPEN_MIC.lock() = None;
     *OPEN_SYSTEM.lock() = None;
-    MIC_READY.store(false, Ordering::SeqCst);
+    set_mic_state(MicState::Off);
     PREVIEW_LEVELS.set(Kind::Mic, 0.0);
     PREVIEW_LEVELS.set(Kind::System, 0.0);
 }

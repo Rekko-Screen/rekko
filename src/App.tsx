@@ -1387,7 +1387,18 @@ export default function App() {
               <span class="text">
                 <span class="title">
                   Microphone
-                  <Show when={micStarting()} fallback={<small>{prefs.mic ? devices().mic ?? "No microphone found" : "Off"}</small>}>
+                  <Show
+                    when={micStarting()}
+                    fallback={
+                      <Show when={prefs.mic && levels().micIssue} fallback={<small>{prefs.mic ? devices().mic ?? "No microphone found" : "Off"}</small>}>
+                        {(issue) => (
+                          <small class="mic-issue" title={issue().hint}>
+                            {issue().text}
+                          </small>
+                        )}
+                      </Show>
+                    }
+                  >
                     <small class="starting-mic">
                       <span class="mini-spin" aria-hidden="true" />
                       Starting…

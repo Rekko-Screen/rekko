@@ -6,9 +6,32 @@ import { api, type Levels } from "./api";
 import { HOT_LEVEL, POLL_MS, TRACE_LENGTH, maskLevels, pushLevel, traceBars } from "./levels";
 
 /** Levels plus whether the microphone has finished starting. */
-export type LiveLevels = { mic: number; system: number; micReady: boolean };
+export type LiveLevels = {
+  mic: number;
+  system: number;
+  micReady: boolean;
+  /** What is wrong with the microphone, if anything: short text and a longer hint. */
+  micIssue: { text: string; hint: string } | null;
+};
 
-const SILENT: LiveLevels = { mic: 0, system: 0, micReady: false };
+const SILENT: LiveLevels = { mic: 0, system: 0, micReady: false, micIssue: null };
+
+const MUTED_HINT =
+  "Rekko gets only silence from this microphone. Check the microphone mute key, the input volume in Windows Settings > System > Sound, and Settings > Privacy & security > Microphone > Let desktop apps access your microphone.";
+
+/** The microphone's problem, as shown on its row. */
+export function micIssue(l: Levels): LiveLevels["micIssue"] {
+  switch (l.mic_state) {
+    case "silent":
+      return { text: "Only silence comes in. Muted?", hint: MUTED_HINT };
+    case "nodata":
+      return { text: "The microphone sends nothing", hint: "Windows opened the microphone but no sound arrives. Rekko keeps trying. Unplug and plug it back in, or pick another default microphone in Windows Settings > System > Sound." };
+    case "error":
+      return { text: l.mic_error ?? "Can't open the microphone", hint: l.mic_error ?? "Can't open the microphone." };
+    default:
+      return null;
+  }
+}
 
 /**
  * Keeps the audio inputs open for the meters while `want().mic` or
@@ -16,7 +39,7 @@ const SILENT: LiveLevels = { mic: 0, system: 0, micReady: false };
  */
 export function createLiveLevels(want: () => { mic: boolean; system: boolean }): () => LiveLevels {
   const [levels, setLevels] = createSignal<LiveLevels>(SILENT, {
-    equals: (a, b) => a.mic === b.mic && a.system === b.system && a.micReady === b.micReady,
+    equals: (a, b) => a.mic === b.mic && a.system === b.system && a.micReady === b.micReady && a.micIssue?.text === b.micIssue?.text,
   });
   const mic = createMemo(() => want().mic);
   const system = createMemo(() => want().system);
@@ -36,11 +59,15 @@ export function createLiveLevels(want: () => { mic: boolean; system: boolean }):
     busy = true;
     try {
       const l: Levels = await api.audioLevels();
-      if (alive && timer !== undefined) setLevels({ ...maskLevels(l, { mic: mic(), system: system() }), micReady: mic() && l.mic_ready !== false });
+      if (alive && timer !== undefined) setLevels({
+          ...maskLevels(l, { mic: mic(), system: system() }),
+          micReady: mic() && l.mic_ready !== false,
+          micIssue: mic() ? micIssue(l) : null,
+        });
     } catch {
       // Not available (no backend, or not Windows): the meters stay flat,
       // and nothing waits for the microphone.
-      if (alive && timer !== undefined) setLevels((x) => ({ ...x, micReady: true }));
+      if (alive && timer !== undefined) setLevels((x) => ({ ...x, micReady: true, micIssue: null }));
     } finally {
       busy = false;
     }
@@ -56,7 +83,7 @@ export function createLiveLevels(want: () => { mic: boolean; system: boolean }):
       if (m || s) {
         if (timer === undefined) timer = setInterval(poll, POLL_MS);
         // A microphone just turned on is starting until the backend says it captures.
-        setLevels((l) => ({ ...maskLevels(l, { mic: m, system: s }), micReady: m && l.micReady }));
+        setLevels((l) => ({ ...maskLevels(l, { mic: m, system: s }), micReady: m && l.micReady, micIssue: m ? l.micIssue : null }));
       } else {
         stopPolling();
         setLevels(SILENT);

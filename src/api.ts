@@ -30,7 +30,14 @@ export type Resolution = "original" | "2160" | "1440" | "1080" | "720" | "480" |
 /** `enhance`: microphone clean-up (filtering, noise reduction, level control). */
 export type AudioSel = { mic: boolean; system: boolean; enhance: boolean };
 /** Live input levels (0..1) for the meters; `mic_ready`: the microphone is open and really capturing. */
-export type Levels = { mic: number; system: number; mic_ready?: boolean };
+export type Levels = {
+  mic: number;
+  system: number;
+  mic_ready?: boolean;
+  /** "silent": only digital silence comes in (muted); "nodata": nothing comes in. */
+  mic_state?: "off" | "starting" | "ok" | "silent" | "nodata" | "error";
+  mic_error?: string | null;
+};
 /** A rectangle in physical pixels of a monitor. */
 export type Rect = { x: number; y: number; width: number; height: number };
 export type AudioDevices = { mic: string | null; system: string | null };

@@ -4,6 +4,19 @@ All notable changes to Rekko are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [0.10.2] - 2026-12-17
+
+Download `Rekko_0.10.2_x64_Setup.exe` (installer) or `Rekko_0.10.2_x64_portable.zip` (unzip and
+run `Rekko.exe`, no installation). Windows 10 1903+ or Windows 11 (64-bit) with WebView2.
+
+### Fixed
+- **Silent microphone:** when the microphone sends only silence (muted by its key, its volume
+  or Windows privacy settings) or nothing at all, its row now says so in place of staying blank,
+  with what to check on hover. Rekko opens a silent microphone again once, in case it was stuck.
+- **Microphone errors:** a microphone that can't be opened shows why on its row.
+- A microphone that is still starting no longer counts as ready after a short silence, so
+  "Starting…" stays until it really captures (at most 4 s).
+
 ## [0.10.1] - 2026-12-17
 
 Download `Rekko_0.10.1_x64_Setup.exe` (installer) or `Rekko_0.10.1_x64_portable.zip` (unzip and
