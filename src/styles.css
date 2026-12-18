@@ -1664,7 +1664,7 @@ html[data-keyboard] .source:has(select:focus) {
     font-size: 38px;
   }
 }
-/* Square or tall windows (the default is a 700 × 700 square): the record deck
+/* Square or tall windows (the default is a 1024 × 576 wide window): the record deck
    on top, the screen, microphone, sound and camera under it. */
 @media (min-width: 640px) and (max-aspect-ratio: 5/4) {
   .home {

@@ -4,6 +4,16 @@ All notable changes to Rekko are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [0.15.1] - 2026-12-18
+
+Download `Rekko_0.15.1_x64_Setup.exe` (installer) or `Rekko_0.15.1_x64_portable.zip` (unzip and
+run `Rekko.exe`, no installation). Windows 10 1903+ or Windows 11 (64-bit) with WebView2.
+
+### Changed
+- Rekko opens as a 1024 × 576 window, 16:9, with the settings on the left and the record
+  button on the right. On a screen too small for it, the window is made smaller with the same
+  ratio.
+
 ## [0.15.0] - 2026-12-18
 
 Download `Rekko_0.15.0_x64_Setup.exe` (installer) or `Rekko_0.15.0_x64_portable.zip` (unzip and

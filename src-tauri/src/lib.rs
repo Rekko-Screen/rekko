@@ -342,14 +342,14 @@ fn on_hotkey(app: &AppHandle, action: Action) {
     }
 }
 
-/// Makes the square main window smaller on a screen too small for it.
+/// Makes the 16:9 main window smaller, same ratio, on a screen too small for it.
 fn fit_main_window(app: &AppHandle) {
     let Some(win) = app.get_webview_window("main") else { return };
     let Ok(Some(monitor)) = win.current_monitor().or_else(|_| win.primary_monitor()) else { return };
     let scale = monitor.scale_factor();
     let area = monitor.work_area();
-    if let Some(side) = window_fit::fitted_side(area.size.width as f64 / scale, area.size.height as f64 / scale) {
-        let _ = win.set_size(tauri::LogicalSize::new(side, side));
+    if let Some((w, h)) = window_fit::fitted_size(area.size.width as f64 / scale, area.size.height as f64 / scale) {
+        let _ = win.set_size(tauri::LogicalSize::new(w, h));
         let _ = win.center();
     }
 }
