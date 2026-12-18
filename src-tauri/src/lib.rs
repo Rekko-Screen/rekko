@@ -66,7 +66,11 @@ mod keys;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod paint;
 #[cfg_attr(not(windows), allow(dead_code))]
+mod smart_edit;
+#[cfg_attr(not(windows), allow(dead_code))]
 mod speech;
+mod vocab;
+mod window_fit;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod text;
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -335,6 +339,18 @@ fn on_hotkey(app: &AppHandle, action: Action) {
         }
         #[cfg(not(windows))]
         _ => {}
+    }
+}
+
+/// Makes the square main window smaller on a screen too small for it.
+fn fit_main_window(app: &AppHandle) {
+    let Some(win) = app.get_webview_window("main") else { return };
+    let Ok(Some(monitor)) = win.current_monitor().or_else(|_| win.primary_monitor()) else { return };
+    let scale = monitor.scale_factor();
+    let area = monitor.work_area();
+    if let Some(side) = window_fit::fitted_side(area.size.width as f64 / scale, area.size.height as f64 / scale) {
+        let _ = win.set_size(tauri::LogicalSize::new(side, side));
+        let _ = win.center();
     }
 }
 
@@ -896,6 +912,7 @@ pub fn run() {
         )
         .manage(AppState::default())
         .setup(move |app| {
+            fit_main_window(app.handle());
             // Remove what a finished update left behind.
             std::thread::spawn(update::clean_old);
             // The camera bubble tells the UI where the user dragged it.

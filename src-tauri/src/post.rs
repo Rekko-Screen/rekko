@@ -161,18 +161,64 @@ fn run_inner(job: &Job, progress: &mut dyn FnMut(&str, u32)) -> Result<Edited, S
         }
     }
     let (card_ms, outro_ms) = if fx.has_intro() { (compose::CARD_MS, compose::OUTRO_MS) } else { (0, 0) };
-    let mut timeline = Timeline::new(dur, &cuts, card_ms, outro_ms);
-    if timeline.kept_ms() == 0 {
-        out.warnings.push("Nothing was cut: the cuts would have removed everything.".into());
-        timeline = Timeline::new(dur, &[], card_ms, outro_ms);
+    let build = |cuts: &[(u64, u64)], warnings: &mut Vec<String>| {
+        let mut timeline = Timeline::new(dur, cuts, card_ms, outro_ms);
+        if timeline.kept_ms() == 0 {
+            warnings.push("Nothing was cut: the cuts would have removed everything.".into());
+            timeline = Timeline::new(dur, &[], card_ms, outro_ms);
+        }
+        if fx.has_intro() {
+            timeline = timeline.with_end_fade(last_voice);
+        }
+        timeline
+    };
+    let mut timeline = build(&cuts, &mut out.warnings);
+    let edits = fx.needs_edit(&job.log) && job.config.video;
+    cancelled()?;
+
+    // 2. What was said, in recording time. The "um"s and the chapters need
+    // it before the cuts are final; translated subtitles listen again later.
+    let vocab = crate::vocab::Vocab::parse(&fx.subtitle_words);
+    let mut at = 10;
+    let mut said: Option<Vec<Vec<edit_plan::Timed>>> = None;
+    let original = fx.auto_chapters || (edits && (fx.cut_fillers || (fx.subtitles && !fx.translates())));
+    if original {
+        let task = if fx.listens_first() { "Listening" } else { "Writing subtitles" };
+        let span = if fx.subtitles && fx.translates() { 20 } else { 30 };
+        match listen(job, &timeline, &vocab, false, fx.cut_fillers, &mut |p| progress(task, at + p * span / 100)) {
+            Ok(w) => said = Some(w),
+            Err(e) if e == CANCELLED => return Err(e),
+            Err(e) => out.warnings.push(e),
+        }
+        at += span;
     }
-    if fx.has_intro() {
-        timeline = timeline.with_end_fade(last_voice);
+    if edits && fx.cut_fillers {
+        if let Some(w) = &said {
+            let extra = crate::smart_edit::filler_cuts(&w.concat());
+            if !extra.is_empty() {
+                cuts.extend(extra);
+                let mut ignore = Vec::new();
+                let shorter = build(&cuts, &mut ignore);
+                if ignore.is_empty() {
+                    timeline = shorter;
+                }
+            }
+        }
     }
 
-    // 2. Chapters (a text file; no editing needed for these alone).
-    if fx.chapters && !job.log.chapters.is_empty() {
-        let text = edit_plan::chapters_text(&job.log.chapters, &timeline);
+    // 3. Chapters (a text file; no editing needed for these alone).
+    let marks: &[u64] = if fx.chapters { &job.log.chapters } else { &[] };
+    let chapters = match &said {
+        Some(w) if fx.auto_chapters => {
+            let found = crate::smart_edit::chapters(&w.concat(), marks, &timeline);
+            if found.is_none() && marks.is_empty() {
+                out.warnings.push("No chapters: the video is short or keeps to one subject.".into());
+            }
+            found.or_else(|| (!marks.is_empty()).then(|| edit_plan::chapters_text(marks, &timeline)))
+        }
+        _ => (!marks.is_empty()).then(|| edit_plan::chapters_text(marks, &timeline)),
+    };
+    if let Some(text) = chapters {
         let p = sibling(&job.path, format!("{} chapters.txt", stem(&job.path)));
         match std::fs::write(&p, &text) {
             Ok(()) => out.chapters_path = Some(p.to_string_lossy().into_owned()),
@@ -181,21 +227,33 @@ fn run_inner(job: &Job, progress: &mut dyn FnMut(&str, u32)) -> Result<Edited, S
         out.chapters = Some(text);
     }
 
-    if !fx.needs_edit(&job.log) || !job.config.video {
+    if !edits {
         out.size_bytes = file_size(&job.path);
         out.duration_ms = dur;
         return Ok(out);
     }
     cancelled()?;
 
-    // 3. Subtitles.
+    // 4. Subtitles, on the final cut.
     let mut cues = Vec::new();
     if fx.subtitles {
-        let weight = |p: u32| 10 + p * 30 / 100;
-        match subtitles(job, &timeline, &mut |p| progress("Writing subtitles", weight(p))) {
-            Ok(c) => cues = c,
-            Err(e) if e == CANCELLED => return Err(e),
-            Err(e) => out.warnings.push(e),
+        let words = if fx.translates() {
+            let r = listen(job, &timeline, &vocab, true, false, &mut |p| progress("Translating subtitles", at + p * 25 / 100));
+            at += 25;
+            match r {
+                Ok(w) => Some(w),
+                Err(e) if e == CANCELLED => return Err(e),
+                Err(e) => {
+                    out.warnings.push(e);
+                    None
+                }
+            }
+        } else {
+            said.take()
+        };
+        if let Some(w) = words {
+            let placed: Vec<Vec<edit_plan::Timed>> = w.iter().map(|seg| timeline.words_to_output(seg)).collect();
+            cues = edit_plan::cues_from_words(&placed);
         }
         if !cues.is_empty() {
             let p = sibling(&job.path, format!("{}.srt", stem(&job.path)));
@@ -207,10 +265,9 @@ fn run_inner(job: &Job, progress: &mut dyn FnMut(&str, u32)) -> Result<Edited, S
     }
     cancelled()?;
 
-    // 4. The video (and the Short).
-    let start = if fx.subtitles { 40 } else { 10 };
+    // 5. The video (and the Short).
     let rendered = render(job, &timeline, &cues, &mut out.warnings, &mut |p| {
-        progress("Editing the video", start + p * (100 - start) / 100)
+        progress("Editing the video", at + p * (100 - at) / 100)
     })?;
     out.edited = true;
     out.path = rendered.path.to_string_lossy().into_owned();
@@ -234,18 +291,28 @@ fn audio_cursor(path: &Path) -> Result<AudioCursor<AudioIn>, String> {
     Ok(AudioCursor::new(AudioIn::open(path)?))
 }
 
-/// Speech recognition on the kept sound. Cue times are in the edited video.
-fn subtitles(job: &Job, timeline: &Timeline, progress: &mut dyn FnMut(u32)) -> Result<Vec<Cue>, String> {
+/// Speech recognition on the kept sound: the words heard, by sentence, in
+/// recording time. `translate` writes them in English; `fillers` asks the
+/// model to write the "um"s down too.
+fn listen(
+    job: &Job,
+    timeline: &Timeline,
+    vocab: &crate::vocab::Vocab,
+    translate: bool,
+    fillers: bool,
+    progress: &mut dyn FnMut(u32),
+) -> Result<Vec<Vec<edit_plan::Timed>>, String> {
+    let what = if job.effects.subtitles { "No subtitles" } else { "Nothing was heard" };
     let model = speech::model_path(&job.data_dir);
     if !speech::model_ready(&model) {
-        return Err("No subtitles: the speech model isn't downloaded yet (Settings → Editing).".into());
+        return Err(format!("{what}: the speech model isn't downloaded yet (Settings → Editing)."));
     }
     if !job.config.audio {
-        return Err("No subtitles: the recording has no sound.".into());
+        return Err(format!("{what}: the recording has no sound."));
     }
     let mut cursor = audio_cursor(&job.path)?;
     if !cursor.has_input() {
-        return Err("No subtitles: the recording has no sound.".into());
+        return Err(format!("{what}: the recording has no sound."));
     }
     let mut mono = speech::Downmix::default();
     let mut piece = Vec::new();
@@ -265,17 +332,34 @@ fn subtitles(job: &Job, timeline: &Timeline, progress: &mut dyn FnMut(u32)) -> R
         }
     }
     let file = std::env::temp_dir().join(format!("rekko-speech-{}-{}.f32", std::process::id(), chrono::Utc::now().timestamp_millis()));
-    speech::write_audio(&file, &mono.out).map_err(|e| format!("No subtitles: couldn't save the sound ({e})."))?;
+    speech::write_audio(&file, &mono.out).map_err(|e| format!("{what}: couldn't save the sound ({e})."))?;
     drop(mono);
-    let said = speech::transcribe(&job.exe, &file, &model, job.effects.language(), |p| progress(10 + p * 90 / 100));
+    let language = job.effects.language();
+    // The hint shows the model the "um"s are wanted; only in the language
+    // spoken, or it would guess the language from the hint.
+    let filler_hint = (fillers && language != "auto").then(|| crate::smart_edit::filler_hint(language));
+    let hint = match (filler_hint, vocab.prompt()) {
+        (Some(f), Some(v)) => Some(format!("{f} {v}")),
+        (Some(f), None) => Some(f.to_string()),
+        (None, v) => v,
+    };
+    let said = speech::transcribe(&job.exe, &file, &model, language, hint.as_deref(), translate, |p| progress(10 + p * 90 / 100));
     let _ = std::fs::remove_file(&file);
-    let said = said.map_err(|e| format!("No subtitles: {e}"))?;
+    let said = said.map_err(|e| format!("{what}: {e}"))?;
     cancelled()?;
-    let segments: Vec<(u64, u64, String)> = said
+    let at = |t: u64| timeline.kept_to_source(t.min(kept));
+    Ok(said
         .into_iter()
-        .map(|s| (timeline.intro_ms + s.start.min(kept), timeline.intro_ms + s.end.min(kept), s.text))
-        .collect();
-    Ok(edit_plan::split_cues(&segments))
+        .map(|s| {
+            let words = if s.words.is_empty() {
+                edit_plan::spread_words(s.start, s.end, &s.text)
+            } else {
+                s.words.into_iter().map(|w| (w.start, w.end, w.text)).collect()
+            };
+            let words = vocab.apply_timed(&words);
+            words.into_iter().map(|(a, b, t)| (at(a), at(b), t)).collect()
+        })
+        .collect())
 }
 
 // ---------------------------------------------------------------------------
@@ -380,7 +464,7 @@ impl Captions<'_> {
             }
         }
         if let Some(cue) = edit_plan::cue_at(self.cues, out_ms) {
-            compose::draw_subtitle(canvas, fonts, &cue.lines.join("\n"), m);
+            compose::draw_subtitle(canvas, fonts, &cue.lines.join("\n"), edit_plan::word_at(cue, out_ms), m);
         }
     }
 }
@@ -912,7 +996,10 @@ mod windows_tests {
         assert!((7900..=8100).contains(&before), "recorded {before} ms");
 
         let mut log = EventLog::default();
-        log.click(1000, 0.3, 0.4, false);
+        // Three clicks in one spot: worth a zoom.
+        for t in [1000, 1200, 1500] {
+            log.click(t, 0.3, 0.4, false);
+        }
         log.typing(7000, 0.6, 0.5);
         log.shortcut(7200, "Ctrl+S".into());
         // The mouse moves while there is sound: moving it keeps a pause.

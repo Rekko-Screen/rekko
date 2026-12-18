@@ -111,6 +111,14 @@ export type Prefs = {
   subtitles: boolean;
   /** Language spoken in the recordings ("auto" lets the speech model find it). */
   subtitleLanguage: SubtitleLanguage;
+  /** Names and terms to spell right, one per line or "heard = written". */
+  subtitleWords: string;
+  /** Language of the subtitles: "" for the one spoken, "en" translated into English (Wizard). */
+  subtitleTarget: SubtitleTarget;
+  /** Cut the "um"s and words said twice in a row (Wizard). */
+  cutFillers: boolean;
+  /** A YouTube chapter list found from what was said (Wizard). */
+  autoChapters: boolean;
   /** An intro and an outro with your logo and name. */
   intro: boolean;
   introName: string;
@@ -125,9 +133,15 @@ export type Prefs = {
 /**
  * Normal shows the essentials. Artisan adds the helpers that make recording
  * and editing easier (effects, editing after recording, camera background).
- * Wizard is shown as coming later.
+ * Wizard adds what makes the video ready for YouTube on its own (translated
+ * subtitles, "um"s cut, chapters).
  */
-export type Experience = "normal" | "artisan";
+export type Experience = "normal" | "artisan" | "wizard";
+export const EXPERIENCES = ["normal", "artisan", "wizard"] as const;
+/** "" keeps the language spoken; "en" translates into English. */
+export type SubtitleTarget = "" | "en";
+/** Longest "Custom words" text kept. */
+export const SUBTITLE_WORDS_MAX = 2000;
 
 export type Theme = "dark" | "light" | "system";
 export type CameraBackground = "off" | "blur" | "silhouette";
@@ -206,7 +220,10 @@ export type ShortcutKey = (typeof SHORTCUT_KEYS)[number];
 /** True when any change made after recording is on (the video is processed when it stops). */
 export function editsAfterRecording(prefs: Prefs): boolean {
   const p = inUse(prefs);
-  return p.mode === "screen" && (p.autoZoom || p.removeSilences || p.subtitles || p.intro || p.shortExport || p.keystrokes || p.redo || p.chapters);
+  return (
+    p.mode === "screen" &&
+    (p.autoZoom || p.removeSilences || p.subtitles || p.intro || p.shortExport || p.keystrokes || p.redo || p.chapters || p.cutFillers || p.autoChapters)
+  );
 }
 
 /** Countdown choices before recording, in seconds; 0 is off. */
@@ -221,7 +238,7 @@ export const PREFS_KEY = "rekko.prefs.v1";
 export const DEFAULT_PREFS: Prefs = {
   mode: "screen",
   fps: 30,
-  resolution: "original",
+  resolution: "1080",
   mic: false,
   system: false,
   cursor: true,
@@ -267,6 +284,10 @@ export const DEFAULT_PREFS: Prefs = {
   removeSilences: false,
   subtitles: false,
   subtitleLanguage: "auto",
+  subtitleWords: "",
+  subtitleTarget: "",
+  cutFillers: false,
+  autoChapters: false,
   intro: false,
   introName: "",
   introLogo: "",
@@ -353,7 +374,8 @@ export function normalizePrefs(raw: unknown): Prefs {
   const p: Prefs = {
     mode: oneOf(o.mode, ["screen", "audio"] as const, d.mode),
     fps: oneOf(o.fps, [15, 30, 60], d.fps),
-    resolution: oneOf(o.resolution, RESOLUTIONS, d.resolution),
+    // Settings saved before the presets keep recording at the screen's size.
+    resolution: oneOf(o.resolution, RESOLUTIONS, "quality" in o ? "original" : d.resolution),
     mic: bool(o.mic, d.mic),
     system: bool(o.system, d.system),
     cursor: bool(o.cursor, d.cursor),
@@ -399,6 +421,10 @@ export function normalizePrefs(raw: unknown): Prefs {
     removeSilences: bool(o.removeSilences, d.removeSilences),
     subtitles: bool(o.subtitles, d.subtitles),
     subtitleLanguage: oneOf(o.subtitleLanguage, SUBTITLE_LANGUAGES.map(([c]) => c), d.subtitleLanguage),
+    subtitleWords: str(o.subtitleWords, d.subtitleWords).slice(0, SUBTITLE_WORDS_MAX),
+    subtitleTarget: oneOf(o.subtitleTarget, ["", "en"] as const, d.subtitleTarget),
+    cutFillers: bool(o.cutFillers, d.cutFillers),
+    autoChapters: bool(o.autoChapters, d.autoChapters),
     intro: bool(o.intro, d.intro),
     introName: str(o.introName, d.introName).slice(0, 60),
     introLogo: str(o.introLogo, d.introLogo),
@@ -415,7 +441,7 @@ export function normalizePrefs(raw: unknown): Prefs {
   });
   if (clash) for (const k of SHORTCUT_KEYS) p[k] = d[k];
   // Before 0.14 there were no modes: anyone who turned on a helper keeps it.
-  p.experience = oneOf(o.experience, ["normal", "artisan"] as const, usesArtisan(p) ? "artisan" : "normal");
+  p.experience = oneOf(o.experience, EXPERIENCES, usesArtisan(p) ? "artisan" : "normal");
   return p;
 }
 
@@ -436,6 +462,13 @@ export const ARTISAN_OFF = {
   shortExport: false,
 } as const satisfies Partial<Prefs>;
 
+/** What only Wizard mode shows, as it is when off. */
+export const WIZARD_OFF = {
+  subtitleTarget: "",
+  cutFillers: false,
+  autoChapters: false,
+} as const satisfies Partial<Prefs>;
+
 /** True when any Artisan helper is switched on in these settings. */
 export function usesArtisan(p: Prefs): boolean {
   return (Object.keys(ARTISAN_OFF) as (keyof typeof ARTISAN_OFF)[]).some((k) => p[k] !== ARTISAN_OFF[k]);
@@ -446,7 +479,9 @@ export function usesArtisan(p: Prefs): boolean {
  * their own settings are kept for when Artisan is picked again.
  */
 export function inUse(p: Prefs): Prefs {
-  return p.experience === "artisan" ? p : { ...p, ...ARTISAN_OFF };
+  if (p.experience === "wizard") return p;
+  if (p.experience === "artisan") return { ...p, ...WIZARD_OFF };
+  return { ...p, ...ARTISAN_OFF, ...WIZARD_OFF };
 }
 
 /** The shortcuts to register: an action whose feature is off gets none, so its keys stay free for other apps. */
@@ -644,6 +679,10 @@ export function effectsOf(p: Prefs): Effects {
     removeSilences: p.removeSilences,
     subtitles: p.subtitles,
     subtitleLanguage: p.subtitleLanguage,
+    subtitleWords: p.subtitleWords,
+    subtitleTarget: p.subtitleTarget,
+    cutFillers: p.cutFillers,
+    autoChapters: p.autoChapters,
     intro: p.intro,
     introName: p.introName.trim(),
     introLogo: p.introLogo,
@@ -662,14 +701,34 @@ export function libraryFolders(p: Prefs): string[] {
   });
 }
 
+/** The helpers Artisan and Wizard turn on after a reset: the ones most tutorials want. */
+export const ARTISAN_RECOMMENDED = {
+  autoZoom: true,
+  zoomLevel: 2,
+  removeSilences: true,
+  subtitles: true,
+  cursorHighlight: true,
+} as const satisfies Partial<Prefs>;
+
+/** Wizard also cuts the "um"s and finds the chapters. */
+export const WIZARD_RECOMMENDED = {
+  ...ARTISAN_RECOMMENDED,
+  cutFillers: true,
+  autoChapters: true,
+} as const satisfies Partial<Prefs>;
+
 /**
- * Settings after "Reset all settings": every setting back to its default,
- * except the save folders (set again to Rekko's default folders by the
- * caller) and what Rekko learned about this PC (a GPU encoder that failed).
+ * Settings after "Reset all settings": the recommended settings of the mode
+ * in use (the mode stays), except the save folders (set again to Rekko's
+ * default folders by the caller) and what Rekko learned about this PC (a GPU
+ * encoder that failed).
  */
 export function resetPrefs(p: Prefs, dirs: { video: string; audio: string; screenshot: string } | null): Prefs {
+  const helpers = p.experience === "wizard" ? WIZARD_RECOMMENDED : p.experience === "artisan" ? ARTISAN_RECOMMENDED : {};
   return {
     ...DEFAULT_PREFS,
+    ...helpers,
+    experience: p.experience,
     videoDir: dirs?.video ?? p.videoDir,
     audioDir: dirs?.audio ?? p.audioDir,
     screenshotDir: dirs?.screenshot ?? p.screenshotDir,

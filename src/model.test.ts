@@ -122,13 +122,16 @@ test("a picked source is gone when its screen or window is", () => {
 });
 
 test("resolution presets", () => {
-  assert.equal(DEFAULT_PREFS.resolution, "original");
-  assert.equal(recordOptions(prefs(), screen, 1).resolution, "original");
+  // Full HD by default, the usual size for tutorials (a smaller screen stays as it is).
+  assert.equal(DEFAULT_PREFS.resolution, "1080");
+  assert.equal(DEFAULT_PREFS.fps, 30);
+  assert.equal(recordOptions(prefs(), screen, 1).resolution, "1080");
   assert.equal(recordOptions(prefs({ resolution: "720" }), screen, 1).resolution, "720");
   assert.deepEqual(RESOLUTIONS.map(resolutionLabel), ["Original", "4K (2160p)", "2K (1440p)", "Full HD (1080p)", "HD (720p)", "480p", "360p", "240p", "144p"]);
   assert.equal(normalizePrefs({ resolution: "1080" }).resolution, "1080");
-  assert.equal(normalizePrefs({ resolution: "1081" }).resolution, "original");
-  assert.equal(normalizePrefs({ resolution: 720 }).resolution, "original");
+  assert.equal(normalizePrefs({ resolution: "1081" }).resolution, "1080");
+  assert.equal(normalizePrefs({ resolution: 720 }).resolution, "1080");
+  assert.equal(normalizePrefs({ resolution: "original" }).resolution, "original", "a saved choice stays");
 });
 
 test("record options only carry what applies", () => {
@@ -255,6 +258,26 @@ test("reset all settings keeps the default folders and the GPU finding", () => {
   const kept = resetPrefs(changed, null);
   assert.equal(kept.videoDir, "V");
   assert.equal(kept.fps, DEFAULT_PREFS.fps);
+});
+
+test("reset puts each mode on its recommended settings", () => {
+  const normal = resetPrefs(prefs({ autoZoom: true, zoomLevel: 3, removeSilences: true }), null);
+  assert.equal(normal.experience, "normal");
+  assert.equal(normal.autoZoom, false);
+  assert.equal(normal.zoomLevel, 2);
+  for (const mode of ["artisan", "wizard"] as const) {
+    const r = resetPrefs(prefs({ experience: mode, zoomLevel: 3, drawing: true, subtitleWords: "Rekko", mic: true, camera: true }), null);
+    assert.equal(r.experience, mode, "the mode stays");
+    assert.equal(r.autoZoom && r.removeSilences && r.subtitles && r.cursorHighlight, true, mode);
+    assert.equal(r.zoomLevel, 2, "Medium");
+    assert.equal(r.drawing, false);
+    assert.equal(r.subtitleWords, "");
+    assert.equal(r.mic || r.system || r.camera, false, "sound and camera off");
+    assert.equal(r.resolution, "1080");
+    assert.equal(r.recordCountdown, 3);
+    assert.equal(r.cutFillers && r.autoChapters, mode === "wizard");
+    assert.equal(r.subtitleTarget, "", "no translation unless picked");
+  }
 });
 
 test("isNewer compares a release tag with the app version", () => {
@@ -458,5 +481,24 @@ test("settings from before the modes open in Artisan only when a helper is on", 
   assert.equal(normalizePrefs({ cameraBackground: "silhouette" }).experience, "artisan");
   assert.equal(normalizePrefs({ autoZoom: true, experience: "normal" }).experience, "normal");
   assert.equal(normalizePrefs({ experience: "artisan" }).experience, "artisan");
-  assert.equal(normalizePrefs({ experience: "wizard" }).experience, "normal");
+  assert.equal(normalizePrefs({ experience: "wizard" }).experience, "wizard");
+  assert.equal(normalizePrefs({ experience: "magic" }).experience, "normal");
+});
+
+test("Wizard settings apply in Wizard mode only", () => {
+  const p = prefs({ experience: "wizard", subtitles: true, subtitleTarget: "en", cutFillers: true, autoChapters: true, subtitleWords: "KmerHosting" });
+  const fx = recordOptions(p, screen, 1).effects;
+  assert.equal(fx?.subtitleTarget, "en");
+  assert.equal(fx?.cutFillers, true);
+  assert.equal(fx?.autoChapters, true);
+  assert.equal(fx?.subtitleWords, "KmerHosting");
+  const a = recordOptions({ ...p, experience: "artisan" }, screen, 1).effects;
+  assert.equal(a?.subtitleTarget, "");
+  assert.equal(a?.cutFillers || a?.autoChapters, false);
+  assert.equal(a?.subtitles, true, "Artisan helpers still apply");
+  assert.equal(a?.subtitleWords, "KmerHosting", "custom words are an Artisan setting");
+  assert.equal(editsAfterRecording(prefs({ experience: "wizard", autoChapters: true })), true);
+  assert.equal(editsAfterRecording(prefs({ experience: "artisan", autoChapters: true })), false);
+  assert.equal(normalizePrefs({ subtitleTarget: "de" }).subtitleTarget, "");
+  assert.equal(normalizePrefs({ subtitleWords: "x".repeat(5000) }).subtitleWords.length, 2000);
 });

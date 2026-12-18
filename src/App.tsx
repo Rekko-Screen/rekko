@@ -46,6 +46,7 @@ import {
   SHORTCUT_NAMES,
   SHORTCUT_OF,
   SUBTITLE_LANGUAGES,
+  SUBTITLE_WORDS_MAX,
   VIDEO_FORMATS,
   VIDEO_QUALITIES,
   ZOOM_MARKS,
@@ -661,10 +662,10 @@ const TAB_ICONS: Record<string, () => JSX.Element> = {
   "Save to": IconFolder,
   About: IconInfo,
 };
-/** Tabs only Artisan mode shows. */
+/** Tabs Normal mode hides. */
 const ARTISAN_TABS = ["Effects", "Editing"];
 /** The Settings tabs a mode shows. */
-const tabsFor = (e: Experience) => (e === "artisan" ? SETTINGS_TABS : SETTINGS_TABS.filter((t) => !ARTISAN_TABS.includes(t)));
+const tabsFor = (e: Experience) => (e !== "normal" ? SETTINGS_TABS : SETTINGS_TABS.filter((t) => !ARTISAN_TABS.includes(t)));
 /** Shortcuts of Artisan helpers; Normal mode hides them. */
 const ARTISAN_SHORTCUTS: ShortcutKey[] = ["drawShortcut", "layoutShortcut", "chapterShortcut", "redoShortcut", "notesShortcut"];
 /** The open Settings tab; kept for the whole session. */
@@ -760,7 +761,7 @@ function ModeMenu(props: { value: Experience; kept: boolean; onChange: (e: Exper
       </Show>
     </button>
   );
-  const name = () => (props.value === "artisan" ? "Artisan" : "Normal");
+  const name = () => ({ normal: "Normal", artisan: "Artisan", wizard: "Wizard" })[props.value];
   return (
     <span class="menu-anchor head-end" ref={anchor}>
       <button
@@ -781,14 +782,7 @@ function ModeMenu(props: { value: Experience; kept: boolean; onChange: (e: Exper
           <small class="menu-title">Mode for all of Settings</small>
           {item("normal", "Normal", props.kept && props.value === "normal" ? "The essentials. Artisan helpers are paused." : "The essentials to record.")}
           {item("artisan", "Artisan", "Every helper: effects, editing, camera background.")}
-          <button type="button" role="menuitemradio" aria-checked="false" disabled title="Wizard mode isn't available yet">
-            <span class="mode-item">
-              <b>
-                Wizard <span class="soon">Soon</span>
-              </b>
-              <small>Not available yet.</small>
-            </span>
-          </button>
+          {item("wizard", "Wizard", "Artisan, plus a video ready for YouTube: translated subtitles, \"um\"s cut, chapters.")}
         </div>
       </Show>
     </span>
@@ -1389,7 +1383,10 @@ export default function App() {
   async function resetAll() {
     const ok = await ask({
       title: "Reset all settings?",
-      body: "Every setting goes back to its default, including shortcuts, formats and save folders. Your recordings are kept.",
+      body:
+        prefs.experience === "normal"
+          ? "Every setting goes back to its recommended value, including shortcuts, formats and save folders. Your recordings are kept."
+          : `Every setting goes back to its recommended value for ${prefs.experience === "wizard" ? "Wizard" : "Artisan"} mode, with the useful helpers on, including shortcuts, formats and save folders. Your recordings are kept.`,
       ok: "Reset",
       danger: true,
     });
@@ -1401,6 +1398,7 @@ export default function App() {
     setShortcutErr({});
     void applyShortcuts();
     void api.setExcludeFromCapture(prefs.hideSelf).catch(() => false);
+    needModel(inUse(prefs).subtitles || inUse(prefs).cutFillers || inUse(prefs).autoChapters);
   }
 
   /** Saves a new shortcut; returns why it can't be used, if so. */
@@ -1424,9 +1422,13 @@ export default function App() {
       setModel((m) => ({ ...m, downloading: false, error: (e as Error).message }));
     }
   }
+  /** Fetches the speech model when a setting that listens is turned on. */
+  function needModel(on: boolean) {
+    if (on && model().supported && !model().ready && !model().downloading) void downloadModel();
+  }
   function setSubtitles(on: boolean) {
     save("subtitles", on);
-    if (on && !model().ready && !model().downloading) void downloadModel();
+    needModel(on);
   }
   const modelNote = () => {
     const m = model();
@@ -1437,7 +1439,7 @@ export default function App() {
       return `Downloading the speech model… ${pct}%${m.total ? ` of ${formatBytes(m.total)}` : ""}`;
     }
     if (m.error) return `The speech model didn't download: ${m.error}`;
-    return "The speech model (about 150 MB) downloads once, the first time.";
+    return "The speech model (about 190 MB) downloads once, the first time.";
   };
 
   /** Picks the logo shown in the intro and outro. */
@@ -1460,7 +1462,7 @@ export default function App() {
   // Camera background blur is read by the camera thread.
   createEffect(() => void api.setCameraBackground(inUse(prefs).cameraBackground).catch(() => {}));
 
-  /** Switches Normal / Artisan; a tab the mode hides gives way to the first one. */
+  /** Switches Normal / Artisan / Wizard; a tab the mode hides gives way to the first one. */
   function pickExperience(e: Experience) {
     save("experience", e);
     if (!tabsFor(e).includes(settingsTab())) setSettingsTab(SETTINGS_TABS[0]);
@@ -2631,7 +2633,7 @@ export default function App() {
                 />
               </Line>
             </Card>
-            <Show when={prefs.experience === "artisan"}>
+            <Show when={prefs.experience !== "normal"}>
               <Card>
                 <Line
                   icon={<IconPerson />}
@@ -2656,7 +2658,7 @@ export default function App() {
 
           <Section title="Shortcuts">
             <Card>
-              <For each={SHORTCUT_KEYS.filter((k) => prefs.experience === "artisan" || !ARTISAN_SHORTCUTS.includes(k))}>
+              <For each={SHORTCUT_KEYS.filter((k) => prefs.experience !== "normal" || !ARTISAN_SHORTCUTS.includes(k))}>
                 {(key) => {
                   const action = ACTION_OF[key];
                   const off = () => activeShortcuts(prefs)[action] === null;
@@ -2753,7 +2755,7 @@ export default function App() {
               <ToggleRow
                 icon={<IconZoom />}
                 label="Auto zoom"
-                note="Zooms in on what you click and type, only as much as keeps it all in view, follows the mouse and skips quick navigation clicks."
+                note="Zooms in when you type for a while or click several times in one place, only as much as keeps it all in view, and follows the mouse. Single clicks and quick navigation don't zoom, and zooms stay a few seconds apart."
                 checked={prefs.autoZoom}
                 onChange={(v) => save("autoZoom", v)}
               />
@@ -2761,6 +2763,11 @@ export default function App() {
                 <Line label="Zoom level" stack>
                   <ZoomSlider value={prefs.zoomLevel} onChange={(v) => save("zoomLevel", v)} />
                 </Line>
+                <Show when={prefs.zoomLevel >= ZOOM_MAX}>
+                  <p class="zoom-warn" role="note">
+                    3× shows a small part of the screen: the picture gets softer, the mouse leaves the view more often and viewers lose where they are. Keep it for tiny details, like small text on a 4K screen, a narrow form field or a few lines of code.
+                  </p>
+                </Show>
               </Show>
               <ToggleRow
                 icon={<IconScissors />}
@@ -2790,6 +2797,36 @@ export default function App() {
                     </select>
                   </label>
                 </Line>
+                <Show when={prefs.experience === "wizard"}>
+                  <Line label="Subtitles in" hint="Translated subtitles are written in English, from any language spoken. It takes a little longer." stack>
+                    <label class="select">
+                      <select
+                        aria-label="Language of the subtitles"
+                        value={prefs.subtitleTarget}
+                        onChange={(e) => save("subtitleTarget", e.currentTarget.value === "en" ? "en" : "")}
+                      >
+                        <option value="">The language spoken</option>
+                        <option value="en">English (translated)</option>
+                      </select>
+                    </label>
+                  </Line>
+                </Show>
+                <Line
+                  label="Custom words"
+                  hint={'Names and terms to spell right, one per line or separated by commas. To fix a word that keeps coming out wrong, write what you hear, "=", then the right spelling: "camera hosting = KmerHosting".'}
+                  stack
+                >
+                  <textarea
+                    class="text-input words-input"
+                    rows={3}
+                    maxLength={SUBTITLE_WORDS_MAX}
+                    placeholder={"KmerHosting, Supabase\ncamera hosting = KmerHosting"}
+                    aria-label="Custom words"
+                    spellcheck={false}
+                    value={prefs.subtitleWords}
+                    onChange={(e) => save("subtitleWords", e.currentTarget.value.slice(0, SUBTITLE_WORDS_MAX))}
+                  />
+                </Line>
                 <Show when={model().downloading || (!model().ready && model().error)}>
                   <Show
                     when={model().downloading}
@@ -2805,6 +2842,31 @@ export default function App() {
                     </button>
                   </Show>
                 </Show>
+              </Show>
+              <Show when={prefs.experience === "wizard"}>
+                <ToggleRow
+                  icon={<IconScissors />}
+                  label="Cut filler words"
+                  note={'Cuts the "um"s and "uh"s, and a word said twice in a row. Works best with the language you speak set under Subtitles.'}
+                  status={!prefs.subtitles && (prefs.cutFillers || prefs.autoChapters) ? modelNote() : null}
+                  checked={prefs.cutFillers}
+                  disabled={!model().supported}
+                  onChange={(v) => {
+                    save("cutFillers", v);
+                    needModel(v);
+                  }}
+                />
+                <ToggleRow
+                  icon={<IconFlag />}
+                  label="Chapters by themselves"
+                  note="A chapter list for YouTube, found where the subject changes and named by how each part starts. Your chapter marks, if any, set where they start."
+                  checked={prefs.autoChapters}
+                  disabled={!model().supported}
+                  onChange={(v) => {
+                    save("autoChapters", v);
+                    needModel(v);
+                  }}
+                />
               </Show>
               <ToggleRow
                 icon={<IconFilm />}

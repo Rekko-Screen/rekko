@@ -98,6 +98,10 @@ export type Effects = {
   removeSilences: boolean;
   subtitles: boolean;
   subtitleLanguage: string;
+  subtitleWords: string;
+  subtitleTarget: string;
+  cutFillers: boolean;
+  autoChapters: boolean;
   intro: boolean;
   introName: string;
   introLogo: string;

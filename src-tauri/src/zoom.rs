@@ -10,7 +10,11 @@
 //! - ends as soon as the mouse goes far away after the last action, and at
 //!   most 1.5 s after it.
 //!
-//! A lone click that the mouse leaves at once is navigation: no zoom.
+//! Only work worth seeing up close gets a zoom: typing for a while, or
+//! several clicks in one small area. Lone clicks, double clicks and clicks
+//! spread over the screen are navigation and stay unzoomed. Zooms keep a
+//! pause between them and there are at most four a minute, so the view
+//! doesn't keep going in and out.
 //!
 //! Shorts: a 9:16 window that follows the mouse across the screen, slowly
 //! and only once the mouse leaves its middle.
@@ -74,8 +78,16 @@ const MERGE_MS: u64 = 3500;
 const MARGIN: f32 = 0.2;
 /// Zoom for actions spread too wide to fit (if the chosen level is higher).
 const WIDE_LEVEL: f32 = 1.5;
-/// A lone click that the mouse leaves within this is navigation.
-const NAV_MS: u64 = 1000;
+/// Typing this long (first to last key) is worth a zoom.
+const TYPING_MS: u64 = 1500;
+/// Clicks worth a zoom: at least this many...
+const CLICKS: usize = 3;
+/// ...close enough together to be seen at this zoom.
+const COMPACT_LEVEL: f32 = 2.0;
+/// Least time between the end of a zoom and the start of the next.
+const GAP_MS: u64 = 4000;
+/// Most zooms in any minute.
+const PER_MINUTE: usize = 4;
 /// The mouse counts as in use this long after it last moved.
 const MOUSE_FRESH_MS: u64 = 600;
 /// How much a zoom steps back while it travels far (share of the zoom).
@@ -142,6 +154,15 @@ impl Group {
     }
 }
 
+/// True when a group of actions (place, is a click) is work worth a zoom:
+/// typing for a while, or several clicks that fit in a close view.
+fn worth_a_zoom(acts: &[(Focus, bool)], fit: f32, level: f32) -> bool {
+    let mut keys = acts.iter().filter(|e| !e.1).map(|e| e.0.t);
+    let typed = keys.next().zip(keys.next_back()).is_some_and(|(a, b)| b >= a + TYPING_MS);
+    let clicks = acts.iter().filter(|e| e.1).count();
+    typed || (clicks >= CLICKS && fit >= COMPACT_LEVEL.min(level))
+}
+
 /// The automatic zoom of a whole video.
 pub struct ZoomTrack {
     views: Vec<View>,
@@ -201,13 +222,18 @@ impl ZoomTrack {
                 .take_while(|m| m.t <= last.t + HOLD_MS)
                 .find(|m| (m.x - last.x).abs() > half * 1.5 || (m.y - last.y).abs() > half * 1.5)
                 .map(|m| m.t);
-            // A lone click left at once: just navigating.
-            if acts.len() == 1 && acts[0].1 && leave.is_some_and(|t| t <= last.t + NAV_MS) {
+            let first = acts[0].0;
+            if !worth_a_zoom(acts, fit, level) {
+                continue;
+            }
+            // Not right after another zoom, and not too many.
+            if groups.last().is_some_and(|g| first.t < g.end + GAP_MS)
+                || groups.iter().filter(|g| g.first + 60_000 > first.t).count() >= PER_MINUTE
+            {
                 continue;
             }
             let end = leave.map_or(last.t + HOLD_MS, |t| t.max(last.t + MIN_HOLD_MS));
 
-            let first = acts[0].0;
             let mut anchors = Vec::new();
             if fit >= lvl - 1e-4 {
                 // Everything fits: one still view on the middle of it all.
@@ -376,6 +402,15 @@ mod tests {
         Actions { clicks: c, ..Actions::default() }
     }
 
+    fn typed(t: &[Focus]) -> Actions<'_> {
+        Actions { typing: t, ..Actions::default() }
+    }
+
+    /// Typing every 250 ms for `n` beats from `t` at one place.
+    fn keys(t: u64, n: u64, x: f32, y: f32) -> Vec<Focus> {
+        (0..n).map(|i| click(t + i * 250, x, y)).collect()
+    }
+
     /// No jumps between 10 ms samples.
     fn assert_smooth(z: &ZoomTrack, dur: u64) {
         let mut prev = z.at(0.0);
@@ -402,24 +437,60 @@ mod tests {
     }
 
     #[test]
-    fn one_click_zooms_in_holds_and_out() {
-        let z = ZoomTrack::build(clicks(&[click(3000, 0.3, 0.4)]), 10_000, 2.0);
+    fn typing_zooms_in_holds_and_out() {
+        let k = keys(3000, 9, 0.3, 0.4);
+        let z = ZoomTrack::build(typed(&k), 12_000, 2.0);
         assert_eq!(z.at(1000.0).scale, 1.0);
         let mid = z.at(2700.0).scale;
         assert!(mid > 1.0 && mid < 2.0, "{mid}");
         let at = z.at(3000.0);
         assert!((at.scale - 2.0).abs() < 1e-4);
         assert!((at.cx - 0.3).abs() < 0.01 && (at.cy - 0.4).abs() < 0.01, "{at:?}");
-        assert!((z.at(4400.0).scale - 2.0).abs() < 1e-4);
-        assert_eq!(z.at(5200.0).scale, 1.0);
+        // Last key at 5000, held 1.5 s, then out.
+        assert!((z.at(6400.0).scale - 2.0).abs() < 1e-4);
+        assert_eq!(z.at(7200.0).scale, 1.0);
         assert!(z.is_active());
-        assert_smooth(&z, 10_000);
+        assert_smooth(&z, 12_000);
     }
 
     #[test]
-    fn actions_spread_wide_zoom_less_and_pan() {
-        let ev = [click(2000, 0.2, 0.2), click(3500, 0.8, 0.8), click(5000, 0.8, 0.82)];
-        let z = ZoomTrack::build(clicks(&ev), 12_000, 2.0);
+    fn lone_and_double_clicks_and_short_typing_do_not_zoom() {
+        let one = [click(3000, 0.3, 0.4)];
+        assert!(!ZoomTrack::build(clicks(&one), 10_000, 2.0).is_active());
+        let two = [click(3000, 0.3, 0.4), click(3200, 0.3, 0.4)];
+        assert!(!ZoomTrack::build(clicks(&two), 10_000, 2.0).is_active());
+        // A word typed in a second: not worth it.
+        let k = keys(3000, 4, 0.3, 0.4);
+        assert!(!ZoomTrack::build(typed(&k), 10_000, 2.0).is_active());
+    }
+
+    #[test]
+    fn clicks_spread_over_the_screen_do_not_zoom() {
+        let ev = [click(2000, 0.2, 0.2), click(3000, 0.8, 0.8), click(4000, 0.5, 0.2), click(5000, 0.8, 0.82)];
+        assert!(!ZoomTrack::build(clicks(&ev), 12_000, 2.0).is_active());
+    }
+
+    #[test]
+    fn zooms_keep_a_pause_and_stay_few() {
+        // Two typing bursts 2 s apart after the first zoom ends: one zoom.
+        let mut k = keys(1000, 8, 0.3, 0.3);
+        k.extend(keys(8000, 8, 0.7, 0.7));
+        let z = ZoomTrack::build(typed(&k), 15_000, 2.0);
+        assert!((z.at(1500.0).scale - 2.0).abs() < 1e-4);
+        assert_eq!(z.at(8500.0).scale, 1.0);
+        // A burst every 10 s: four zooms, none more within that minute.
+        let k: Vec<Focus> = (0..7).flat_map(|i| keys(1000 + i * 10_000, 8, 0.5, 0.5)).collect();
+        let z = ZoomTrack::build(typed(&k), 75_000, 2.0);
+        let zoomed: Vec<bool> = (0..7).map(|i| z.at((1500 + i * 10_000) as f64).scale > 1.5).collect();
+        assert_eq!(zoomed, [true, true, true, true, false, false, true]);
+    }
+
+    #[test]
+    fn typing_spread_wide_zooms_less_and_pans() {
+        let mut ev = keys(2000, 6, 0.2, 0.2);
+        ev.extend(keys(3500, 6, 0.8, 0.8));
+        ev.extend(keys(5000, 2, 0.8, 0.82));
+        let z = ZoomTrack::build(typed(&ev), 12_000, 2.0);
         // Too wide to fit: a gentle zoom that never goes out in between.
         for t in (2000..6500).step_by(50) {
             let s = z.at(t as f64).scale;
@@ -460,7 +531,7 @@ mod tests {
 
     #[test]
     fn the_mouse_stays_in_view() {
-        let ev = [click(2000, 0.5, 0.5), click(5000, 0.5, 0.5)];
+        let ev = [click(2000, 0.5, 0.5), click(2200, 0.5, 0.5), click(5000, 0.5, 0.5)];
         let moves: Vec<Focus> = (0..10).map(|i| click(2500 + i * 100, 0.5 + 0.045 * i as f32, 0.5)).collect();
         let z = ZoomTrack::build(Actions { clicks: &ev, moves: &moves, ..Actions::default() }, 8000, 2.0);
         // The mouse went right to 0.905: the view followed it.
@@ -483,20 +554,16 @@ mod tests {
     }
 
     #[test]
-    fn a_lone_click_left_at_once_is_navigation() {
+    fn a_lone_click_never_zooms_even_when_the_mouse_stays() {
         let ev = [click(2000, 0.5, 0.5)];
-        let moves = [click(2300, 0.7, 0.6), click(2500, 0.95, 0.9)];
-        let z = ZoomTrack::build(Actions { clicks: &ev, moves: &moves, ..Actions::default() }, 6000, 2.0);
-        assert!(!z.is_active());
-        // The same click with the mouse staying near it zooms.
         let near = [click(2300, 0.52, 0.5)];
         let z = ZoomTrack::build(Actions { clicks: &ev, moves: &near, ..Actions::default() }, 6000, 2.0);
-        assert!(z.is_active());
+        assert!(!z.is_active());
     }
 
     #[test]
     fn moving_on_ends_the_zoom_early() {
-        let ev = [click(2000, 0.5, 0.5), click(2500, 0.5, 0.5)];
+        let ev = [click(2000, 0.5, 0.5), click(2200, 0.5, 0.5), click(2500, 0.5, 0.5)];
         let moves = [click(3000, 0.95, 0.95)];
         let z = ZoomTrack::build(Actions { clicks: &ev, moves: &moves, ..Actions::default() }, 8000, 2.0);
         assert_eq!(z.at(3700.0).scale, 1.0);
@@ -518,7 +585,9 @@ mod tests {
 
     #[test]
     fn far_groups_zoom_twice() {
-        let z = ZoomTrack::build(clicks(&[click(1000, 0.5, 0.5), click(9000, 0.5, 0.5)]), 15_000, 2.5);
+        let mut k = keys(1000, 8, 0.5, 0.5);
+        k.extend(keys(9000, 8, 0.5, 0.5));
+        let z = ZoomTrack::build(typed(&k), 15_000, 2.5);
         assert!((z.at(1000.0).scale - 2.5).abs() < 1e-4);
         assert_eq!(z.at(5500.0).scale, 1.0);
         assert!((z.at(9000.0).scale - 2.5).abs() < 1e-4);
@@ -526,8 +595,9 @@ mod tests {
 
     #[test]
     fn view_stays_inside_the_frame() {
-        let ev = [click(500, 0.0, 1.0), click(4000, 1.0, 0.0)];
-        let z = ZoomTrack::build(clicks(&ev), 8000, 2.0);
+        let mut ev = keys(500, 8, 0.0, 1.0);
+        ev.extend(keys(4000, 8, 1.0, 0.0));
+        let z = ZoomTrack::build(typed(&ev), 8000, 2.0);
         for t in (0..8000).step_by(10) {
             let v = z.at(t as f64);
             let (x, y, w, h) = v.crop(1920, 1080);
@@ -539,8 +609,9 @@ mod tests {
 
     #[test]
     fn events_at_the_start_and_bad_values_are_fine() {
-        let ev = [click(0, 0.5, 0.5), click(100, f32::NAN, 0.5), click(50_000, 0.5, 0.5)];
-        let z = ZoomTrack::build(clicks(&ev), 3000, 2.0);
+        let mut ev = keys(0, 8, 0.5, 0.5);
+        ev.extend([click(100, f32::NAN, 0.5), click(50_000, 0.5, 0.5)]);
+        let z = ZoomTrack::build(typed(&ev), 3000, 2.0);
         assert!((z.at(0.0).scale - 2.0).abs() < 1e-4);
         assert_eq!(z.at(f64::NAN), View::FULL);
         assert_eq!(z.at(1e12), z.at(3000.0));

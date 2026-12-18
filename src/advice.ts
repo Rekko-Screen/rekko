@@ -68,6 +68,8 @@ export function needsMic(prefs: Prefs): string[] {
   if (p.subtitles) out.push("subtitles");
   if (p.removeSilences) out.push("silence removal");
   if (p.redo) out.push("redo last sentence");
+  if (p.cutFillers) out.push("cutting filler words");
+  if (p.autoChapters) out.push("chapters found by themselves");
   return out;
 }
 
