@@ -73,6 +73,12 @@ mod paint;
 mod smart_edit;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod speech;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod topics;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod moments;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod youtube;
 mod vocab;
 mod window_fit;
 #[cfg_attr(not(windows), allow(dead_code))]

@@ -292,9 +292,11 @@ fn run_inner(job: &Job, plan: &std::cell::RefCell<Plan>, progress: &mut Report) 
 
     // 3. Chapters (a text file; no editing needed for these alone).
     let marks: &[u64] = if fx.chapters { &job.log.chapters } else { &[] };
+    let mut chapter_list: Vec<(u64, String)> = Vec::new();
     let chapters = match &said {
         Some(w) if fx.auto_chapters => {
-            let found = crate::smart_edit::chapters(&w.concat(), marks, &timeline);
+            chapter_list = crate::smart_edit::chapter_list(&w.concat(), marks, &timeline, &vocab.terms);
+            let found = crate::smart_edit::chapter_text(&chapter_list);
             if found.is_none() && marks.is_empty() {
                 out.warnings.push("No chapters: the video is short or keeps to one subject.".into());
             }
