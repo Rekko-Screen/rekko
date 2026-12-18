@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Rekko",
-  "version": "0.15.0",
+  "version": "0.15.1",
   "identifier": "com.rekko.screenrecorder",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -14,10 +14,10 @@
       {
         "label": "main",
         "title": "Rekko",
-        "width": 700,
-        "height": 700,
+        "width": 1024,
+        "height": 576,
         "minWidth": 300,
-        "minHeight": 500,
+        "minHeight": 360,
         "maximizable": true,
         "resizable": true,
         "center": true
