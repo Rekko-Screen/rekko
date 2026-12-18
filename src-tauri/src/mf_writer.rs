@@ -435,6 +435,17 @@ impl Mp4Writer {
         }
     }
 
+    /// Creates a regular (not fragmented) file: for a file written in one go
+    /// from finished material, like an edited video, that needs no
+    /// conversion afterwards.
+    pub fn create_regular(path: &Path, cfg: &WriterConfig) -> Result<Self, String> {
+        mf_startup()?;
+        Self::create_inner(path, cfg, false).map_err(|e| {
+            let _ = std::fs::remove_file(path);
+            format!("couldn't start the video encoder: {e}")
+        })
+    }
+
     fn create_inner(path: &Path, cfg: &WriterConfig, fragmented: bool) -> windows::core::Result<Self> {
         unsafe {
             let mut attrs: Option<IMFAttributes> = None;

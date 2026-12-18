@@ -321,8 +321,12 @@ impl Downmix {
     }
 }
 
+/// What `transcribe` says when `stop` asked it to end.
+pub const STOPPED: &str = "Speech recognition was stopped.";
+
 /// Runs speech recognition in a separate copy of `exe`. `progress` gets 0 to
-/// 100.
+/// 100. The process is ended as soon as `stop` says so.
+#[allow(clippy::too_many_arguments)]
 pub fn transcribe(
     exe: &Path,
     audio: &Path,
@@ -330,6 +334,7 @@ pub fn transcribe(
     language: &str,
     hint: Option<&str>,
     translate: bool,
+    stop: &dyn Fn() -> bool,
     mut progress: impl FnMut(u32),
 ) -> Result<Vec<Said>, String> {
     if !cpu_supported() {
@@ -354,14 +359,41 @@ pub fn transcribe(
         cmd.creation_flags(CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS);
     }
     let mut child = cmd.spawn().map_err(|e| format!("Couldn't start speech recognition: {e}"))?;
+    // The progress lines come on their own thread, so a stop is seen at once
+    // even while the model works on a long stretch without a word.
+    let (tx, rx) = std::sync::mpsc::channel::<u32>();
     if let Some(stdout) = child.stdout.take() {
-        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-            if let Some(p) = line.strip_prefix("progress ").and_then(|v| v.trim().parse::<u32>().ok()) {
-                progress(p.min(100));
+        std::thread::spawn(move || {
+            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+                if let Some(p) = line.strip_prefix("progress ").and_then(|v| v.trim().parse::<u32>().ok()) {
+                    if tx.send(p.min(100)).is_err() {
+                        break;
+                    }
+                }
+            }
+        });
+    } else {
+        drop(tx);
+    }
+    let status = loop {
+        if stop() {
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = std::fs::remove_file(&out);
+            return Err(STOPPED.into());
+        }
+        match rx.recv_timeout(std::time::Duration::from_millis(100)) {
+            Ok(p) => progress(p),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                // The output closed: the process is ending.
+                if let Some(s) = child.try_wait().map_err(|e| format!("Speech recognition failed: {e}"))? {
+                    break s;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
             }
         }
-    }
-    let status = child.wait().map_err(|e| format!("Speech recognition failed: {e}"))?;
+    };
     let text = std::fs::read_to_string(&out);
     let _ = std::fs::remove_file(&out);
     match (status.success(), text) {

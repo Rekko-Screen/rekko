@@ -135,6 +135,10 @@ fn save_png(bgra: &[u8], width: u32, height: u32, dir: &str) -> Result<Shot, Str
     std::fs::write(&path, &png).map_err(|e| format!("Couldn't save the screenshot: {e}"))?;
     let size_bytes = png.len() as u64;
     log::info!("screenshot saved: {} ({width}x{height}, {size_bytes} bytes)", path.display());
+    // Ready to paste: the picture, the file, or its path in a text box.
+    if let Err(e) = crate::clipboard::copy_screenshot(&path.to_string_lossy(), bgra, width, height, &png) {
+        log::warn!("screenshot not copied: {e}");
+    }
     Ok(Shot { path: path.to_string_lossy().into_owned(), width, height, size_bytes })
 }
 

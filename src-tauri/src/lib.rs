@@ -11,6 +11,8 @@ mod camera_bubble;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod camera_hub;
 #[cfg(windows)]
+mod clipboard;
+#[cfg(windows)]
 mod countdown_overlay;
 #[cfg(windows)]
 mod draw_overlay;
@@ -568,11 +570,24 @@ fn queue_edit(app: &AppHandle, finished: &mut Finished) {
                     post::STOP_JOB.store(false, Ordering::SeqCst);
                     *running = Some(path.clone());
                 }
-                let mut last = (String::new(), u32::MAX);
-                let r = post::run(job, |label, percent| {
-                    if last.0 != label || last.1 != percent {
-                        last = (label.to_string(), percent);
-                        let _ = app.emit("post-progress", PostProgress { path: &path, label, percent });
+                let mut last = (String::new(), String::new(), u32::MAX);
+                let mut left = TimeLeft::new();
+                let r = post::run(job, |p| {
+                    if last.0 != p.label || last.1 != p.detail || last.2 != p.percent {
+                        last = (p.label.to_string(), p.detail.to_string(), p.percent);
+                        let _ = app.emit(
+                            "post-progress",
+                            PostProgress {
+                                path: &path,
+                                label: p.label,
+                                percent: p.percent,
+                                detail: p.detail,
+                                steps: p.steps,
+                                step: p.step,
+                                step_percent: p.step_percent,
+                                seconds_left: left.at(p.percent),
+                            },
+                        );
                     }
                 });
                 *EDIT_RUNNING.lock() = None;
@@ -597,10 +612,51 @@ fn queue_edit(app: &AppHandle, finished: &mut Finished) {
 
 #[cfg(windows)]
 #[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
 struct PostProgress<'a> {
     path: &'a str,
     label: &'a str,
     percent: u32,
+    detail: &'a str,
+    steps: &'a [String],
+    step: usize,
+    step_percent: u32,
+    /// Time left, once there is enough progress to tell.
+    seconds_left: Option<u64>,
+}
+
+/// Time left in an editing, from how fast it has gone so far, smoothed so
+/// it doesn't jump with each step.
+#[cfg_attr(not(windows), allow(dead_code))]
+struct TimeLeft {
+    start: std::time::Instant,
+    smooth: Option<f64>,
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+impl TimeLeft {
+    fn new() -> Self {
+        TimeLeft { start: std::time::Instant::now(), smooth: None }
+    }
+
+    fn at(&mut self, percent: u32) -> Option<u64> {
+        Self::estimate(&mut self.smooth, self.start.elapsed().as_secs_f64(), percent)
+    }
+
+    /// `elapsed` seconds for `percent`: None until 3 % and 3 s have passed.
+    fn estimate(smooth: &mut Option<f64>, elapsed: f64, percent: u32) -> Option<u64> {
+        if percent < 3 || elapsed < 3.0 {
+            return None;
+        }
+        let p = percent.min(100) as f64;
+        let raw = elapsed * (100.0 - p) / p;
+        let s = match *smooth {
+            Some(old) => 0.7 * old + 0.3 * raw,
+            None => raw,
+        };
+        *smooth = Some(s);
+        Some(s.round().max(0.0) as u64)
+    }
 }
 
 #[cfg(windows)]

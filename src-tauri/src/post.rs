@@ -91,14 +91,64 @@ fn file_size(p: &Path) -> u64 {
     std::fs::metadata(p).map(|m| m.len()).unwrap_or(0)
 }
 
-/// Runs the editing. `progress` gets a short label and 0 to 100.
-pub fn run(job: Job, mut progress: impl FnMut(&str, u32)) -> Result<Edited, String> {
+/// Where an editing stands.
+#[derive(Clone, Copy, Debug)]
+pub struct Progress<'a> {
+    /// The step being done, like "Writing subtitles".
+    pub label: &'a str,
+    /// What part of the step, like "Intro" (may be empty).
+    pub detail: &'a str,
+    /// The steps planned for this video, in order.
+    pub steps: &'a [String],
+    /// Index of `label` in `steps`.
+    pub step: usize,
+    /// 0 to 100 within the step.
+    pub step_percent: u32,
+    /// 0 to 100 for the whole editing.
+    pub percent: u32,
+}
+
+/// The steps of an editing and the part of the whole (percent from, to)
+/// each one takes.
+#[derive(Default)]
+struct Plan(Vec<(String, u32, u32)>);
+
+impl Plan {
+    fn names(&self) -> Vec<String> {
+        self.0.iter().map(|s| s.0.clone()).collect()
+    }
+
+    /// The step called `label` and how far into it `percent` (of the whole) is.
+    fn place(&self, label: &str, percent: u32) -> (usize, u32) {
+        match self.0.iter().position(|s| s.0 == label) {
+            Some(i) => {
+                let (_, from, to) = self.0[i];
+                let within = if to > from { (percent.clamp(from, to) - from) * 100 / (to - from) } else { 100 };
+                (i, within)
+            }
+            None => (0, percent),
+        }
+    }
+}
+
+/// Runs the editing. `progress` hears each step, how far it is and how far
+/// the whole editing is.
+pub fn run(job: Job, mut progress: impl FnMut(&Progress)) -> Result<Edited, String> {
     crate::recorder::ensure_com();
     mf_writer::mf_startup()?;
     below_normal_priority();
     CANCEL.store(false, Ordering::Relaxed);
     BUSY.store(true, Ordering::Relaxed);
-    let r = run_inner(&job, &mut progress);
+    let plan = std::cell::RefCell::new(Plan::default());
+    let mut names: Vec<String> = Vec::new();
+    let r = run_inner(&job, &plan, &mut |label, detail, percent| {
+        let plan = plan.borrow();
+        if names.len() != plan.0.len() {
+            names = plan.names();
+        }
+        let (step, step_percent) = plan.place(label, percent);
+        progress(&Progress { label, detail, steps: &names, step, step_percent, percent: percent.min(100) });
+    });
     BUSY.store(false, Ordering::Relaxed);
     if let Err(e) = &r {
         log::warn!("editing {} failed: {e}", job.path.display());
@@ -112,18 +162,52 @@ fn below_normal_priority() {
     let _ = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL) };
 }
 
-fn run_inner(job: &Job, progress: &mut dyn FnMut(&str, u32)) -> Result<Edited, String> {
+type Report<'a> = dyn FnMut(&str, &str, u32) + 'a;
+
+fn run_inner(job: &Job, plan: &std::cell::RefCell<Plan>, progress: &mut Report) -> Result<Edited, String> {
     let fx = &job.effects;
     let mut out = Edited { path: job.path.to_string_lossy().into_owned(), ..Default::default() };
     let dur = job.duration_ms.max(1);
+    let wants_cuts = fx.remove_silences || (fx.redo && !job.log.redos.is_empty());
+    let edits = fx.needs_edit(&job.log) && job.config.video;
+    // English is heard again (translated) for the subtitles written into the
+    // video or for an English file.
+    let burns_english = edits && fx.subtitles && fx.translates();
+    let needs_english = burns_english || (fx.file_english() && !fx.speaks_english());
+    let original = fx.auto_chapters
+        || (edits && (fx.cut_fillers || (fx.subtitles && !fx.translates())))
+        || fx.file_spoken()
+        || (fx.file_english() && fx.speaks_english());
+    let listen_task = if fx.listens_first() { "Listening" } else { "Writing subtitles" };
+    let listen_span = if needs_english { 20 } else { 30 };
+
+    // The steps, so the person sees what comes and how far each one is.
+    {
+        let mut steps = Vec::new();
+        if (wants_cuts || fx.has_outro()) && job.config.audio {
+            steps.push(("Finding silences".to_string(), 0, 10));
+        }
+        let mut at = 10;
+        if original {
+            steps.push((listen_task.to_string(), at, at + listen_span));
+            at += listen_span;
+        }
+        if needs_english {
+            steps.push(("Translating subtitles".to_string(), at, at + 25));
+            at += 25;
+        }
+        if edits {
+            steps.push(("Editing the video".to_string(), at, 100));
+        }
+        *plan.borrow_mut() = Plan(steps);
+    }
 
     // 1. What to keep.
-    let wants_cuts = fx.remove_silences || (fx.redo && !job.log.redos.is_empty());
     let mut env = Vec::new();
     let mut has_audio = job.config.audio;
     // The outro waits for the last word, so the sound is read for it too.
     if (wants_cuts || fx.has_outro()) && has_audio {
-        progress("Finding silences", 0);
+        progress("Finding silences", "", 0);
         let mut e = Envelope::new();
         let mut last = 0;
         has_audio = mf_reader::for_each_audio(&job.path, |pos, pcm| {
@@ -132,7 +216,7 @@ fn run_inner(job: &Job, progress: &mut dyn FnMut(&str, u32)) -> Result<Edited, S
             let pct = (pos * 1000 / AUDIO_RATE as u64 * 100 / dur).min(100) as u32;
             if pct != last {
                 last = pct;
-                progress("Finding silences", pct / 10);
+                progress("Finding silences", "", pct / 10);
             }
             Ok(())
         })?;
@@ -176,7 +260,6 @@ fn run_inner(job: &Job, progress: &mut dyn FnMut(&str, u32)) -> Result<Edited, S
         timeline
     };
     let mut timeline = build(&cuts, &mut out.warnings);
-    let edits = fx.needs_edit(&job.log) && job.config.video;
     cancelled()?;
 
     // 2. What was said, in recording time. The "um"s and the chapters need
@@ -184,18 +267,9 @@ fn run_inner(job: &Job, progress: &mut dyn FnMut(&str, u32)) -> Result<Edited, S
     let vocab = crate::vocab::Vocab::parse(&fx.subtitle_words);
     let mut at = 10;
     let mut said: Option<Vec<Vec<edit_plan::Timed>>> = None;
-    // English is heard again (translated) for the subtitles written into the
-    // video or for an English file.
-    let burns_english = edits && fx.subtitles && fx.translates();
-    let needs_english = burns_english || (fx.file_english() && !fx.speaks_english());
-    let original = fx.auto_chapters
-        || (edits && (fx.cut_fillers || (fx.subtitles && !fx.translates())))
-        || fx.file_spoken()
-        || (fx.file_english() && fx.speaks_english());
     if original {
-        let task = if fx.listens_first() { "Listening" } else { "Writing subtitles" };
-        let span = if needs_english { 20 } else { 30 };
-        match listen(job, &timeline, &vocab, false, fx.cut_fillers, &mut |p| progress(task, at + p * span / 100)) {
+        let (task, span) = (listen_task, listen_span);
+        match listen(job, &timeline, &vocab, false, fx.cut_fillers, &mut |p, d| progress(task, d, at + p * span / 100)) {
             Ok(w) => said = Some(w),
             Err(e) if e == CANCELLED => return Err(e),
             Err(e) => out.warnings.push(e),
@@ -241,7 +315,7 @@ fn run_inner(job: &Job, progress: &mut dyn FnMut(&str, u32)) -> Result<Edited, S
     let mut english = None;
     if needs_english {
         cancelled()?;
-        let r = listen(job, &timeline, &vocab, true, false, &mut |p| progress("Translating subtitles", at + p * 25 / 100));
+        let r = listen(job, &timeline, &vocab, true, false, &mut |p, d| progress("Translating subtitles", d, at + p * 25 / 100));
         at += 25;
         match r {
             Ok(w) => english = Some(w),
@@ -307,8 +381,8 @@ fn run_inner(job: &Job, progress: &mut dyn FnMut(&str, u32)) -> Result<Edited, S
     cancelled()?;
 
     // 7. The video (and the Short).
-    let rendered = render(job, &timeline, &cues, &mut out.warnings, &mut |p| {
-        progress("Editing the video", at + p * (100 - at) / 100)
+    let rendered = render(job, &timeline, &cues, &mut out.warnings, &mut |p, d| {
+        progress("Editing the video", d, at + p * (100 - at) / 100)
     })?;
     out.edited = true;
     out.path = rendered.path.to_string_lossy().into_owned();
@@ -351,7 +425,7 @@ fn listen(
     vocab: &crate::vocab::Vocab,
     translate: bool,
     fillers: bool,
-    progress: &mut dyn FnMut(u32),
+    progress: &mut dyn FnMut(u32, &str),
 ) -> Result<Vec<Vec<edit_plan::Timed>>, String> {
     let what = if job.effects.subtitles || job.effects.writes_subtitle_files() { "No subtitles" } else { "Nothing was heard" };
     let model = speech::model_path(&job.data_dir);
@@ -379,7 +453,7 @@ fn listen(
             mono.push(&piece);
             src += n;
             done += n / PER_MS;
-            progress((done * 10 / kept) as u32);
+            progress((done * 10 / kept) as u32, "Reading the sound");
         }
     }
     let file = std::env::temp_dir().join(format!("rekko-speech-{}-{}.f32", std::process::id(), chrono::Utc::now().timestamp_millis()));
@@ -394,10 +468,12 @@ fn listen(
         (Some(f), None) => Some(f.to_string()),
         (None, v) => v,
     };
-    let said = speech::transcribe(&job.exe, &file, &model, language, hint.as_deref(), translate, |p| progress(10 + p * 90 / 100));
+    let said = speech::transcribe(&job.exe, &file, &model, language, hint.as_deref(), translate, &|| cancelled().is_err(), |p| {
+        progress(10 + p * 90 / 100, if p == 0 { "Loading the speech model" } else { "Hearing the words" })
+    });
     let _ = std::fs::remove_file(&file);
-    let said = said.map_err(|e| format!("{what}: {e}"))?;
     cancelled()?;
+    let said = said.map_err(|e| format!("{what}: {e}"))?;
     let at = |t: u64| timeline.kept_to_source(t.min(kept));
     Ok(said
         .into_iter()
@@ -534,7 +610,8 @@ struct Output {
 impl Output {
     fn create(tmp: PathBuf, cfg: &WriterConfig) -> Result<Self, String> {
         let _ = std::fs::remove_file(&tmp);
-        Ok(Output { writer: Some(Mp4Writer::create(&tmp, cfg)?), tmp })
+        // Written in one go, so a regular file: nothing to convert at the end.
+        Ok(Output { writer: Some(Mp4Writer::create_regular(&tmp, cfg)?), tmp })
     }
 
     fn writer(&mut self) -> &mut Mp4Writer {
@@ -669,7 +746,7 @@ fn render(
     timeline: &Timeline,
     cues: &[Cue],
     warnings: &mut Vec<String>,
-    progress: &mut dyn FnMut(u32),
+    progress: &mut dyn FnMut(u32, &str),
 ) -> Result<Rendered, String> {
     let fx = &job.effects;
     let cfg = job.config;
@@ -780,6 +857,7 @@ fn render(
     let count = (total_ms * fps).div_ceil(1000).max(1);
     let frame_hns = |i: u64| (i as i128 * HNS_PER_SEC as i128 / fps as i128) as i64;
     let mut last_pct = u32::MAX;
+    let mut last_part = "";
 
     let frame_ms = 1000.0 / fps as f64;
     let (mut fade_main, mut fade_short) = (Fade::default(), Fade::default());
@@ -913,9 +991,17 @@ fn render(
         }
 
         let pct = (i * 100 / count) as u32;
-        if pct != last_pct {
+        let part = match at {
+            At::Intro(_) => "Intro",
+            At::Outro(_) => "Outro",
+            At::Source(_) if dim > 0.0 => "Ending",
+            At::Source(_) if short.is_some() => "Recording and the Short",
+            At::Source(_) => "Recording",
+        };
+        if pct != last_pct || part != last_part {
             last_pct = pct;
-            progress(pct);
+            last_part = part;
+            progress(pct, part);
         }
     }
     if has_audio {
@@ -1189,7 +1275,11 @@ mod windows_tests {
             ..Effects::default()
         };
         let mut steps = Vec::new();
-        let out = run(job(&path, config, log, effects, &dir), |label, pct| steps.push((label.to_string(), pct))).unwrap();
+        let out = run(job(&path, config, log, effects, &dir), |p| {
+            assert!(p.step < p.steps.len() && p.steps[p.step] == p.label && p.step_percent <= 100, "{p:?}");
+            steps.push((p.label.to_string(), p.percent))
+        })
+        .unwrap();
 
         assert!(out.edited, "{out:?}");
         assert!(out.warnings.is_empty(), "{:?}", out.warnings);
@@ -1229,6 +1319,22 @@ mod windows_tests {
     }
 
     #[test]
+    fn converting_a_recording_keeps_all_of_it() {
+        // A recording is written as fragmented MP4 and made regular when it
+        // stops: the copy must keep every second, sound and pictures.
+        let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = temp_dir("convert");
+        let path = dir.join("Take.mp4");
+        let config = record(&path, 18, |t| !(3.0..12.0).contains(&t));
+        let before = mf_writer::duration_ms(&path).unwrap();
+        crate::recorder::convert_to_regular(&path).unwrap();
+        let after = mf_writer::duration_ms(&path).unwrap();
+        let what = streams(&path, (config.width as usize, config.height as usize));
+        assert!(before.abs_diff(18_000) < 200 && after.abs_diff(before) < 200, "{before} ms, then {after} ms ({what})");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn stopping_keeps_the_recording_as_it_was() {
         let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         let dir = temp_dir("cancel");
@@ -1238,8 +1344,8 @@ mod windows_tests {
         let effects = Effects { auto_zoom: true, short_export: true, ..Effects::default() };
         let mut log = EventLog::default();
         log.click(500, 0.5, 0.5, false);
-        let r = run(job(&path, config, log, effects, &dir), |_, pct| {
-            if pct >= 20 {
+        let r = run(job(&path, config, log, effects, &dir), |p| {
+            if p.percent >= 20 {
                 CANCEL.store(true, Ordering::Relaxed);
             }
         });
