@@ -11,6 +11,8 @@ mod camera_bubble;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod camera_hub;
 #[cfg(windows)]
+mod clipboard;
+#[cfg(windows)]
 mod countdown_overlay;
 #[cfg(windows)]
 mod draw_overlay;
@@ -49,6 +51,8 @@ mod snip_overlay;
 mod update;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod blur;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod cards;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod compose;
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -342,6 +346,35 @@ fn on_hotkey(app: &AppHandle, action: Action) {
     }
 }
 
+/// A picture of the intro or outro card as Settings has it, for the live
+/// preview: a PNG data URL, or None when that card has nothing to show.
+#[tauri::command]
+async fn card_preview(effects: effects::Effects, outro: bool) -> Result<Option<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let (w, h) = (640usize, 360usize);
+        let logo = match effects.intro_logo.trim() {
+            "" => None,
+            p => compose::load_logo(std::path::Path::new(p)).ok(),
+        };
+        let fonts = text::Fonts::system();
+        let Some(rgb) = cards::preview(&effects, outro, logo.as_ref(), w, h, fonts.as_deref()) else {
+            return Ok(None);
+        };
+        let mut png = Vec::new();
+        image::ImageEncoder::write_image(
+            image::codecs::png::PngEncoder::new(&mut png),
+            &rgb,
+            w as u32,
+            h as u32,
+            image::ExtendedColorType::Rgb8,
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(Some(format!("data:image/png;base64,{}", cards::base64(&png))))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 /// Makes the 16:9 main window smaller, same ratio, on a screen too small for it.
 fn fit_main_window(app: &AppHandle) {
     let Some(win) = app.get_webview_window("main") else { return };
@@ -537,11 +570,24 @@ fn queue_edit(app: &AppHandle, finished: &mut Finished) {
                     post::STOP_JOB.store(false, Ordering::SeqCst);
                     *running = Some(path.clone());
                 }
-                let mut last = (String::new(), u32::MAX);
-                let r = post::run(job, |label, percent| {
-                    if last.0 != label || last.1 != percent {
-                        last = (label.to_string(), percent);
-                        let _ = app.emit("post-progress", PostProgress { path: &path, label, percent });
+                let mut last = (String::new(), String::new(), u32::MAX);
+                let mut left = TimeLeft::new();
+                let r = post::run(job, |p| {
+                    if last.0 != p.label || last.1 != p.detail || last.2 != p.percent {
+                        last = (p.label.to_string(), p.detail.to_string(), p.percent);
+                        let _ = app.emit(
+                            "post-progress",
+                            PostProgress {
+                                path: &path,
+                                label: p.label,
+                                percent: p.percent,
+                                detail: p.detail,
+                                steps: p.steps,
+                                step: p.step,
+                                step_percent: p.step_percent,
+                                seconds_left: left.at(p.percent),
+                            },
+                        );
                     }
                 });
                 *EDIT_RUNNING.lock() = None;
@@ -566,10 +612,51 @@ fn queue_edit(app: &AppHandle, finished: &mut Finished) {
 
 #[cfg(windows)]
 #[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
 struct PostProgress<'a> {
     path: &'a str,
     label: &'a str,
     percent: u32,
+    detail: &'a str,
+    steps: &'a [String],
+    step: usize,
+    step_percent: u32,
+    /// Time left, once there is enough progress to tell.
+    seconds_left: Option<u64>,
+}
+
+/// Time left in an editing, from how fast it has gone so far, smoothed so
+/// it doesn't jump with each step.
+#[cfg_attr(not(windows), allow(dead_code))]
+struct TimeLeft {
+    start: std::time::Instant,
+    smooth: Option<f64>,
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+impl TimeLeft {
+    fn new() -> Self {
+        TimeLeft { start: std::time::Instant::now(), smooth: None }
+    }
+
+    fn at(&mut self, percent: u32) -> Option<u64> {
+        Self::estimate(&mut self.smooth, self.start.elapsed().as_secs_f64(), percent)
+    }
+
+    /// `elapsed` seconds for `percent`: None until 3 % and 3 s have passed.
+    fn estimate(smooth: &mut Option<f64>, elapsed: f64, percent: u32) -> Option<u64> {
+        if percent < 3 || elapsed < 3.0 {
+            return None;
+        }
+        let p = percent.min(100) as f64;
+        let raw = elapsed * (100.0 - p) / p;
+        let s = match *smooth {
+            Some(old) => 0.7 * old + 0.3 * raw,
+            None => raw,
+        };
+        *smooth = Some(s);
+        Some(s.round().max(0.0) as u64)
+    }
 }
 
 #[cfg(windows)]
@@ -967,6 +1054,7 @@ pub fn run() {
         reveal_path,
         open_log_folder,
         set_exclude_from_capture,
+        card_preview,
     ]);
     #[cfg(not(windows))]
     let builder = builder.invoke_handler(tauri::generate_handler![
@@ -985,6 +1073,7 @@ pub fn run() {
         reveal_path,
         open_log_folder,
         set_exclude_from_capture,
+        card_preview,
     ]);
 
     builder

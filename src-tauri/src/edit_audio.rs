@@ -1,5 +1,5 @@
 //! The sound of an edited recording: the kept parts of the recording, with
-//! short fades at each cut, and silence under the intro and outro.
+//! short fades at each cut, and silence (or music) under the intro and outro.
 //! Platform independent: the recording's sound comes from a `Pieces` source
 //! (Media Foundation on Windows, anything in tests).
 
@@ -96,6 +96,35 @@ impl<P: Pieces> AudioCursor<P> {
     }
 }
 
+/// Music under the intro and the outro: it starts with each card and
+/// fades out before the card ends.
+pub struct Music {
+    /// 48 kHz stereo, from the start of the music file.
+    pub pcm: Vec<i16>,
+    /// 0 to 1.
+    pub gain: f32,
+}
+
+/// How long the music fades in on the outro, and out at the end of a card.
+const MUSIC_IN_MS: f64 = 600.0;
+const INTRO_MUSIC_OUT_MS: f64 = 700.0;
+const OUTRO_MUSIC_OUT_MS: f64 = 1500.0;
+
+impl Music {
+    /// The music's level `t` ms into a card of `len` ms.
+    fn level(&self, t: f64, len: f64, outro: bool) -> f32 {
+        let fade_in = if outro { MUSIC_IN_MS } else { 30.0 };
+        let fade_out = if outro { OUTRO_MUSIC_OUT_MS } else { INTRO_MUSIC_OUT_MS }.min(len / 2.0).max(1.0);
+        let k = (t / fade_in).min((len - t) / fade_out).clamp(0.0, 1.0);
+        self.gain * (k * k) as f32
+    }
+
+    /// Sample `frame` (one channel) of the music; silence after its end.
+    fn sample(&self, frame: u64, ch: usize) -> i16 {
+        self.pcm.get(frame as usize * CH + ch).copied().unwrap_or(0)
+    }
+}
+
 /// Writes the edited sound in order.
 pub struct AudioOut<'a, P> {
     timeline: &'a Timeline,
@@ -103,11 +132,49 @@ pub struct AudioOut<'a, P> {
     /// Frames handed out so far.
     pos: u64,
     piece: Vec<i16>,
+    music: Option<Music>,
 }
 
 impl<'a, P: Pieces> AudioOut<'a, P> {
     pub fn new(timeline: &'a Timeline, cursor: AudioCursor<P>) -> Self {
-        AudioOut { timeline, cursor, pos: 0, piece: Vec::new() }
+        AudioOut { timeline, cursor, pos: 0, piece: Vec::new(), music: None }
+    }
+
+    /// Plays `music` under the intro and the outro.
+    pub fn with_music(mut self, music: Option<Music>) -> Self {
+        self.music = music.filter(|m| !m.pcm.is_empty() && m.gain > 0.0);
+        self
+    }
+
+    /// Silence, or the music if a card is playing, for output frames
+    /// `from..to`.
+    fn between(&self, from: u64, to: u64, out: &mut Vec<u8>) {
+        let t = self.timeline;
+        let intro_end = t.intro_ms * PER_MS;
+        let outro_start = (t.output_ms() - t.outro_ms) * PER_MS;
+        let Some(music) = self.music.as_ref() else {
+            out.extend(std::iter::repeat_n(0u8, (to - from) as usize * CH * 2));
+            return;
+        };
+        for f in from..to {
+            let card = if f < intro_end {
+                Some((f, t.intro_ms as f64, false))
+            } else if t.outro_ms > 0 && f >= outro_start {
+                Some((f - outro_start, t.outro_ms as f64, true))
+            } else {
+                None
+            };
+            for c in 0..CH {
+                let v = match card {
+                    Some((at, len, outro)) => {
+                        let g = music.level(at as f64 / PER_MS as f64, len, outro);
+                        (music.sample(at, c) as f32 * g).round() as i16
+                    }
+                    None => 0,
+                };
+                out.extend_from_slice(&v.to_le_bytes());
+            }
+        }
     }
 
     /// Frames in the whole edited video.
@@ -148,9 +215,10 @@ impl<'a, P: Pieces> AudioOut<'a, P> {
                     self.pos += n;
                 }
                 None => {
-                    // Intro, held last picture, outro: silence up to the next kept part.
+                    // Intro, held last picture, outro: silence (or the cards'
+                    // music) up to the next kept part.
                     let next = keeps.get(i).map_or(until, |k| k.out_start * PER_MS).min(until).max(p + 1);
-                    out.extend(std::iter::repeat_n(0u8, (next - p) as usize * CH * 2));
+                    self.between(p, next, out);
                     self.pos = next;
                 }
             }
@@ -275,5 +343,28 @@ mod tests {
         // The recording ends while dimming: it fades out, then silence.
         assert!(s[((4_000 * PER_MS) as usize - 1) * CH].abs() < 100);
         assert_eq!(at(5_000), 0);
+    }
+
+    #[test]
+    fn music_plays_under_the_cards_only() {
+        // 4 s recording, 1 s intro, 2 s outro, music of a constant level.
+        let t = Timeline::new(4000, &[], 1000, 2000);
+        let music = Music { pcm: vec![10_000i16; RATE as usize * 3 * CH], gain: 0.5 };
+        let mut out = AudioOut::new(&t, AudioCursor::new(Some(ramp(4)))).with_music(Some(music));
+        let mut bytes = Vec::new();
+        out.until(out.total(), &mut bytes).unwrap();
+        let left: Vec<i16> = bytes.chunks_exact(4).map(|b| i16::from_le_bytes([b[0], b[1]])).collect();
+        let at = |ms: u64| left[(ms * PER_MS) as usize];
+        assert_eq!(at(0), 0, "starts from silence");
+        assert_eq!(at(200), 5000, "intro music at half level");
+        assert!(at(900) < 5000 && at(900) > 0, "fading out before the video");
+        assert_eq!(at(1500), (500 * PER_MS % 30000) as i16, "the recording itself");
+        assert!(at(5100) > 0 && at(5100) < 5000, "fading in on the outro");
+        assert_eq!(at(5800), 5000);
+        assert!(at(6900) < 1000, "fading out at the end");
+        // Without music the cards are silent.
+        let mut out = AudioOut::new(&t, AudioCursor::new(Some(ramp(4))));
+        out.until(out.total(), &mut bytes).unwrap();
+        assert!(bytes[..(1000 * PER_MS) as usize * 4].iter().all(|&b| b == 0));
     }
 }

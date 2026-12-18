@@ -39,10 +39,48 @@ pub struct Effects {
     pub cut_fillers: bool,
     /// A chapter list found from what was said (Wizard mode).
     pub auto_chapters: bool,
+    /// Subtitle files (.srt) saved next to the video, whether or not the
+    /// subtitles are written into it (Wizard mode).
+    pub subtitle_files: bool,
+    /// A file in the language spoken.
+    pub subtitle_file_spoken: bool,
+    /// A file in English (translated unless English is spoken).
+    pub subtitle_file_english: bool,
+    /// A card before the video: title, name and logo.
     pub intro: bool,
+    /// The video's title on the intro (optional).
+    pub intro_title: String,
+    /// Name or channel, on both cards.
     pub intro_name: String,
     /// Path of a PNG or JPEG logo, empty for none.
     pub intro_logo: String,
+    /// Intro length; 0 for the usual 3 s.
+    pub intro_ms: u64,
+    /// A card after the last word.
+    pub outro: bool,
+    /// What the outro says; empty for "Thanks for watching".
+    pub outro_text: String,
+    /// Outro length; 0 for the usual 4 s.
+    pub outro_ms: u64,
+    /// A 20 s outro with the text on the left, for YouTube's end screen.
+    pub end_screen: bool,
+    /// A Subscribe button on the outro.
+    pub subscribe: bool,
+    /// "minimal", "bold", "gradient" or "video".
+    pub card_look: String,
+    /// "fade", "rise", "zoom", "slide" or "type".
+    pub card_motion: String,
+    /// Background and accent colours, like "#121214".
+    pub card_color: String,
+    pub card_accent: String,
+    /// "small", "medium" or "large".
+    pub logo_size: String,
+    /// "above" or "left".
+    pub logo_place: String,
+    /// Path of a music file played under both cards, empty for none.
+    pub card_music: String,
+    /// 0 to 100.
+    pub music_volume: u32,
     /// A vertical 9:16 copy for Shorts, Reels and TikTok.
     pub short_export: bool,
 }
@@ -72,9 +110,46 @@ impl Effects {
         self.keystrokes && self.reframes()
     }
 
-    /// An intro and outro card with something on it.
+    /// An intro card with something on it.
     pub fn has_intro(&self) -> bool {
-        self.intro && (!self.intro_name.trim().is_empty() || !self.intro_logo.trim().is_empty())
+        self.intro
+            && (!self.intro_title.trim().is_empty() || !self.intro_name.trim().is_empty() || !self.intro_logo.trim().is_empty())
+    }
+
+    /// An outro card (it always says something).
+    pub fn has_outro(&self) -> bool {
+        self.outro
+    }
+
+    pub fn has_cards(&self) -> bool {
+        self.has_intro() || self.has_outro()
+    }
+
+    /// How long the intro lasts in the video (0 without one).
+    pub fn intro_len_ms(&self) -> u64 {
+        if !self.has_intro() {
+            return 0;
+        }
+        let ms = if self.intro_ms == 0 { crate::cards::INTRO_MS } else { self.intro_ms };
+        ms.clamp(crate::cards::INTRO_MIN_MS, crate::cards::INTRO_MAX_MS)
+    }
+
+    /// How long the outro lasts in the video (0 without one).
+    pub fn outro_len_ms(&self) -> u64 {
+        if !self.has_outro() {
+            0
+        } else if self.end_screen {
+            crate::cards::END_SCREEN_MS
+        } else {
+            let ms = if self.outro_ms == 0 { crate::cards::OUTRO_MS } else { self.outro_ms };
+            ms.clamp(crate::cards::OUTRO_MIN_MS, crate::cards::OUTRO_MAX_MS)
+        }
+    }
+
+    /// Music under the cards, at 0 to 1.
+    pub fn music(&self) -> Option<(&str, f32)> {
+        let path = self.card_music.trim();
+        (self.has_cards() && !path.is_empty() && self.music_volume > 0).then(|| (path, self.music_volume.min(100) as f32 / 100.0))
     }
 
     /// Mouse, clicks and keys must be watched during the recording.
@@ -94,7 +169,7 @@ impl Effects {
             || self.remove_silences
             || self.subtitles
             || self.cut_fillers
-            || self.has_intro()
+            || self.has_cards()
             || self.short_export
             || self.keys_in_edit()
             || (self.redo && !log.redos.is_empty())
@@ -102,7 +177,26 @@ impl Effects {
 
     /// Something to do after the recording, even if only a chapter list.
     pub fn needs_post(&self, log: &EventLog) -> bool {
-        self.needs_edit(log) || (self.chapters && !log.chapters.is_empty()) || self.auto_chapters
+        self.needs_edit(log) || (self.chapters && !log.chapters.is_empty()) || self.auto_chapters || self.writes_subtitle_files()
+    }
+
+    /// A subtitle file in the language spoken is saved.
+    pub fn file_spoken(&self) -> bool {
+        self.subtitle_files && self.subtitle_file_spoken
+    }
+
+    /// A subtitle file in English is saved.
+    pub fn file_english(&self) -> bool {
+        self.subtitle_files && self.subtitle_file_english
+    }
+
+    pub fn writes_subtitle_files(&self) -> bool {
+        self.file_spoken() || self.file_english()
+    }
+
+    /// English is spoken (as set), so the English file needs no translation.
+    pub fn speaks_english(&self) -> bool {
+        self.language() == "en"
     }
 
     /// What was said is needed before the cuts are final: the "um"s and
@@ -143,6 +237,18 @@ mod tests {
     }
 
     #[test]
+    fn subtitle_files_need_a_pass_but_no_edit() {
+        let log = EventLog::default();
+        let mut e = Effects { subtitle_files: true, ..Default::default() };
+        assert!(!e.writes_subtitle_files() && !e.needs_post(&log), "no language picked");
+        e.subtitle_file_english = true;
+        assert!(e.file_english() && !e.file_spoken());
+        assert!(e.needs_post(&log) && !e.needs_edit(&log), "the video stays as recorded");
+        e.subtitle_files = false;
+        assert!(!e.writes_subtitle_files(), "the main switch turns both off");
+    }
+
+    #[test]
     fn what_needs_a_pass_afterwards() {
         let mut log = EventLog::default();
         let mut e = Effects { cursor_highlight: true, drawing: true, layouts: true, ..Default::default() };
@@ -159,6 +265,8 @@ mod tests {
         assert!(!i.has_intro());
         let i = Effects { intro: true, intro_logo: "C:\\logo.png".into(), ..Default::default() };
         assert!(i.has_intro());
+        let i = Effects { intro: true, intro_title: "Deploy".into(), ..Default::default() };
+        assert!(i.has_intro() && !i.has_outro());
         let w = Effects { auto_chapters: true, ..Default::default() };
         assert!(w.needs_post(&EventLog::default()) && !w.needs_edit(&EventLog::default()) && w.listens_first());
         let w = Effects { cut_fillers: true, ..Default::default() };
@@ -180,5 +288,31 @@ mod tests {
         let e: Effects = serde_json::from_str(r#"{"subtitleLanguage": "en", "subtitleTarget": "en"}"#).unwrap();
         assert!(!e.translates());
         assert_eq!(e.zoom(), ZOOM_MIN);
+    }
+
+    #[test]
+    fn card_lengths_and_music() {
+        let mut e = Effects::default();
+        assert_eq!((e.intro_len_ms(), e.outro_len_ms()), (0, 0));
+        e.intro = true;
+        assert_eq!(e.intro_len_ms(), 0, "an empty intro is left out");
+        e.intro_name = "Rekko".into();
+        e.outro = true;
+        assert_eq!((e.intro_len_ms(), e.outro_len_ms()), (3000, 4000));
+        e.intro_ms = 100;
+        e.outro_ms = 60_000;
+        assert_eq!((e.intro_len_ms(), e.outro_len_ms()), (1500, 10_000));
+        e.end_screen = true;
+        assert_eq!(e.outro_len_ms(), 20_000);
+        assert_eq!(e.music(), None);
+        e.card_music = "C:\\music.mp3".into();
+        e.music_volume = 150;
+        assert_eq!(e.music(), Some(("C:\\music.mp3", 1.0)));
+        e.music_volume = 0;
+        assert_eq!(e.music(), None);
+        e.music_volume = 40;
+        e.intro = false;
+        e.outro = false;
+        assert_eq!(e.music(), None, "no cards, no music");
     }
 }

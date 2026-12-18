@@ -5,6 +5,7 @@ import {
   activeShortcuts,
   editsAfterRecording,
   effectsOf,
+  hexColor,
   shortcutClash,
   AUDIO_FORMATS,
   SHORTCUT_KEYS,
@@ -339,6 +340,7 @@ const FEATURES = [
   "removeSilences",
   "subtitles",
   "intro",
+  "outro",
   "shortExport",
 ] as const;
 
@@ -347,7 +349,10 @@ test("every new feature is off by default and keeps its own saved switch", () =>
   for (const f of FEATURES) {
     const on = normalizePrefs({ [f]: true });
     assert.equal(on[f], true, f);
-    for (const g of FEATURES) if (g !== f) assert.equal(on[g], false, `${f} turned ${g} on`);
+    for (const g of FEATURES) {
+      // An intro saved before 0.16 also meant an outro.
+      if (g !== f && !(f === "intro" && g === "outro")) assert.equal(on[g], false, `${f} turned ${g} on`);
+    }
     assert.equal(normalizePrefs({ [f]: "yes" })[f], false, `${f} ignores a bad value`);
   }
   assert.equal(DEFAULT_PREFS.appTheme, "system");
@@ -455,7 +460,7 @@ test("two actions can't share a shortcut", () => {
 test("editing after recording only when an editing feature is on", () => {
   assert.equal(editsAfterRecording(artisan()), false);
   assert.equal(editsAfterRecording(artisan({ cursorHighlight: true, drawing: true, layouts: true })), false, "live effects need no editing");
-  for (const f of ["autoZoom", "removeSilences", "subtitles", "intro", "shortExport", "redo", "chapters"] as const) {
+  for (const f of ["autoZoom", "removeSilences", "subtitles", "intro", "outro", "shortExport", "redo", "chapters"] as const) {
     assert.equal(editsAfterRecording(artisan({ [f]: true })), true, f);
   }
   assert.equal(editsAfterRecording(artisan({ autoZoom: true, mode: "audio" })), false);
@@ -501,4 +506,64 @@ test("Wizard settings apply in Wizard mode only", () => {
   assert.equal(editsAfterRecording(prefs({ experience: "artisan", autoChapters: true })), false);
   assert.equal(normalizePrefs({ subtitleTarget: "de" }).subtitleTarget, "");
   assert.equal(normalizePrefs({ subtitleWords: "x".repeat(5000) }).subtitleWords.length, 2000);
+});
+
+test("intro and outro: saved settings from before 0.16 keep both cards", () => {
+  const old = normalizePrefs({ intro: true, introName: "Toscani" });
+  assert.equal(old.intro, true);
+  assert.equal(old.outro, true, "one switch used to make both");
+  assert.equal(normalizePrefs({ intro: true, outro: false }).outro, false);
+  assert.equal(DEFAULT_PREFS.outro, false);
+});
+
+test("intro and outro settings are checked when loaded", () => {
+  const p = normalizePrefs({
+    introMs: 99_000,
+    outroMs: 10,
+    cardLook: "neon",
+    cardMotion: "spin",
+    cardColor: "#ABC",
+    cardAccent: "blue",
+    musicVolume: 140,
+    introTitle: "t".repeat(200),
+  });
+  assert.equal(p.introMs, 8000);
+  assert.equal(p.outroMs, 2000);
+  assert.equal(p.cardLook, "minimal");
+  assert.equal(p.cardMotion, "rise");
+  assert.equal(p.cardColor, "#aabbcc");
+  assert.equal(p.cardAccent, DEFAULT_PREFS.cardAccent);
+  assert.equal(p.musicVolume, 100);
+  assert.equal(p.introTitle.length, 80);
+  assert.equal(hexColor("#12aB3f", "#000000"), "#12ab3f");
+  assert.equal(hexColor("12ab3f", "#000000"), "#000000");
+});
+
+test("the intro and outro go to the editing pass as set", () => {
+  const p = artisan({ outro: true, outroText: "  See you  ", cardLook: "video", cardMotion: "type", subscribe: true, endScreen: true, cardMusic: "C:\\m.mp3", musicVolume: 30 });
+  const fx = recordOptions(p, screen, 1).effects!;
+  assert.equal(fx.outro, true);
+  assert.equal(fx.outroText, "See you");
+  assert.equal(fx.cardLook, "video");
+  assert.equal(fx.cardMotion, "type");
+  assert.equal(fx.subscribe, true);
+  assert.equal(fx.endScreen, true);
+  assert.equal(fx.musicVolume, 30);
+  // Normal mode pauses both cards.
+  const n = recordOptions({ ...p, experience: "normal" }, screen, 1).effects!;
+  assert.equal(n.outro, false);
+  assert.equal(n.intro, false);
+});
+
+test("subtitle files: Wizard only, apart from the subtitles in the video", () => {
+  assert.equal(DEFAULT_PREFS.subtitleFiles, false);
+  const p = prefs({ experience: "wizard", subtitleFiles: true, subtitleFileEnglish: true, subtitles: false });
+  const fx = recordOptions(p, screen, 1).effects!;
+  assert.equal(fx.subtitleFiles, true);
+  assert.equal(fx.subtitleFileSpoken, true);
+  assert.equal(fx.subtitleFileEnglish, true);
+  assert.equal(fx.subtitles, false);
+  assert.equal(editsAfterRecording(p), true);
+  assert.equal(recordOptions({ ...p, experience: "artisan" }, screen, 1).effects?.subtitleFiles, false);
+  assert.equal(editsAfterRecording({ ...p, subtitleFileSpoken: false, subtitleFileEnglish: false }), false);
 });
