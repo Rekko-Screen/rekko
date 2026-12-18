@@ -419,6 +419,42 @@ export function resolutionLabel(r: Resolution): string {
   return names[r] ? `${names[r]} (${r}p)` : `${r}p`;
 }
 
+/** Largest side a recording can have (the video encoder's limit). */
+const MAX_VIDEO_SIDE = 4096;
+
+/**
+ * The size of the video recorded from a `w × h` picture at resolution `r`,
+ * as the recorder works it out: the preset sets the height, the width follows
+ * the shape, never bigger than the picture, both sides even.
+ */
+export function videoSize(w: number, h: number, r: Resolution): { width: number; height: number } {
+  const even = (v: number) => Math.max(2, Math.floor(v / 2) * 2);
+  const fullW = even(w);
+  const fullH = even(h);
+  const t = r === "original" ? null : Math.floor(Number(r) / 2) * 2;
+  const preset = t !== null && t >= 2 && t < fullH ? t : null;
+  const fit = Math.min(MAX_VIDEO_SIDE / fullW, MAX_VIDEO_SIDE / fullH);
+  const scale = Math.min(preset === null ? 1 : preset / fullH, fit);
+  if (scale >= 1) return { width: fullW, height: fullH };
+  const side = (v: number) => Math.max(2, Math.round((v * scale) / 2) * 2);
+  const height = preset !== null && fit * fullH >= preset ? preset : side(fullH);
+  return { width: Math.min(side(fullW), fullW), height: Math.min(height, fullH) };
+}
+
+/**
+ * The screen line under the source: its size, and the video's size when the
+ * chosen resolution changes it ("1600 × 900 → 1280 × 720"). A resolution
+ * bigger than the screen is not used, and the line says so.
+ */
+export function screenSizeLine(w: number, h: number, primary: boolean, r: Resolution): string {
+  const main = primary ? " · main" : "";
+  const out = videoSize(w, h, r);
+  const same = out.width === Math.max(2, Math.floor(w / 2) * 2) && out.height === Math.max(2, Math.floor(h / 2) * 2);
+  if (!same) return `${w} × ${h} → ${out.width} × ${out.height}${main}`;
+  if (r !== "original" && Number(r) > h) return `${w} × ${h}${main} · not enlarged to ${resolutionLabel(r).replace(/ \(.*\)$/, "")}`;
+  return `${w} × ${h}${main}`;
+}
+
 const oneOf = <T>(v: unknown, allowed: readonly T[], fallback: T): T => (allowed.includes(v as T) ? (v as T) : fallback);
 const bool = (v: unknown, fallback: boolean) => (typeof v === "boolean" ? v : fallback);
 const str = (v: unknown, fallback: string) => (typeof v === "string" ? v : fallback);

@@ -93,6 +93,7 @@ import {
   timeLeft,
   CURSOR_COLORS,
   CURSOR_STYLES,
+  screenSizeLine,
 } from "./model.ts";
 import { allSelected, prune, selectAll, selectedPaths, toggle as toggleSelected } from "./selection.ts";
 import { DEFAULT_SHORTCUTS, fromKeyPress } from "./shortcuts.ts";
@@ -1388,7 +1389,7 @@ export default function App() {
     if (s.kind === "area") return `Top-left corner at ${s.x}, ${s.y}`;
     if (s.kind === "monitor") {
       const m = sources().monitors.find((m) => m.id === s.id);
-      return m ? `${m.width} × ${m.height}${m.primary ? " · main" : ""}` : "";
+      return m ? screenSizeLine(m.width, m.height, m.primary, prefs.resolution) : "";
     }
     const w = sources().windows.find((w) => w.id === s.id);
     return w ? (w.process || "window").replace(/\.exe$/i, "") : "";

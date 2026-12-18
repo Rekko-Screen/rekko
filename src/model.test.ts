@@ -5,6 +5,8 @@ import {
   activeShortcuts,
   editsAfterRecording,
   effectsOf,
+  screenSizeLine,
+  videoSize,
   hexColor,
   shortcutClash,
   AUDIO_FORMATS,
@@ -592,4 +594,21 @@ test("the cursor highlight keeps its style and colour", () => {
   const e = effectsOf(p);
   assert.equal(e.cursorStyle, "clicks");
   assert.equal(e.cursorColor, "#ff0080");
+});
+
+test("the video size follows the recorder: smaller presets scale, bigger ones don't", () => {
+  assert.deepEqual(videoSize(1600, 900, "original"), { width: 1600, height: 900 });
+  assert.deepEqual(videoSize(1600, 900, "720"), { width: 1280, height: 720 });
+  assert.deepEqual(videoSize(1600, 900, "1080"), { width: 1600, height: 900 });
+  assert.deepEqual(videoSize(1366, 768, "480"), { width: 854, height: 480 });
+  assert.deepEqual(videoSize(1367, 769, "original"), { width: 1366, height: 768 });
+  assert.deepEqual(videoSize(7680, 4320, "original"), { width: 4096, height: 2304 });
+});
+
+test("the screen line shows the video size when it differs", () => {
+  assert.equal(screenSizeLine(1600, 900, true, "original"), "1600 × 900 · main");
+  assert.equal(screenSizeLine(1600, 900, true, "720"), "1600 × 900 → 1280 × 720 · main");
+  assert.equal(screenSizeLine(1600, 900, false, "1080"), "1600 × 900 · not enlarged to Full HD");
+  assert.equal(screenSizeLine(1920, 1080, true, "1080"), "1920 × 1080 · main");
+  assert.equal(screenSizeLine(1600, 900, true, "2160"), "1600 × 900 · main · not enlarged to 4K");
 });
