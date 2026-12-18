@@ -249,6 +249,11 @@ const IconCheck = () => (
     <path d="M4.5 10.5l3.5 3.5 7.5-8" />
   </Icon>
 );
+const IconDown = () => (
+  <Icon>
+    <path d="M6.5 8.5L10 12l3.5-3.5" />
+  </Icon>
+);
 const IconDownload = () => (
   <Icon>
     <path d="M10 3v9.5M6.5 9L10 12.5 13.5 9M4 16.5h12" />
@@ -702,31 +707,91 @@ function SettingsTabs(props: { tabs: string[] }) {
   );
 }
 
-/** Normal or Artisan settings; Wizard comes later. */
-function ExperiencePicker(props: { value: Experience; kept: boolean; onChange: (e: Experience) => void }) {
-  const item = (e: Experience, label: string, title: string) => (
-    <button type="button" role="radio" aria-checked={props.value === e} title={title} classList={{ on: props.value === e }} onClick={() => props.onChange(e)}>
-      <span>{label}</span>
+/** The settings mode for the whole app: a small button next to Reset that opens the three modes. */
+function ModeMenu(props: { value: Experience; kept: boolean; onChange: (e: Experience) => void }) {
+  const [open, setOpen] = createSignal(false);
+  let anchor: HTMLSpanElement | undefined;
+  const items = () => Array.from(anchor?.querySelectorAll<HTMLButtonElement>("[role=menuitemradio]:not(:disabled)") ?? []);
+  const close = (focus = false) => {
+    setOpen(false);
+    if (focus) anchor?.querySelector<HTMLElement>("[aria-haspopup]")?.focus();
+  };
+  const onKey = (e: KeyboardEvent) => {
+    if (!open()) return;
+    if (e.key === "Escape") {
+      e.preventDefault();
+      close(true);
+    } else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      const list = items();
+      const i = list.indexOf(document.activeElement as HTMLButtonElement);
+      list[(i + (e.key === "ArrowDown" ? 1 : list.length - 1)) % list.length]?.focus();
+    }
+  };
+  const onPointer = (e: PointerEvent) => {
+    if (open() && anchor && !anchor.contains(e.target as Node)) close();
+  };
+  window.addEventListener("keydown", onKey);
+  window.addEventListener("pointerdown", onPointer);
+  onCleanup(() => {
+    window.removeEventListener("keydown", onKey);
+    window.removeEventListener("pointerdown", onPointer);
+  });
+  const toggle = () => {
+    setOpen((v) => !v);
+    if (open()) queueMicrotask(() => (items().find((b) => b.getAttribute("aria-checked") === "true") ?? items()[0])?.focus());
+  };
+  const item = (e: Experience, label: string, about: string) => (
+    <button
+      type="button"
+      role="menuitemradio"
+      aria-checked={props.value === e}
+      onClick={() => {
+        props.onChange(e);
+        close(true);
+      }}
+    >
+      <span class="mode-item">
+        <b>{label}</b>
+        <small>{about}</small>
+      </span>
+      <Show when={props.value === e}>
+        <IconCheck />
+      </Show>
     </button>
   );
+  const name = () => (props.value === "artisan" ? "Artisan" : "Normal");
   return (
-    <div class="modes">
-      <div class="choice" role="radiogroup" aria-label="Settings mode">
-        {item("normal", "Normal", "The essentials")}
-        {item("artisan", "Artisan", "The essentials and every helper")}
-        <button type="button" role="radio" aria-checked="false" disabled title="Wizard mode isn't available yet">
-          <span>Wizard</span>
-          <span class="soon">Soon</span>
-        </button>
-      </div>
-      <small class="note">
-        {props.value === "artisan"
-          ? "Everything in Normal, plus the helpers that make recording and editing easier: effects, editing after recording and camera background."
-          : props.kept
-            ? "The essentials to record your screen, sound and camera. Your Artisan helpers are paused and come back when you pick Artisan."
-            : "The essentials to record your screen, sound and camera."}
-      </small>
-    </div>
+    <span class="menu-anchor head-end" ref={anchor}>
+      <button
+        type="button"
+        class="mode-btn"
+        classList={{ open: open() }}
+        title="Settings mode, for all of Settings"
+        aria-label={`Settings mode: ${name()}`}
+        aria-haspopup="menu"
+        aria-expanded={open()}
+        onClick={toggle}
+      >
+        {name()}
+        <IconDown />
+      </button>
+      <Show when={open()}>
+        <div class="menu down mode-menu" role="menu" aria-label="Settings mode">
+          <small class="menu-title">Mode for all of Settings</small>
+          {item("normal", "Normal", props.kept && props.value === "normal" ? "The essentials. Artisan helpers are paused." : "The essentials to record.")}
+          {item("artisan", "Artisan", "Every helper: effects, editing, camera background.")}
+          <button type="button" role="menuitemradio" aria-checked="false" disabled title="Wizard mode isn't available yet">
+            <span class="mode-item">
+              <b>
+                Wizard <span class="soon">Soon</span>
+              </b>
+              <small>Not available yet.</small>
+            </span>
+          </button>
+        </div>
+      </Show>
+    </span>
   );
 }
 
@@ -2362,9 +2427,10 @@ export default function App() {
               <IconBack />
             </button>
             <h1>Settings</h1>
+            <ModeMenu value={prefs.experience} kept={usesArtisan(prefs)} onChange={pickExperience} />
             <button
               type="button"
-              class="icon-btn head-end"
+              class="icon-btn"
               title="Reset all settings to default"
               aria-label="Reset all settings to default"
               disabled={busy()}
@@ -2373,7 +2439,6 @@ export default function App() {
               <IconRestart />
             </button>
           </header>
-          <ExperiencePicker value={prefs.experience} kept={usesArtisan(prefs)} onChange={pickExperience} />
           <SettingsTabs tabs={tabsFor(prefs.experience)} />
 
           <Section title="Recording">
