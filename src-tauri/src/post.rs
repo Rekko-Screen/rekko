@@ -932,9 +932,9 @@ fn render(
 
     let end = (total_ms as i128 * HNS_PER_SEC as i128 / 1000) as i64;
     let edited = main.finish(end)?;
-    check(&edited, total_ms)?;
+    check(&edited, total_ms, (w, h))?;
     let short_done = match short.take() {
-        Some(o) => match o.finish(end).and_then(|p| check(&p, total_ms).map(|()| p)) {
+        Some(o) => match o.finish(end).and_then(|p| check(&p, total_ms, (sw, sh)).map(|()| p)) {
             Ok(p) => {
                 let dst = sibling(&job.path, format!("{base} (Short).mp4"));
                 match std::fs::rename(&p, &dst) {
@@ -972,13 +972,39 @@ fn render(
     Ok(Rendered { path, short: short_done })
 }
 
+/// What a file holds, for an error that says it is too short: its video
+/// frames and their times, and how long its sound lasts.
+fn streams(path: &Path, (w, h): (usize, usize)) -> String {
+    let mut video = String::from("no video");
+    if let Ok(mut v) = VideoIn::open(path, w, h) {
+        let (mut n, mut first, mut last, mut buf) = (0u64, None, 0i64, Vec::new());
+        while let Ok(Some(t)) = v.next(&mut buf) {
+            n += 1;
+            first.get_or_insert(t);
+            last = t;
+        }
+        video = format!("{n} frames from {} to {} ms", first.unwrap_or(0) / 10_000, last / 10_000);
+    }
+    let mut frames = 0u64;
+    let sound = match mf_reader::for_each_audio(path, |at, pcm| {
+        frames = at + (pcm.len() / 2) as u64;
+        Ok(())
+    }) {
+        Ok(true) => format!("{} ms of sound", frames * 1000 / AUDIO_RATE as u64),
+        Ok(false) => "no sound".into(),
+        Err(e) => format!("sound unreadable: {e}"),
+    };
+    format!("{video}, {sound}")
+}
+
 /// The edited file must play and be about as long as planned.
-fn check(path: &Path, expected_ms: u64) -> Result<(), String> {
+fn check(path: &Path, expected_ms: u64, size: (usize, usize)) -> Result<(), String> {
     match mf_writer::duration_ms(path) {
         Some(d) if d + 2_000 >= expected_ms => Ok(()),
         Some(d) => {
+            let streams = streams(path, size);
             let _ = std::fs::remove_file(path);
-            Err(format!("the edited video is too short ({d} of {expected_ms} ms)"))
+            Err(format!("the edited video is too short ({d} of {expected_ms} ms; {streams})"))
         }
         None => {
             let _ = std::fs::remove_file(path);
