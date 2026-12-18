@@ -739,6 +739,19 @@ async fn studio_transcript(
     .map_err(|e| e.to_string())?
 }
 
+/// Lets Studio's player read this one recording (an MP4 that exists) through
+/// the asset protocol, so it plays in the window.
+#[cfg(windows)]
+#[tauri::command]
+fn studio_allow_play(app: AppHandle, path: String) -> Result<(), String> {
+    let p = std::path::Path::new(&path);
+    let mp4 = p.extension().map(|e| e.eq_ignore_ascii_case("mp4")).unwrap_or(false);
+    if !mp4 || !p.is_file() {
+        return Err("This recording can't play here.".into());
+    }
+    app.asset_protocol_scope().allow_file(p).map_err(|e| e.to_string())
+}
+
 /// A picture of the recording at `at_ms`, `width` wide (a JPEG data URL).
 #[cfg(windows)]
 #[tauri::command]
@@ -1139,6 +1152,7 @@ pub fn run() {
         studio_info,
         studio_transcript,
         studio_frame,
+        studio_allow_play,
         studio_thumbnail,
         studio_make,
         set_camera_background,

@@ -1,4 +1,4 @@
-import { For, Show, createEffect, createMemo, createSignal, on, onCleanup, onMount, type JSX } from "solid-js";
+import { For, Show, createEffect, createMemo, createSelector, createSignal, on, onCleanup, onMount, type JSX } from "solid-js";
 import { createStore } from "solid-js/store";
 import { Dynamic } from "solid-js/web";
 import { listen } from "@tauri-apps/api/event";
@@ -36,6 +36,7 @@ import {
 } from "./api";
 import { type Advice, adviceFor, listOf, needsMic } from "./advice.ts";
 import { bubbleQueue } from "./bubbleQueue.ts";
+import { cutRanges, moveTrim, skipTarget, ticks, timeAt, wordAt } from "./timeline.ts";
 import { LevelTrace, createLiveLevels } from "./LiveAudio";
 import {
   AAC_MAX_KBPS,
@@ -1033,6 +1034,54 @@ type StudioProps = {
   onOpened: () => void;
 };
 
+const IconSkipBack = () => (
+  <Icon>
+    <path d="M5 4.5v11M15 4.5v11l-8-5.5z" />
+  </Icon>
+);
+const IconSkipFwd = () => (
+  <Icon>
+    <path d="M15 4.5v11M5 4.5v11l8-5.5z" />
+  </Icon>
+);
+const IconPlus = () => (
+  <Icon>
+    <path d="M10 4.5v11M4.5 10h11" />
+  </Icon>
+);
+const IconMinus = () => (
+  <Icon>
+    <path d="M4.5 10h11" />
+  </Icon>
+);
+const IconImage = () => (
+  <Icon>
+    <rect x="2.5" y="4" width="15" height="12" rx="1.5" />
+    <path d="M2.5 13l4-4 3.5 3.5 2.5-2.5 5 5" />
+  </Icon>
+);
+const IconStart = () => (
+  <Icon>
+    <path d="M6 4v12M6 4h5M6 16h5" />
+  </Icon>
+);
+const IconEnd = () => (
+  <Icon>
+    <path d="M14 4v12M14 4H9M14 16H9" />
+  </Icon>
+);
+
+type StudioTab = "steps" | "words" | "music" | "thumb" | "files";
+const STUDIO_TABS: { id: StudioTab; label: string; icon: () => JSX.Element }[] = [
+  { id: "steps", label: "Steps", icon: IconSparkle },
+  { id: "words", label: "Words", icon: IconCaptions },
+  { id: "music", label: "Music", icon: IconMusic },
+  { id: "thumb", label: "Thumbnail", icon: IconImage },
+  { id: "files", label: "Files", icon: IconFolder },
+];
+/** How many pictures the timeline's video track shows. */
+const STRIP_FRAMES = 14;
+
 function StudioView(props: StudioProps) {
   const p = () => props.prefs;
   const [recs, setRecs] = createSignal<Recording[] | null>(null);
@@ -1051,9 +1100,24 @@ function StudioView(props: StudioProps) {
   const [thumb, setThumb] = createSignal<string | null>(null);
   const [thumbBusy, setThumbBusy] = createSignal(false);
   const [starting, setStarting] = createSignal(false);
+  const [tab, setTab] = createSignal<StudioTab>("steps");
+  // The player: a real video when the recording plays here, pictures otherwise.
+  const [src, setSrc] = createSignal<string | null>(null);
+  const [videoReady, setVideoReady] = createSignal(false);
+  const [playing, setPlaying] = createSignal(false);
+  const [strip, setStrip] = createSignal<(string | null)[]>([]);
+  const [zoom, setZoom] = createSignal(1);
+  const [tlWidth, setTlWidth] = createSignal(600);
+  let video: HTMLVideoElement | undefined;
+  let tlScroll: HTMLDivElement | undefined;
+  let tlInner: HTMLDivElement | undefined;
+  let transcriptBox: HTMLDivElement | undefined;
+  let lastTick = 0;
+  let raf = 0;
 
   const dur = () => info()?.durationMs ?? 0;
   const preset = () => presetOf(p());
+  const canPlay = () => !!src() && videoReady();
 
   async function loadList() {
     const dirs = libraryFolders(p());
@@ -1061,7 +1125,14 @@ function StudioView(props: StudioProps) {
     setRecs(studioRecordings(all));
   }
 
+  function stopPlayer() {
+    cancelAnimationFrame(raf);
+    video?.pause();
+    setPlaying(false);
+  }
+
   async function openRec(path: string) {
+    stopPlayer();
     setSel(path);
     setInfo(null);
     setWords(null);
@@ -1069,6 +1140,10 @@ function StudioView(props: StudioProps) {
     setLastWord(null);
     setThumb(null);
     setPicture(null);
+    setSrc(null);
+    setVideoReady(false);
+    setStrip([]);
+    setZoom(1);
     setThumbTitle(p().introTitle);
     setLoading(true);
     try {
@@ -1077,7 +1152,13 @@ function StudioView(props: StudioProps) {
       setInfo(i);
       setTrim([0, i.durationMs]);
       setAt(0);
+      lastTick = 0;
       setWords(i.transcript);
+      api
+        .studioPlayUrl(path)
+        .then((url) => sel() === path && setSrc(url))
+        .catch(() => {});
+      void loadStrip(path, i.durationMs);
     } catch (e) {
       props.onError((e as Error).message);
       setSel(null);
@@ -1086,11 +1167,29 @@ function StudioView(props: StudioProps) {
     }
   }
 
+  /** The small pictures along the timeline, one after the other. */
+  async function loadStrip(path: string, ms: number) {
+    const out: (string | null)[] = Array(STRIP_FRAMES).fill(null);
+    setStrip([...out]);
+    for (let k = 0; k < STRIP_FRAMES; k++) {
+      const url = await api.studioFrame(path, ((k + 0.5) * ms) / STRIP_FRAMES, 160).catch(() => null);
+      if (sel() !== path) return;
+      out[k] = url;
+      setStrip([...out]);
+    }
+  }
+
   async function refreshInfo() {
     const path = sel();
     if (!path) return;
     const i = await api.studioInfo(path, p().subtitleLanguage, p().subtitleWords).catch(() => null);
     if (i && sel() === path) setInfo(i);
+  }
+
+  function closeRec() {
+    stopPlayer();
+    setSel(null);
+    void loadList();
   }
 
   onMount(() => {
@@ -1113,21 +1212,24 @@ function StudioView(props: StudioProps) {
     ),
   );
 
-  // The picture at the scrubber, fetched shortly after it stops moving.
+  // Without the player, the picture at the playhead, fetched shortly after it stops moving.
   let frameTimer: number | undefined;
   createEffect(
-    on([sel, at, info], ([path, ms, i]) => {
+    on([sel, at, info, canPlay], ([path, ms, i, live]) => {
       window.clearTimeout(frameTimer);
-      if (!path || !i) return;
+      if (!path || !i || live) return;
       frameTimer = window.setTimeout(() => {
         api
-          .studioFrame(path, ms, 640)
+          .studioFrame(path, ms, 960)
           .then((url) => sel() === path && setPicture(url))
           .catch(() => {});
-      }, 140);
+      }, 120);
     }),
   );
-  onCleanup(() => window.clearTimeout(frameTimer));
+  onCleanup(() => {
+    window.clearTimeout(frameTimer);
+    cancelAnimationFrame(raf);
+  });
 
   const unlisten = listen<Hearing>("studio-hearing", (e) => {
     if (e.payload.path === sel()) setHearing({ percent: e.payload.percent, detail: e.payload.detail });
@@ -1143,7 +1245,10 @@ function StudioView(props: StudioProps) {
         return st && "done" in st;
       },
       (done) => {
-        if (done) void refreshInfo();
+        if (done) {
+          void refreshInfo();
+          setTab("files");
+        }
       },
       { defer: true },
     ),
@@ -1198,6 +1303,165 @@ function StudioView(props: StudioProps) {
   const plan = () => studioPlan(p(), [trim()[0], trim()[1] >= dur() ? 0 : trim()[1]], words(), struck());
   const kept = () => keptMs(dur(), trim(), plan().removed);
   const cutWordsMs = () => dur() && keptMs(dur(), trim(), []) - kept();
+  const cuts = createMemo(() => cutRanges(dur(), trim(), plan().removed));
+  const nowWord = createMemo(() => wordAt(words(), at()));
+  const isNow = createSelector(nowWord);
+  const trimmed = () => trim()[0] > 0 || trim()[1] < dur();
+
+  /* ----- the player ----- */
+
+  function seek(ms: number) {
+    const t = Math.max(0, Math.min(dur(), Math.round(ms)));
+    setAt(t);
+    lastTick = t;
+    if (video && canPlay()) video.currentTime = t / 1000;
+    keepHeadInView();
+  }
+
+  function tick() {
+    if (!video || !playing()) return;
+    const now = video.currentTime * 1000;
+    const to = skipTarget(lastTick, now, cuts());
+    if (to !== null && to >= dur() - 30) {
+      // The rest is cut: stop where the new video ends.
+      video.pause();
+      setPlaying(false);
+      seek(trim()[1] < dur() ? trim()[1] : dur());
+      return;
+    }
+    if (to !== null) {
+      video.currentTime = to / 1000;
+      lastTick = to;
+      setAt(to);
+    } else {
+      lastTick = now;
+      setAt(Math.round(now));
+    }
+    keepHeadInView();
+    raf = requestAnimationFrame(tick);
+  }
+
+  async function play() {
+    if (!video || !canPlay()) return;
+    // From the end, play again from the start of the part kept.
+    if (at() >= Math.min(trim()[1], dur()) - 150) seek(trim()[0]);
+    lastTick = at();
+    try {
+      await video.play();
+      setPlaying(true);
+      cancelAnimationFrame(raf);
+      raf = requestAnimationFrame(tick);
+    } catch {
+      setPlaying(false);
+    }
+  }
+  function togglePlay() {
+    if (playing()) stopPlayer();
+    else void play();
+  }
+
+  function setStart() {
+    setTrim(moveTrim(trim(), "start", at(), dur()));
+  }
+  function setEnd() {
+    setTrim(moveTrim(trim(), "end", at(), dur()));
+  }
+
+  // Keyboard, like other editors: Space plays, I and O set the start and end, arrows step.
+  const onKey = (e: KeyboardEvent) => {
+    if (!sel() || !info() || e.ctrlKey || e.metaKey || e.altKey) return;
+    const t = e.target as HTMLElement | null;
+    if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable)) return;
+    if (document.querySelector('[role="dialog"], [aria-modal="true"]')) return;
+    const step = e.shiftKey ? 5000 : 1000;
+    if (e.code === "Space") togglePlay();
+    else if (e.code === "KeyI") setStart();
+    else if (e.code === "KeyO") setEnd();
+    else if (e.code === "ArrowLeft") seek(at() - step);
+    else if (e.code === "ArrowRight") seek(at() + step);
+    else if (e.code === "Home") seek(trim()[0]);
+    else if (e.code === "End") seek(Math.min(trim()[1], dur()));
+    else return;
+    e.preventDefault();
+    if (e.code === "Space") (t as HTMLElement | null)?.blur?.();
+  };
+  window.addEventListener("keydown", onKey);
+  onCleanup(() => window.removeEventListener("keydown", onKey));
+
+  /* ----- the timeline ----- */
+
+  const pct = (ms: number) => `${(ms * 100) / Math.max(1, dur())}%`;
+  const span = (a: number, b: number) => ({ left: pct(a), width: pct(Math.max(0, b - a)) });
+  const tickList = createMemo(() => ticks(dur(), tlWidth() * zoom()));
+
+  function msAt(clientX: number) {
+    if (!tlInner) return 0;
+    const r = tlInner.getBoundingClientRect();
+    return timeAt((clientX - r.left) / Math.max(1, r.width), dur());
+  }
+  function keepHeadInView() {
+    if (!tlScroll || !tlInner || zoom() <= 1) return;
+    const x = (at() / Math.max(1, dur())) * tlInner.clientWidth;
+    const { scrollLeft, clientWidth } = tlScroll;
+    if (x < scrollLeft || x > scrollLeft + clientWidth - 24) tlScroll.scrollLeft = Math.max(0, x - clientWidth * 0.2);
+  }
+  function scrub(e: PointerEvent) {
+    if (e.button !== 0) return;
+    const el = e.currentTarget as HTMLElement;
+    el.setPointerCapture(e.pointerId);
+    const wasPlaying = playing();
+    if (wasPlaying) stopPlayer();
+    seek(msAt(e.clientX));
+    const move = (ev: PointerEvent) => seek(msAt(ev.clientX));
+    const up = () => {
+      el.removeEventListener("pointermove", move);
+      el.removeEventListener("pointerup", up);
+      el.removeEventListener("pointercancel", up);
+      if (wasPlaying) void play();
+    };
+    el.addEventListener("pointermove", move);
+    el.addEventListener("pointerup", up);
+    el.addEventListener("pointercancel", up);
+  }
+  function dragTrim(end: "start" | "end", e: PointerEvent) {
+    if (e.button !== 0) return;
+    e.stopPropagation();
+    const el = e.currentTarget as HTMLElement;
+    el.setPointerCapture(e.pointerId);
+    stopPlayer();
+    const move = (ev: PointerEvent) => {
+      const ms = msAt(ev.clientX);
+      setTrim(moveTrim(trim(), end, ms, dur()));
+      seek(end === "start" ? trim()[0] : trim()[1]);
+    };
+    const up = () => {
+      el.removeEventListener("pointermove", move);
+      el.removeEventListener("pointerup", up);
+      el.removeEventListener("pointercancel", up);
+    };
+    el.addEventListener("pointermove", move);
+    el.addEventListener("pointerup", up);
+    el.addEventListener("pointercancel", up);
+  }
+  function changeZoom(z: number) {
+    setZoom(Math.min(16, Math.max(1, z)));
+    queueMicrotask(keepHeadInView);
+  }
+  const observer = new ResizeObserver((entries) => {
+    for (const en of entries) setTlWidth(Math.max(1, en.contentRect.width));
+  });
+  onCleanup(() => observer.disconnect());
+
+  // The word being said stays in view in the Words tab while it plays.
+  createEffect(
+    on(nowWord, (k) => {
+      if (!k || !playing() || tab() !== "words" || !transcriptBox) return;
+      const el = transcriptBox.querySelector<HTMLElement>(`[data-w="${k}"]`);
+      el?.scrollIntoView({ block: "nearest" });
+    }),
+  );
+
+  /* ----- making ----- */
 
   const edit = () => {
     const path = sel();
@@ -1216,6 +1480,7 @@ function StudioView(props: StudioProps) {
       props.needModel(true);
       return;
     }
+    stopPlayer();
     setStarting(true);
     try {
       props.onStarted(path);
@@ -1257,366 +1522,576 @@ function StudioView(props: StudioProps) {
   }
 
   const QUICK: { key: StepKey | "introOutro"; label: string; icon: () => JSX.Element; words?: boolean; title: string }[] = [
-    { key: "removeSilences", label: "Silences", icon: IconScissors, title: "Cut pauses of 1.5 s or more" },
-    { key: "cutFillers", label: "Ums", icon: IconScissors, words: true, title: 'Cut the "um"s and words said twice' },
-    { key: "autoZoom", label: "Zooms", icon: IconZoom, title: "Zoom in where you type and click" },
+    { key: "removeSilences", label: "Cut silences", icon: IconScissors, title: "Cut pauses of 1.5 s or more" },
+    { key: "cutFillers", label: "Cut ums", icon: IconScissors, words: true, title: 'Cut the "um"s and words said twice' },
+    { key: "autoZoom", label: "Auto zoom", icon: IconZoom, title: "Zoom in where you type and click" },
     { key: "subtitles", label: "Subtitles", icon: IconCaptions, words: true, title: "Subtitles from your voice, in the video" },
     { key: "autoChapters", label: "Chapters", icon: IconFlag, words: true, title: "A YouTube chapter list" },
     { key: "youtubeText", label: "YouTube text", icon: IconNotes, words: true, title: "Title, description and tags, ready to copy" },
     { key: "autoShorts", label: "Best Shorts", icon: IconSparkle, words: true, title: "The 2 or 3 best moments as vertical Shorts" },
-    { key: "introOutro", label: "Intro & outro", icon: IconFilm, title: "Cards before and after (set them below)" },
+    { key: "introOutro", label: "Intro & outro", icon: IconFilm, title: "Cards before and after (set them in Intro & outro below)" },
   ];
   const stepOn = (k: StepKey | "introOutro") => (k === "introOutro" ? p().intro || p().outro : p()[k]);
+  const stepsOn = () => QUICK.filter((q) => stepOn(q.key)).length;
+
+  /* ----- the pieces ----- */
+
+  const bin = () => (
+    <aside class="st-bin" aria-label="Recordings">
+      <div class="st-panel-head">
+        <span>Recordings</span>
+        <button type="button" class="icon-btn sm" title="Refresh the list" aria-label="Refresh the list" onClick={() => void loadList()}>
+          <IconRefresh />
+        </button>
+      </div>
+      <div class="st-bin-list">
+        <Show when={recs()} fallback={<p class="note st-pad">Loading your recordings…</p>}>
+          {(list) => (
+            <Show when={list().length} fallback={<p class="note st-pad">Record a video first. It shows here, ready to edit.</p>}>
+              <ul class="rec-list">
+                <For each={list()}>
+                  {(r) => (
+                    <li>
+                      <button type="button" class="rec-pick" classList={{ on: sel() === r.path }} aria-current={sel() === r.path} onClick={() => void openRec(r.path)}>
+                        <span class="rec-name" title={r.name}>
+                          {r.name.replace(/\.(mp4|wmv)$/i, "")}
+                        </span>
+                        <small class="note">
+                          {formatDate(r.modified)}
+                          {r.duration_ms ? ` · ${formatTimecode(r.duration_ms).main}` : ""}
+                        </small>
+                        <Show when={props.edits[r.path] && !("done" in props.edits[r.path])}>
+                          <small class="rec-busy">Making the video…</small>
+                        </Show>
+                      </button>
+                    </li>
+                  )}
+                </For>
+              </ul>
+            </Show>
+          )}
+        </Show>
+      </div>
+    </aside>
+  );
+
+  const toolbar = (path: () => string) => (
+    <header class="st-bar">
+      <button type="button" class="icon-btn st-back" title="All recordings" aria-label="All recordings" onClick={closeRec}>
+        <IconBack />
+      </button>
+      <div class="st-title">
+        <h2 title={path()}>{fileName(path()).replace(/\.(mp4|wmv)$/i, "")}</h2>
+        <Show when={info()}>
+          <small class="note">
+            New video about {formatTimecode(kept()).main} before the steps
+            <Show when={stepsOn()}> · {stepsOn()} step{stepsOn() > 1 ? "s" : ""} on</Show>
+          </small>
+        </Show>
+      </div>
+      <label class="select st-export" title="The video Studio makes">
+        <span class="st-export-label">Export as</span>
+        <select aria-label="Video to make" value={p().studioExport} onChange={(e) => props.save("studioExport", e.currentTarget.value as StudioExport)}>
+          <For each={EXPORT_CHOICES}>{(o) => <option value={o.value} title={o.title}>{`${o.label}: ${o.title}`}</option>}</For>
+        </select>
+      </label>
+      <Show
+        when={running()}
+        fallback={
+          <button
+            type="button"
+            class="btn primary make-btn"
+            disabled={!info() || starting() || (waitsForModel() && !props.model.supported)}
+            title={waitsForModel() ? (props.model.downloading ? "Waiting for the speech model to download" : "The speech model downloads first") : "Makes a new video next to the recording. The recording stays as it is."}
+            onClick={() => void make()}
+          >
+            <IconSparkle />
+            Make the video
+          </button>
+        }
+      >
+        {(r) => (
+          <div class="st-making" role="status">
+            <button type="button" class="edit-open" title="Show the steps" onClick={() => props.openEdit(path())}>
+              <small class="note">
+                {r().label}… {r().percent}%<Show when={timeLeft(r().secondsLeft)}> · {timeLeft(r().secondsLeft)}</Show>
+              </small>
+              <span class="edit-bar">
+                <span style={{ width: `${r().percent}%` }} />
+              </span>
+            </button>
+            <button type="button" class="text-btn" onClick={() => props.stopEdit(path())}>
+              Stop
+            </button>
+          </div>
+        )}
+      </Show>
+    </header>
+  );
+
+  const viewer = (i: () => StudioInfo) => (
+    <section class="st-viewer" aria-label="Preview">
+      <div class="st-screen" onClick={() => canPlay() && togglePlay()}>
+        <Show when={!canPlay()}>
+          <Show when={picture()} fallback={<div class="st-screen-empty" />}>
+            <img src={picture()!} alt="The recording at this moment" />
+          </Show>
+        </Show>
+        <Show when={src()}>
+          <video
+            ref={video}
+            src={src()!}
+            preload="auto"
+            classList={{ ready: videoReady() }}
+            onLoadedData={() => {
+              setVideoReady(true);
+              if (video) video.currentTime = at() / 1000;
+            }}
+            onError={() => {
+              setVideoReady(false);
+              setSrc(null);
+            }}
+            onPause={() => setPlaying(false)}
+            onEnded={() => setPlaying(false)}
+          />
+        </Show>
+        <Show when={!i().audio}>
+          <span class="st-badge">No sound</span>
+        </Show>
+      </div>
+      <div class="st-transport">
+        <button type="button" class="icon-btn sm" title="Go to the start (Home)" aria-label="Go to the start" onClick={() => seek(trim()[0])}>
+          <IconSkipBack />
+        </button>
+        <button
+          type="button"
+          class="icon-btn st-play"
+          title={canPlay() ? (playing() ? "Pause (Space)" : "Play the new video's parts (Space)") : "This recording can't play here: drag on the timeline to see it"}
+          aria-label={playing() ? "Pause" : "Play"}
+          disabled={!canPlay()}
+          onClick={togglePlay}
+        >
+          <Show when={playing()} fallback={<IconPlay />}>
+            <IconPause />
+          </Show>
+        </button>
+        <button type="button" class="icon-btn sm" title="Go to the end (End)" aria-label="Go to the end" onClick={() => seek(Math.min(trim()[1], dur()))}>
+          <IconSkipFwd />
+        </button>
+        <span class="st-time">
+          {formatTimecode(at()).main}
+          <small>.{formatTimecode(at()).frac}</small>
+          <span class="st-time-total"> / {formatTimecode(i().durationMs).main}</span>
+        </span>
+        <span class="st-spacer" />
+        <button type="button" class="btn sm" title="The new video starts at the playhead (I)" disabled={at() >= trim()[1] - 1000} onClick={setStart}>
+          <IconStart />
+          Start here
+        </button>
+        <button type="button" class="btn sm" title="The new video ends at the playhead (O)" disabled={at() <= trim()[0] + 1000} onClick={setEnd}>
+          <IconEnd />
+          End here
+        </button>
+        <Show when={trimmed()}>
+          <button type="button" class="text-btn" title="Keep the whole recording" onClick={() => setTrim([0, i().durationMs])}>
+            Keep it all
+          </button>
+        </Show>
+      </div>
+    </section>
+  );
+
+  const timeline = (i: () => StudioInfo) => (
+    <section class="st-timeline" aria-label="Timeline">
+      <div class="st-tl-head">
+        <small class="note">
+          Keeps {formatTimecode(trim()[0]).main} to {formatTimecode(Math.min(trim()[1], i().durationMs)).main}
+          <Show when={cutWordsMs() > 0}> · {formatTimecode(cutWordsMs()).main} of words cut</Show>
+        </small>
+        <span class="st-spacer" />
+        <small class="note st-keys">Space play · I start · O end</small>
+        <button type="button" class="icon-btn sm" title="Zoom out" aria-label="Zoom out of the timeline" disabled={zoom() <= 1} onClick={() => changeZoom(zoom() / 2)}>
+          <IconMinus />
+        </button>
+        <button type="button" class="icon-btn sm" title="Zoom in" aria-label="Zoom in on the timeline" disabled={zoom() >= 16} onClick={() => changeZoom(zoom() * 2)}>
+          <IconPlus />
+        </button>
+      </div>
+      <div
+        class="st-tl-scroll"
+        ref={(el) => {
+          tlScroll = el;
+          observer.observe(el);
+        }}
+      >
+        <div class="st-tl-inner" ref={tlInner} style={{ width: `${zoom() * 100}%` }} onPointerDown={scrub}>
+          <div class="st-ruler" aria-hidden="true">
+            <For each={tickList()}>
+              {(t) => (
+                <span class="st-tick" style={{ left: pct(t) }}>
+                  {formatTimecode(t).main}
+                </span>
+              )}
+            </For>
+          </div>
+          <div class="st-lanes">
+            <div class="st-lane video" title="Video">
+              <div class="st-strip">
+                <For each={strip()}>{(u) => <span style={u ? { "background-image": `url(${u})` } : undefined} />}</For>
+              </div>
+            </div>
+            <div class="st-lane words" title="Your words">
+              <Show
+                when={words()}
+                fallback={
+                  <span class="st-lane-note">
+                    {!i().audio ? "No sound in this recording" : hearing() ? `Listening… ${hearing()!.percent}%` : "Words: open the Words tab to show them"}
+                  </span>
+                }
+              >
+                {(w) => (
+                  <For each={w()}>
+                    {(sentence, si) => (
+                      <Show when={sentence.length}>
+                        <span
+                          class="st-sentence"
+                          style={span(sentence[0][0], sentence[sentence.length - 1][1])}
+                          title={`${sentence.map((x) => x[2]).join(" ")}\nDouble-click to cut or keep this sentence.`}
+                          onDblClick={() => {
+                            setTab("words");
+                            strikeSentence(si());
+                          }}
+                        >
+                          {sentence.map((x) => x[2]).join(" ")}
+                        </span>
+                      </Show>
+                    )}
+                  </For>
+                )}
+              </Show>
+            </div>
+            <Show when={p().studioMusic}>
+              <div class="st-lane music" title="Background music">
+                <span class="st-music" style={span(trim()[0], Math.min(trim()[1], i().durationMs))}>
+                  <IconMusic />
+                  {fileName(p().studioMusic)}
+                </span>
+              </div>
+            </Show>
+            {/* What the new video leaves out. */}
+            <For each={cuts()}>{([a, b]) => <span class="st-cut" classList={{ end: a === 0 || b >= i().durationMs }} style={span(a, b)} />}</For>
+            <span class="st-handle start" style={{ left: pct(trim()[0]) }} title="Drag to set where the new video starts" onPointerDown={(e) => dragTrim("start", e)} />
+            <span class="st-handle end" style={{ left: pct(Math.min(trim()[1], i().durationMs)) }} title="Drag to set where the new video ends" onPointerDown={(e) => dragTrim("end", e)} />
+          </div>
+          <span class="st-head" style={{ left: pct(at()) }} aria-hidden="true" />
+        </div>
+      </div>
+    </section>
+  );
+
+  const stepsTab = (i: () => StudioInfo) => (
+    <>
+      <div class="st-group">
+        <span class="st-group-title">Start from</span>
+        <div class="choice" role="radiogroup" aria-label="Preset">
+          <For each={PRESET_INFO}>
+            {(pr) => (
+              <button
+                type="button"
+                role="radio"
+                classList={{ on: preset() === pr.id }}
+                aria-checked={preset() === pr.id}
+                title={pr.about}
+                onClick={() => {
+                  props.setMany(applyPreset(pr.id));
+                  if (needsWords({ ...p(), ...applyPreset(pr.id) })) props.needModel(true);
+                }}
+              >
+                <span>{pr.label}</span>
+              </button>
+            )}
+          </For>
+        </div>
+        <small class="note">{PRESET_INFO.find((x) => x.id === preset())?.about ?? "Custom: you changed the steps below."}</small>
+      </div>
+      <div class="st-group">
+        <span class="st-group-title">Steps</span>
+        <div class="st-steps">
+          <For each={QUICK}>
+            {(q) => (
+              <button
+                type="button"
+                class="st-step"
+                classList={{ on: !!stepOn(q.key) }}
+                aria-pressed={!!stepOn(q.key)}
+                title={q.title}
+                disabled={(q.words && !props.model.supported) || (q.key !== "removeSilences" && q.key !== "autoZoom" && q.key !== "introOutro" && !i().audio)}
+                onClick={() => toggleStep(q.key, !stepOn(q.key))}
+              >
+                <Dynamic component={q.icon} />
+                <span>{q.label}</span>
+                <span class="st-check" aria-hidden="true">
+                  <IconCheck />
+                </span>
+              </button>
+            )}
+          </For>
+        </div>
+        <Show when={needsWords(p()) && props.modelNote && !props.model.ready}>
+          <small class="note">{props.modelNote}</small>
+        </Show>
+        <Show when={!i().audio}>
+          <small class="note">This recording has no sound, so the steps that use your words are off.</small>
+        </Show>
+      </div>
+      <button type="button" class="st-fold" aria-expanded={more() === "steps"} onClick={() => setMore(more() === "steps" ? null : "steps")}>
+        <IconGear />
+        <span>Step settings</span>
+        <span class="st-fold-arrow" classList={{ open: more() === "steps" }}>
+          <IconDown />
+        </span>
+      </button>
+      <Show when={more() === "steps"}>
+        <Card>{props.stepsPanel()}</Card>
+      </Show>
+      <button type="button" class="st-fold" aria-expanded={more() === "intro"} onClick={() => setMore(more() === "intro" ? null : "intro")}>
+        <IconFilm />
+        <span>Intro & outro</span>
+        <span class="st-fold-arrow" classList={{ open: more() === "intro" }}>
+          <IconDown />
+        </span>
+      </button>
+      <Show when={more() === "intro"}>{props.introPanel()}</Show>
+      <Card>
+        <ToggleRow
+          label="Make it right after recording"
+          note="Each new recording becomes a video with these steps as soon as you stop. The recording is kept as it is."
+          checked={p().editAfterRecording}
+          onChange={(v) => props.save("editAfterRecording", v)}
+        />
+      </Card>
+    </>
+  );
+
+  const wordsTab = (i: () => StudioInfo) => (
+    <Show
+      when={words()}
+      fallback={
+        <div class="words-empty">
+          <small class="note">
+            {!i().audio ? "This recording has no sound." : hearing() ? `Listening… ${hearing()!.percent}%` : "See what you said, then click words to cut them from the video."}
+          </small>
+          <Show when={i().audio && !hearing()}>
+            <button type="button" class="btn primary" disabled={!props.model.supported || (props.model.downloading && !props.model.ready)} onClick={() => void hear()}>
+              <IconCaptions />
+              {props.model.ready ? "Show the words" : props.model.downloading ? "Getting the speech model…" : "Get the speech model"}
+            </button>
+          </Show>
+          <Show when={hearing()}>
+            <div class="edit-bar">
+              <span style={{ width: `${hearing()!.percent}%` }} />
+            </div>
+          </Show>
+        </div>
+      }
+    >
+      {(w) => (
+        <>
+          <small class="note">Click a word to cut it. Shift+click cuts up to it. Click a time to cut the sentence. Click again to keep.</small>
+          <div class="transcript" ref={transcriptBox}>
+            <For each={w()}>
+              {(sentence, si) => (
+                <p class="sentence">
+                  <button type="button" class="sentence-time" title="Cut or keep the whole sentence" onClick={() => strikeSentence(si())}>
+                    {formatTimecode(sentence[0]?.[0] ?? 0).main}
+                  </button>
+                  <For each={sentence}>
+                    {(word, wi) => (
+                      <>
+                        {" "}
+                        <button
+                          type="button"
+                          class="word"
+                          data-w={`${si()}:${wi()}`}
+                          classList={{ struck: struck().has(`${si()}:${wi()}`), now: isNow(`${si()}:${wi()}`) }}
+                          onClick={(e) => {
+                            strike(si(), wi(), e.shiftKey);
+                            seek(word[0]);
+                          }}
+                        >
+                          {word[2]}
+                        </button>
+                      </>
+                    )}
+                  </For>
+                </p>
+              )}
+            </For>
+          </div>
+          <Show when={struck().size}>
+            <div class="row-actions">
+              <small class="note">{struck().size} words cut</small>
+              <button type="button" class="text-btn" onClick={() => setStruck(new Set<string>())}>
+                Keep all words
+              </button>
+            </div>
+          </Show>
+        </>
+      )}
+    </Show>
+  );
+
+  const musicTab = () => (
+    <Card>
+      <Line icon={<IconMusic />} label="Background music" hint="Plays under the whole video and gets quieter while you speak.">
+        <span class="row-actions">
+          <button type="button" class="btn" title={p().studioMusic || undefined} onClick={() => void pickStudioMusic()}>
+            {p().studioMusic ? fileName(p().studioMusic) : "Pick music"}
+          </button>
+          <Show when={p().studioMusic}>
+            <button type="button" class="icon-btn" title="Remove the music" aria-label="Remove the music" onClick={() => props.save("studioMusic", "")}>
+              <IconX />
+            </button>
+          </Show>
+        </span>
+      </Line>
+      <Show when={p().studioMusic}>
+        <Line label={`Volume ${p().studioMusicVolume}%`} stack>
+          <input
+            type="range"
+            min={0}
+            max={100}
+            step={5}
+            aria-label="Music volume"
+            value={p().studioMusicVolume}
+            onChange={(e) => props.save("studioMusicVolume", Number(e.currentTarget.value))}
+          />
+        </Line>
+      </Show>
+      <small class="note st-pad-b">It plays under the whole video and gets quieter while you speak. Only music you have the rights to use is safe on YouTube.</small>
+    </Card>
+  );
+
+  const thumbTab = () => (
+    <Card>
+      <Line label="Title on it" stack>
+        <input
+          type="text"
+          class="text-input"
+          maxLength={80}
+          placeholder="How to…"
+          aria-label="Thumbnail title"
+          value={thumbTitle()}
+          onInput={(e) => setThumbTitle(e.currentTarget.value)}
+        />
+      </Line>
+      <small class="note">Uses the picture at the playhead ({formatTimecode(at()).main}). Move it on the timeline to pick another.</small>
+      <Show when={thumb()}>
+        <img class="thumb-preview" src={thumb()!} alt="Thumbnail preview" />
+      </Show>
+      <div class="row-actions st-pad-b">
+        <button type="button" class="btn" disabled={thumbBusy()} onClick={() => void makeThumb(false)}>
+          Preview
+        </button>
+        <button type="button" class="btn primary" disabled={thumbBusy()} onClick={() => void makeThumb(true)}>
+          Save thumbnail
+        </button>
+      </div>
+    </Card>
+  );
+
+  const filesTab = (i: () => StudioInfo, path: () => string) => (
+    <>
+      <Show when={edit()}>{(e) => ("done" in e() ? props.editResult(e() as { result: Edited | null; error: string | null }) : null)}</Show>
+      <Show when={i().made.length} fallback={<p class="note st-pad">Nothing made yet. Press Make the video at the top right.</p>}>
+        <ul class="made-list">
+          <For each={i().made}>
+            {(m) => (
+              <li>
+                <span class="made-name" title={m.name}>
+                  <b>{MADE_NAMES[m.kind]}</b>
+                  <small class="note">
+                    {formatDate(m.modified)} · {formatBytes(m.sizeBytes)}
+                  </small>
+                </span>
+                <button type="button" class="icon-btn" title="Open" aria-label={`Open ${m.name}`} onClick={() => api.openPath(m.path).catch((e) => props.onError(e.message))}>
+                  <IconPlay />
+                </button>
+                <button type="button" class="icon-btn" title="Show in folder" aria-label={`Show ${m.name} in its folder`} onClick={() => api.revealPath(m.path).catch((e) => props.onError(e.message))}>
+                  <IconFolder />
+                </button>
+              </li>
+            )}
+          </For>
+        </ul>
+      </Show>
+      <button type="button" class="text-btn st-pad" onClick={() => api.revealPath(path()).catch((e) => props.onError(e.message))}>
+        Show the recording in its folder
+      </button>
+    </>
+  );
+
+  const inspector = (i: () => StudioInfo, path: () => string) => (
+    <section class="st-inspector" aria-label="Edit">
+      <nav class="st-tabs" role="tablist" aria-label="Edit">
+        <For each={STUDIO_TABS}>
+          {(t) => (
+            <button type="button" role="tab" aria-selected={tab() === t.id} classList={{ on: tab() === t.id }} title={t.label} onClick={() => setTab(t.id)}>
+              <Dynamic component={t.icon} />
+              <span>{t.label}</span>
+              <Show when={t.id === "words" && struck().size}>
+                <b class="st-count">{struck().size}</b>
+              </Show>
+              <Show when={t.id === "files" && i().made.length}>
+                <b class="st-count">{i().made.length}</b>
+              </Show>
+            </button>
+          )}
+        </For>
+      </nav>
+      <div class="st-tab-body" classList={{ words: tab() === "words" }}>
+        <Show when={tab() === "steps"}>{stepsTab(i)}</Show>
+        <Show when={tab() === "words"}>{wordsTab(i)}</Show>
+        <Show when={tab() === "music"}>{musicTab()}</Show>
+        <Show when={tab() === "thumb"}>{thumbTab()}</Show>
+        <Show when={tab() === "files"}>{filesTab(i, path)}</Show>
+      </div>
+    </section>
+  );
 
   return (
-    <section class="studio">
+    <section class="studio" classList={{ picked: !!sel() }}>
+      {bin()}
       <Show
         when={sel()}
         fallback={
-          <div class="studio-list">
-            <Show when={recs()} fallback={<p class="note studio-empty">Loading your recordings…</p>}>
-              {(list) => (
-                <Show
-                  when={list().length}
-                  fallback={<p class="note studio-empty">Record a video first. It shows here, ready to edit.</p>}
-                >
-                  <p class="note">Pick a recording. It stays as it is: Studio makes a new video from it.</p>
-                  <ul class="rec-list">
-                    <For each={list()}>
-                      {(r) => (
-                        <li>
-                          <button type="button" class="rec-pick" onClick={() => void openRec(r.path)}>
-                            <span class="rec-name">{r.name.replace(/\.(mp4|wmv)$/i, "")}</span>
-                            <small class="note">
-                              {formatDate(r.modified)}
-                              {r.duration_ms ? ` · ${formatTimecode(r.duration_ms).main}` : ""} · {formatBytes(r.size_bytes)}
-                            </small>
-                            <Show when={props.edits[r.path] && !("done" in props.edits[r.path])}>
-                              <small class="note">Making the video…</small>
-                            </Show>
-                          </button>
-                        </li>
-                      )}
-                    </For>
-                  </ul>
-                </Show>
-              )}
-            </Show>
+          <div class="st-welcome">
+            <IconFilm />
+            <b>Pick a recording to edit</b>
+            <small class="note">It stays as it is: Studio makes a new video from it, with your cuts, steps and music.</small>
           </div>
         }
       >
         {(path) => (
-          <div class="studio-edit">
-            <header class="studio-head">
-              <button type="button" class="icon-btn" title="All recordings" onClick={() => (setSel(null), void loadList())}>
-                <IconBack />
-              </button>
-              <h2 title={path()}>{fileName(path()).replace(/\.(mp4|wmv)$/i, "")}</h2>
-            </header>
-            <Show when={info()} fallback={<p class="note">{loading() ? "Opening…" : ""}</p>}>
+          <>
+            {toolbar(path)}
+            <Show
+              when={info()}
+              fallback={
+                <div class="st-welcome">
+                  <small class="note">{loading() ? "Opening…" : ""}</small>
+                </div>
+              }
+            >
               {(i) => (
                 <>
-                  <div class="studio-preview">
-                    <Show when={picture()} fallback={<div class="studio-picture-empty" />}>
-                      <img src={picture()!} alt="The recording at this moment" />
-                    </Show>
-                    <input
-                      type="range"
-                      class="scrub"
-                      aria-label="Moment shown"
-                      min={0}
-                      max={Math.max(1, i().durationMs)}
-                      step={100}
-                      value={at()}
-                      onInput={(e) => setAt(Number(e.currentTarget.value))}
-                    />
-                    <div class="trim-bar" aria-hidden="true">
-                      <span
-                        style={{
-                          left: `${(trim()[0] * 100) / Math.max(1, i().durationMs)}%`,
-                          width: `${((Math.min(trim()[1], i().durationMs) - trim()[0]) * 100) / Math.max(1, i().durationMs)}%`,
-                        }}
-                      />
-                    </div>
-                    <div class="row-actions trim-actions">
-                      <small class="note">{formatTimecode(at()).main}</small>
-                      <button type="button" class="btn" title="The video starts here" disabled={at() >= trim()[1] - 1000} onClick={() => setTrim([at(), trim()[1]])}>
-                        Start here
-                      </button>
-                      <button type="button" class="btn" title="The video ends here" disabled={at() <= trim()[0] + 1000} onClick={() => setTrim([trim()[0], at()])}>
-                        End here
-                      </button>
-                      <Show when={trim()[0] > 0 || trim()[1] < i().durationMs}>
-                        <button type="button" class="text-btn" onClick={() => setTrim([0, i().durationMs])}>
-                          Keep it all
-                        </button>
-                      </Show>
-                    </div>
-                    <small class="note">
-                      Keeps {formatTimecode(trim()[0]).main} to {formatTimecode(Math.min(trim()[1], i().durationMs)).main}
-                      <Show when={cutWordsMs() > 0}> · {formatTimecode(cutWordsMs()).main} of words cut</Show> · about {formatTimecode(kept()).main} before the steps
-                    </small>
-                  </div>
-
-                  <Card title="Preset">
-                    <div class="preset-row" role="radiogroup" aria-label="Preset">
-                      <For each={PRESET_INFO}>
-                        {(pr) => (
-                          <button
-                            type="button"
-                            role="radio"
-                            class="preset"
-                            classList={{ on: preset() === pr.id }}
-                            aria-checked={preset() === pr.id}
-                            title={pr.about}
-                            onClick={() => {
-                              props.setMany(applyPreset(pr.id));
-                              if (needsWords({ ...p(), ...applyPreset(pr.id) })) props.needModel(true);
-                            }}
-                          >
-                            <b>{pr.label}</b>
-                            <small>{pr.about}</small>
-                          </button>
-                        )}
-                      </For>
-                    </div>
-                    <Show when={!preset()}>
-                      <small class="note">Custom: you changed the steps below.</small>
-                    </Show>
-                  </Card>
-
-                  <Card title="Steps">
-                    <div class="step-chips">
-                      <For each={QUICK}>
-                        {(q) => (
-                          <button
-                            type="button"
-                            class="step-chip"
-                            classList={{ on: !!stepOn(q.key) }}
-                            aria-pressed={!!stepOn(q.key)}
-                            title={q.title}
-                            disabled={(q.words && !props.model.supported) || (q.key !== "removeSilences" && q.key !== "autoZoom" && q.key !== "introOutro" && !i().audio)}
-                            onClick={() => toggleStep(q.key, !stepOn(q.key))}
-                          >
-                            <Dynamic component={q.icon} />
-                            {q.label}
-                          </button>
-                        )}
-                      </For>
-                    </div>
-                    <Show when={needsWords(p()) && props.modelNote && !props.model.ready}>
-                      <small class="note">{props.modelNote}</small>
-                    </Show>
-                    <Show when={!i().audio}>
-                      <small class="note">This recording has no sound, so the steps that use your words are off.</small>
-                    </Show>
-                    <div class="row-actions">
-                      <button type="button" class="text-btn" aria-expanded={more() === "steps"} onClick={() => setMore(more() === "steps" ? null : "steps")}>
-                        {more() === "steps" ? "Fewer settings" : "Step settings"}
-                      </button>
-                      <button type="button" class="text-btn" aria-expanded={more() === "intro"} onClick={() => setMore(more() === "intro" ? null : "intro")}>
-                        {more() === "intro" ? "Hide intro & outro" : "Intro & outro"}
-                      </button>
-                    </div>
-                  </Card>
-                  <Show when={more() === "steps"}>
-                    <Card>{props.stepsPanel()}</Card>
-                  </Show>
-                  <Show when={more() === "intro"}>{props.introPanel()}</Show>
-
-                  <Card title="Words">
-                    <Show
-                      when={words()}
-                      fallback={
-                        <div class="words-empty">
-                          <small class="note">
-                            {!i().audio
-                              ? "This recording has no sound."
-                              : hearing()
-                                ? `Listening… ${hearing()!.percent}%`
-                                : "See what you said and click words to cut them from the video."}
-                          </small>
-                          <Show when={i().audio && !hearing()}>
-                            <button type="button" class="btn" disabled={!props.model.supported || (props.model.downloading && !props.model.ready)} onClick={() => void hear()}>
-                              {props.model.ready ? "Show the words" : props.model.downloading ? "Getting the speech model…" : "Get the speech model"}
-                            </button>
-                          </Show>
-                        </div>
-                      }
-                    >
-                      {(w) => (
-                        <>
-                          <small class="note">Click a word to cut it, Shift+click to cut everything up to it, or click the time to cut a whole sentence. Click again to keep it.</small>
-                          <div class="transcript">
-                            <For each={w()}>
-                              {(sentence, si) => (
-                                <p class="sentence">
-                                  <button type="button" class="sentence-time" title="Cut or keep the whole sentence" onClick={() => strikeSentence(si())}>
-                                    {formatTimecode(sentence[0]?.[0] ?? 0).main}
-                                  </button>
-                                  <For each={sentence}>
-                                    {(word, wi) => (
-                                      <>
-                                        {" "}
-                                        <button
-                                          type="button"
-                                          class="word"
-                                          classList={{ struck: struck().has(`${si()}:${wi()}`) }}
-                                          onClick={(e) => {
-                                            strike(si(), wi(), e.shiftKey);
-                                            setAt(word[0]);
-                                          }}
-                                        >
-                                          {word[2]}
-                                        </button>
-                                      </>
-                                    )}
-                                  </For>
-                                </p>
-                              )}
-                            </For>
-                          </div>
-                          <Show when={struck().size}>
-                            <div class="row-actions">
-                              <small class="note">{struck().size} words cut</small>
-                              <button type="button" class="text-btn" onClick={() => setStruck(new Set<string>())}>
-                                Keep all words
-                              </button>
-                            </div>
-                          </Show>
-                        </>
-                      )}
-                    </Show>
-                  </Card>
-
-                  <Card title="Music">
-                    <Line icon={<IconMusic />} label="Background music" hint="Plays under the whole video and gets quieter while you speak.">
-                      <span class="row-actions">
-                        <button type="button" class="btn" title={p().studioMusic || undefined} onClick={() => void pickStudioMusic()}>
-                          {p().studioMusic ? fileName(p().studioMusic) : "Pick music"}
-                        </button>
-                        <Show when={p().studioMusic}>
-                          <button type="button" class="icon-btn" title="Remove the music" aria-label="Remove the music" onClick={() => props.save("studioMusic", "")}>
-                            <IconX />
-                          </button>
-                        </Show>
-                      </span>
-                    </Line>
-                    <Show when={p().studioMusic}>
-                      <Line label="Volume" stack>
-                        <input
-                          type="range"
-                          min={0}
-                          max={100}
-                          step={5}
-                          aria-label="Music volume"
-                          value={p().studioMusicVolume}
-                          onChange={(e) => props.save("studioMusicVolume", Number(e.currentTarget.value))}
-                        />
-                      </Line>
-                    </Show>
-                  </Card>
-
-                  <Card title="Thumbnail">
-                    <Line label="Title on it" stack>
-                      <input
-                        type="text"
-                        class="text-input"
-                        maxLength={80}
-                        placeholder="How to…"
-                        aria-label="Thumbnail title"
-                        value={thumbTitle()}
-                        onInput={(e) => setThumbTitle(e.currentTarget.value)}
-                      />
-                    </Line>
-                    <small class="note">Uses the picture at {formatTimecode(at()).main}. Move the slider above to pick another.</small>
-                    <Show when={thumb()}>
-                      <img class="thumb-preview" src={thumb()!} alt="Thumbnail preview" />
-                    </Show>
-                    <div class="row-actions">
-                      <button type="button" class="btn" disabled={thumbBusy()} onClick={() => void makeThumb(false)}>
-                        Preview
-                      </button>
-                      <button type="button" class="btn" disabled={thumbBusy()} onClick={() => void makeThumb(true)}>
-                        Save thumbnail
-                      </button>
-                    </div>
-                  </Card>
-
-                  <Card title="Export">
-                    <Choice label="Video to make" value={p().studioExport} options={EXPORT_CHOICES} onChange={(v) => props.save("studioExport", v)} />
-                    <ToggleRow
-                      label="Make it right after recording"
-                      note="Each new recording becomes a video with these steps as soon as you stop. The recording is kept as it is."
-                      checked={p().editAfterRecording}
-                      onChange={(v) => props.save("editAfterRecording", v)}
-                    />
-                  </Card>
-
-                  <div class="studio-make">
-                    <Show
-                      when={running()}
-                      fallback={
-                        <>
-                          <button type="button" class="btn primary make-btn" disabled={starting() || (waitsForModel() && !props.model.supported)} onClick={() => void make()}>
-                            <IconSparkle />
-                            Make the video
-                          </button>
-                          <Show when={waitsForModel()}>
-                            <small class="note">{props.model.downloading ? "Waiting for the speech model to download." : "The speech model downloads first."}</small>
-                          </Show>
-                        </>
-                      }
-                    >
-                      {(r) => (
-                        <div class="edit-progress" role="status">
-                          <div class="edit-line">
-                            <button type="button" class="edit-open" title="Show the steps" onClick={() => props.openEdit(path())}>
-                              <small class="note">
-                                {r().label}… {r().percent}%<Show when={timeLeft(r().secondsLeft)}> · {timeLeft(r().secondsLeft)}</Show>
-                              </small>
-                            </button>
-                            <button type="button" class="text-btn" onClick={() => props.stopEdit(path())}>
-                              Stop
-                            </button>
-                          </div>
-                          <div class="edit-bar">
-                            <span style={{ width: `${r().percent}%` }} />
-                          </div>
-                        </div>
-                      )}
-                    </Show>
-                    <Show when={edit()}>{(e) => ("done" in e() ? props.editResult(e() as { result: Edited | null; error: string | null }) : null)}</Show>
-                  </div>
-
-                  <Show when={i().made.length}>
-                    <Card title="Made from this recording">
-                      <ul class="made-list">
-                        <For each={i().made}>
-                          {(m) => (
-                            <li>
-                              <span class="made-name" title={m.name}>
-                                <b>{MADE_NAMES[m.kind]}</b>
-                                <small class="note">
-                                  {formatDate(m.modified)} · {formatBytes(m.sizeBytes)}
-                                </small>
-                              </span>
-                              <button type="button" class="icon-btn" title="Open" aria-label={`Open ${m.name}`} onClick={() => api.openPath(m.path).catch((e) => props.onError(e.message))}>
-                                <IconPlay />
-                              </button>
-                              <button type="button" class="icon-btn" title="Show in folder" aria-label={`Show ${m.name} in its folder`} onClick={() => api.revealPath(m.path).catch((e) => props.onError(e.message))}>
-                                <IconFolder />
-                              </button>
-                            </li>
-                          )}
-                        </For>
-                      </ul>
-                    </Card>
-                  </Show>
+                  {viewer(i)}
+                  {inspector(i, path)}
+                  {timeline(i)}
                 </>
               )}
             </Show>
-          </div>
+          </>
         )}
       </Show>
     </section>
