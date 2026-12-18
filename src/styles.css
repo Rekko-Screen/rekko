@@ -1664,6 +1664,26 @@ html[data-keyboard] .source:has(select:focus) {
     font-size: 38px;
   }
 }
+/* Square or tall windows (the default is a 700 × 700 square): the record deck
+   on top, the screen, microphone, sound and camera under it. */
+@media (min-width: 640px) and (max-aspect-ratio: 5/4) {
+  .home {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto auto auto;
+    gap: 16px;
+  }
+  .deck {
+    grid-column: 1;
+    grid-row: 1;
+    min-height: 240px;
+  }
+  .home-side {
+    grid-row: 2;
+  }
+  .home-after {
+    grid-row: 3;
+  }
+}
 @media (min-height: 760px) and (min-width: 640px) {
   .main {
     padding-top: 28px;

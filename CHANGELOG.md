@@ -28,6 +28,9 @@ run `Rekko.exe`, no installation). Windows 10 1903+ or Windows 11 (64-bit) with 
 - Auto zoom is calmer. It zooms when you type for a while or click several times in one place.
   A single click, a double click or clicks spread over the screen no longer zoom, zooms stay at
   least 4 seconds apart, and there are 4 at most in a minute.
+- Rekko opens as a medium square window, 700 × 700, with the record button on top and the
+  screen, microphone, sound and camera under it. On a smaller screen the square shrinks to fit.
+  The window can still be resized and maximized, and a wide window keeps the two columns.
 - New defaults: videos record in Full HD (1080p) at 30 frames a second (a smaller screen stays
   at its own size). Saved settings keep their resolution.
 - Reset all settings now gives each mode its recommended settings and keeps the mode. Artisan

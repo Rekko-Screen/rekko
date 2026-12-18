@@ -14,8 +14,8 @@
       {
         "label": "main",
         "title": "Rekko",
-        "width": 320,
-        "height": 560,
+        "width": 700,
+        "height": 700,
         "minWidth": 300,
         "minHeight": 500,
         "maximizable": true,
