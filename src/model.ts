@@ -9,6 +9,7 @@ import type {
   CameraOptions,
   CameraPosition,
   CameraSize,
+  CursorStyle,
   Effects,
   EncoderPref,
   FormatStatus,
@@ -81,6 +82,10 @@ export type Prefs = {
   // While recording (each off by default, each with its own switch).
   /** A soft halo around the mouse and a ripple on every click. */
   cursorHighlight: boolean;
+  /** Halo and ripples, ripples only, or the halo only. */
+  cursorStyle: CursorStyle;
+  /** Colour of the halo and the left-click ripples. */
+  cursorColor: string;
   /** Keyboard shortcuts pressed (Ctrl+S…) shown at the bottom of the video. */
   keystrokes: boolean;
   /** Draw on the screen (pen, arrows, circles) with `drawShortcut`. */
@@ -282,6 +287,19 @@ export type ShotKind = "full" | "area";
 
 export const PREFS_KEY = "rekko.prefs.v1";
 
+/** The usual colour of the cursor halo. */
+export const CURSOR_YELLOW = "#ffd60a";
+
+/** What the cursor highlight shows. */
+export const CURSOR_STYLES: { id: CursorStyle; label: string; title: string }[] = [
+  { id: "both", label: "Circle and clicks", title: "A circle follows the mouse, and each click makes a ripple" },
+  { id: "clicks", label: "Clicks only", title: "Only a ripple on each click, nothing while the mouse rests" },
+  { id: "circle", label: "Circle only", title: "A circle follows the mouse, with no ripples" },
+];
+
+/** Ready-made colours for the cursor highlight. */
+export const CURSOR_COLORS = ["#ffd60a", "#ff453a", "#30d158", "#0a84ff", "#bf5af2", "#ffffff"];
+
 export const DEFAULT_PREFS: Prefs = {
   mode: "screen",
   fps: 30,
@@ -314,6 +332,8 @@ export const DEFAULT_PREFS: Prefs = {
   videoQuality: "high",
   videoKbps: 0,
   cursorHighlight: false,
+  cursorStyle: "both",
+  cursorColor: CURSOR_YELLOW,
   keystrokes: false,
   drawing: false,
   drawShortcut: DEFAULT_SHORTCUTS.draw,
@@ -480,6 +500,8 @@ export function normalizePrefs(raw: unknown): Prefs {
     videoQuality: oneOf(o.videoQuality, VIDEO_QUALITIES.map((q) => q.id), d.videoQuality),
     videoKbps: videoKbps(o.videoKbps),
     cursorHighlight: bool(o.cursorHighlight, d.cursorHighlight),
+    cursorStyle: oneOf(o.cursorStyle, CURSOR_STYLES.map((c) => c.id), d.cursorStyle),
+    cursorColor: hexColor(o.cursorColor, d.cursorColor),
     keystrokes: bool(o.keystrokes, d.keystrokes),
     drawing: bool(o.drawing, d.drawing),
     drawShortcut: shortcut(o.drawShortcut, d.drawShortcut),
@@ -766,6 +788,8 @@ export function recordOptions(prefs: Prefs, source: SourceSel | null, cameras: n
 export function effectsOf(p: Prefs): Effects {
   return {
     cursorHighlight: p.cursorHighlight,
+    cursorStyle: p.cursorStyle,
+    cursorColor: p.cursorColor,
     keystrokes: p.keystrokes,
     drawing: p.drawing,
     layouts: p.layouts,

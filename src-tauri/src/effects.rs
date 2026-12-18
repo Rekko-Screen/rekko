@@ -14,6 +14,12 @@ pub const ZOOM_MAX: f32 = 3.0;
 pub struct Effects {
     /// Halo around the cursor and a ripple on each click (live).
     pub cursor_highlight: bool,
+    /// What the highlight shows: "clicks" (ripples only), "circle" (the
+    /// halo only), anything else both.
+    pub cursor_style: String,
+    /// Colour of the halo and left-click ripples, like "#ffd60a"; empty or
+    /// wrong for the usual yellow.
+    pub cursor_color: String,
     /// Shortcuts shown at the bottom of the video.
     pub keystrokes: bool,
     /// Drawing on the screen with a hotkey (live).
@@ -86,6 +92,21 @@ pub struct Effects {
 }
 
 impl Effects {
+    /// Whether the halo follows the mouse all the time.
+    pub fn cursor_circle(&self) -> bool {
+        self.cursor_highlight && self.cursor_style != "clicks"
+    }
+
+    /// Whether each click makes a ripple.
+    pub fn click_ripples(&self) -> bool {
+        self.cursor_highlight && self.cursor_style != "circle"
+    }
+
+    /// Colour of the halo and the left-click ripples.
+    pub fn cursor_rgb(&self) -> (u8, u8, u8) {
+        crate::cards::parse_hex(&self.cursor_color).unwrap_or(crate::compose::HALO)
+    }
+
     pub fn zoom(&self) -> f32 {
         if self.zoom_level.is_finite() {
             self.zoom_level.clamp(ZOOM_MIN, ZOOM_MAX)
@@ -314,5 +335,22 @@ mod tests {
         e.intro = false;
         e.outro = false;
         assert_eq!(e.music(), None, "no cards, no music");
+    }
+
+    #[test]
+    fn the_cursor_highlight_can_show_only_the_clicks() {
+        let mut e = Effects { cursor_highlight: true, ..Default::default() };
+        assert!(e.cursor_circle() && e.click_ripples(), "both by default");
+        e.cursor_style = "clicks".into();
+        assert!(!e.cursor_circle() && e.click_ripples());
+        e.cursor_style = "circle".into();
+        assert!(e.cursor_circle() && !e.click_ripples());
+        e.cursor_highlight = false;
+        assert!(!e.cursor_circle() && !e.click_ripples());
+        assert_eq!(e.cursor_rgb(), crate::compose::HALO);
+        e.cursor_color = "#ff0080".into();
+        assert_eq!(e.cursor_rgb(), (255, 0, 128));
+        e.cursor_color = "nope".into();
+        assert_eq!(e.cursor_rgb(), crate::compose::HALO);
     }
 }

@@ -91,6 +91,8 @@ import {
   type ShotKind,
   type SubtitleLanguage,
   timeLeft,
+  CURSOR_COLORS,
+  CURSOR_STYLES,
 } from "./model.ts";
 import { allSelected, prune, selectAll, selectedPaths, toggle as toggleSelected } from "./selection.ts";
 import { DEFAULT_SHORTCUTS, fromKeyPress } from "./shortcuts.ts";
@@ -2846,10 +2848,47 @@ export default function App() {
               <ToggleRow
                 icon={<IconCursor />}
                 label="Cursor highlight"
-                note="A soft halo around the mouse and a ripple on every click."
+                note="A soft circle around the mouse, a ripple on every click, or one of the two."
                 checked={prefs.cursorHighlight}
                 onChange={(v) => save("cursorHighlight", v)}
               />
+              <Show when={prefs.cursorHighlight}>
+                <Line label="Show" hint="Clicks only draws nothing while the mouse rests.">
+                  <Choice
+                    label="What the cursor highlight shows"
+                    value={prefs.cursorStyle}
+                    options={CURSOR_STYLES.map((c) => ({ value: c.id, label: c.label, title: c.title }))}
+                    onChange={(v) => save("cursorStyle", v)}
+                  />
+                </Line>
+                <Line label="Colour" hint="Right clicks stay a different colour.">
+                  <div class="swatches" role="radiogroup" aria-label="Cursor highlight colour">
+                    <For each={CURSOR_COLORS}>
+                      {(c) => (
+                        <button
+                          type="button"
+                          role="radio"
+                          class="swatch"
+                          classList={{ on: prefs.cursorColor === c }}
+                          aria-checked={prefs.cursorColor === c}
+                          aria-label={c}
+                          title={c}
+                          style={{ background: c }}
+                          onClick={() => save("cursorColor", c)}
+                        />
+                      )}
+                    </For>
+                    <input
+                      class="color-input"
+                      type="color"
+                      aria-label="Another colour"
+                      title="Another colour"
+                      value={prefs.cursorColor}
+                      onInput={(e) => save("cursorColor", hexColor(e.currentTarget.value, prefs.cursorColor))}
+                    />
+                  </div>
+                </Line>
+              </Show>
               <ToggleRow
                 icon={<IconKeys />}
                 label="Show shortcuts"

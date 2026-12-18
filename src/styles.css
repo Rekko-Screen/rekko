@@ -1935,3 +1935,23 @@ html[data-keyboard] .source:has(select:focus) {
 .step-pct {
   font-variant-numeric: tabular-nums;
 }
+
+/* ---------- cursor highlight colour ---------- */
+.swatches {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.swatch {
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border-radius: 50%;
+  border: 1px solid var(--line);
+  cursor: pointer;
+}
+.swatch.on {
+  outline: 2px solid var(--ink);
+  outline-offset: 2px;
+}

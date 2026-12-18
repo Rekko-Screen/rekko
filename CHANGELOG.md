@@ -4,6 +4,16 @@ All notable changes to Rekko are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [0.17.0] - 2026-12-18
+
+Download `Rekko_0.17.0_x64_Setup.exe` (installer) or `Rekko_0.17.0_x64_portable.zip` (unzip and
+run `Rekko.exe`, no installation). Windows 10 1903+ or Windows 11 (64-bit) with WebView2.
+
+### Added
+- Cursor highlight (Settings → Effects) lets you choose what it shows: the circle and the
+  clicks, the clicks only (nothing while the mouse rests), or the circle only.
+- Its colour: six ready-made colours or any other. Right clicks stay a different colour.
+
 ## [0.16.1] - 2026-12-18
 
 Download `Rekko_0.16.1_x64_Setup.exe` (installer) or `Rekko_0.16.1_x64_portable.zip` (unzip and

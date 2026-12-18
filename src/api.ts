@@ -86,8 +86,14 @@ export type RecordOptions = {
 };
 
 /** The effects of a recording, as Settings has them (see the Rust `Effects`). */
+export type CursorStyle = "both" | "clicks" | "circle";
+
 export type Effects = {
   cursorHighlight: boolean;
+  /** "both", "clicks" (ripples only) or "circle" (halo only). */
+  cursorStyle: CursorStyle;
+  /** Halo and ripple colour, like "#ffd60a". */
+  cursorColor: string;
   keystrokes: boolean;
   drawing: boolean;
   layouts: boolean;
