@@ -93,6 +93,7 @@ import {
   timeLeft,
   CURSOR_COLORS,
   CURSOR_STYLES,
+  screenSizeLine,
 } from "./model.ts";
 import { allSelected, prune, selectAll, selectedPaths, toggle as toggleSelected } from "./selection.ts";
 import { DEFAULT_SHORTCUTS, fromKeyPress } from "./shortcuts.ts";
@@ -1110,16 +1111,21 @@ export default function App() {
     if (r.subtitlesPath) made.push("subtitles added");
     if (r.subtitleFiles?.length) made.push(r.subtitleFiles.length === 1 ? "subtitle file saved" : `${r.subtitleFiles.length} subtitle files saved`);
     if (r.shortPath) made.push("Short saved");
+    if (r.shortPaths?.length) made.push(r.shortPaths.length === 1 ? "1 Short of the best moment saved" : `${r.shortPaths.length} Shorts of the best moments saved`);
     if (r.chaptersPath) made.push("chapter list saved");
+    if (r.youtube) made.push("YouTube title, description and tags written");
     const line = made.join(", ");
     return line ? line.charAt(0).toUpperCase() + line.slice(1) + "." : "Nothing needed changing.";
   }
   async function copyChapters(text: string) {
+    await copyText(text, "Chapters copied. Paste them in the YouTube description.", "the chapters");
+  }
+  async function copyText(text: string, done: string, what: string) {
     try {
       await navigator.clipboard.writeText(text);
-      flash("Chapters copied. Paste them in the YouTube description.");
+      flash(done);
     } catch {
-      setError("Couldn't copy the chapters.");
+      setError(`Couldn't copy ${what}.`);
     }
   }
   /** A recording is being edited (or waits for it). */
@@ -1388,7 +1394,7 @@ export default function App() {
     if (s.kind === "area") return `Top-left corner at ${s.x}, ${s.y}`;
     if (s.kind === "monitor") {
       const m = sources().monitors.find((m) => m.id === s.id);
-      return m ? `${m.width} × ${m.height}${m.primary ? " · main" : ""}` : "";
+      return m ? screenSizeLine(m.width, m.height, m.primary, prefs.resolution) : "";
     }
     const w = sources().windows.find((w) => w.id === s.id);
     return w ? (w.process || "window").replace(/\.exe$/i, "") : "";
@@ -1505,7 +1511,7 @@ export default function App() {
     setShortcutErr({});
     void applyShortcuts();
     void api.setExcludeFromCapture(prefs.hideSelf).catch(() => false);
-    needModel(inUse(prefs).subtitles || inUse(prefs).cutFillers || inUse(prefs).autoChapters || inUse(prefs).subtitleFiles);
+    needModel(inUse(prefs).subtitles || inUse(prefs).cutFillers || inUse(prefs).autoChapters || inUse(prefs).autoShorts || inUse(prefs).youtubeText || inUse(prefs).subtitleFiles);
   }
 
   /** Saves a new shortcut; returns why it can't be used, if so. */
@@ -2395,6 +2401,31 @@ export default function App() {
                                 Play the Short
                               </button>
                             </Show>
+                            <For each={r().shortPaths ?? []}>
+                              {(path, i) => (
+                                <button type="button" class="btn" onClick={() => api.openPath(path).catch((e) => setError(e.message))}>
+                                  <IconPlay />
+                                  {(r().shortPaths?.length ?? 0) > 1 ? `Short ${i() + 1}` : "Play the Short"}
+                                </button>
+                              )}
+                            </For>
+                            <Show when={r().youtube}>
+                              {(yt) => (
+                                <>
+                                  <button type="button" class="btn" onClick={() => void copyText(yt().title, "Title copied.", "the title")}>
+                                    Copy title
+                                  </button>
+                                  <button type="button" class="btn" onClick={() => void copyText(yt().description, "Description copied. The chapters are in it.", "the description")}>
+                                    Copy description
+                                  </button>
+                                  <Show when={yt().tags.length}>
+                                    <button type="button" class="btn" onClick={() => void copyText(yt().tags.join(", "), "Tags copied.", "the tags")}>
+                                      Copy tags
+                                    </button>
+                                  </Show>
+                                </>
+                              )}
+                            </Show>
                           </div>
                         </>
                       )}
@@ -3059,6 +3090,30 @@ export default function App() {
                   disabled={!model().supported}
                   onChange={(v) => {
                     save("autoChapters", v);
+                    needModel(v);
+                  }}
+                />
+                <ToggleRow
+                  icon={<IconSparkle />}
+                  label="Best moments as Shorts"
+                  note="Picks the 2 or 3 best moments from what you said and saves each as a vertical Short: your camera on top, big subtitles, and your screen below, following what you do."
+                  status={!prefs.subtitles && prefs.autoShorts ? modelNote() : null}
+                  checked={prefs.autoShorts}
+                  disabled={!model().supported}
+                  onChange={(v) => {
+                    save("autoShorts", v);
+                    needModel(v);
+                  }}
+                />
+                <ToggleRow
+                  icon={<IconNotes />}
+                  label="YouTube title, description and tags"
+                  note="Written from what you said, saved in a text file next to the video, ready to copy. Done on this PC, nothing is sent anywhere."
+                  status={!prefs.subtitles && prefs.youtubeText ? modelNote() : null}
+                  checked={prefs.youtubeText}
+                  disabled={!model().supported}
+                  onChange={(v) => {
+                    save("youtubeText", v);
                     needModel(v);
                   }}
                 />

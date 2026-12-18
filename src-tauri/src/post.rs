@@ -65,8 +65,21 @@ pub struct Edited {
     pub subtitles_path: Option<String>,
     /// Subtitle files saved next to the video (Wizard), one per language.
     pub subtitle_files: Vec<String>,
+    /// The best moments as Shorts (Wizard), in time order.
+    pub short_paths: Vec<String>,
+    /// Title, description and tags for YouTube (Wizard).
+    pub youtube: Option<YouTube>,
+    pub youtube_path: Option<String>,
     /// Things that didn't work while the rest did.
     pub warnings: Vec<String>,
+}
+
+#[derive(Serialize, Clone, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct YouTube {
+    pub title: String,
+    pub description: String,
+    pub tags: Vec<String>,
 }
 
 pub const CANCELLED: &str = "Editing was stopped. The recording was kept as it was.";
@@ -175,7 +188,8 @@ fn run_inner(job: &Job, plan: &std::cell::RefCell<Plan>, progress: &mut Report) 
     let burns_english = edits && fx.subtitles && fx.translates();
     let needs_english = burns_english || (fx.file_english() && !fx.speaks_english());
     let original = fx.auto_chapters
-        || (edits && (fx.cut_fillers || (fx.subtitles && !fx.translates())))
+        || fx.youtube_text
+        || (edits && (fx.cut_fillers || fx.auto_shorts || (fx.subtitles && !fx.translates())))
         || fx.file_spoken()
         || (fx.file_english() && fx.speaks_english());
     let listen_task = if fx.listens_first() { "Listening" } else { "Writing subtitles" };
@@ -294,7 +308,7 @@ fn run_inner(job: &Job, plan: &std::cell::RefCell<Plan>, progress: &mut Report) 
     let marks: &[u64] = if fx.chapters { &job.log.chapters } else { &[] };
     let chapters = match &said {
         Some(w) if fx.auto_chapters => {
-            let found = crate::smart_edit::chapters(&w.concat(), marks, &timeline);
+            let found = crate::smart_edit::chapters(&w.concat(), marks, &timeline, &vocab.terms);
             if found.is_none() && marks.is_empty() {
                 out.warnings.push("No chapters: the video is short or keeps to one subject.".into());
             }
@@ -309,6 +323,42 @@ fn run_inner(job: &Job, plan: &std::cell::RefCell<Plan>, progress: &mut Report) 
             Err(e) => out.warnings.push(format!("Couldn't save the chapter list: {e}")),
         }
         out.chapters = Some(text);
+    }
+
+    // What was said, by sentence, on the final cut: for the best moments
+    // and the YouTube copy.
+    let spoken: Vec<crate::topics::Sentence> = match &said {
+        Some(w) if (edits && fx.auto_shorts) || fx.youtube_text => {
+            let placed: Vec<edit_plan::Timed> = w.iter().flat_map(|seg| timeline.words_to_output(seg)).collect();
+            crate::topics::sentences(&placed)
+        }
+        _ => Vec::new(),
+    };
+    let mut moments = Vec::new();
+    if edits && fx.auto_shorts && said.is_some() {
+        let mut done: Vec<u64> = job.log.clicks.iter().map(|c| c.t).chain(job.log.typing.iter().map(|f| f.t)).filter_map(|t| timeline.to_output(t)).collect();
+        done.sort_unstable();
+        let content = (timeline.intro_ms, timeline.output_ms().saturating_sub(timeline.outro_ms));
+        moments = crate::moments::pick(&spoken, &done, content.0, content.1, &vocab.terms);
+        if moments.is_empty() {
+            out.warnings.push("No Shorts were made: nothing was said in the video.".into());
+        }
+    }
+    if fx.youtube_text {
+        let parts: Vec<Vec<crate::topics::Sentence>> =
+            moments.iter().map(|m| spoken.iter().filter(|s| s.start >= m.start && s.end <= m.end).cloned().collect()).collect();
+        match crate::youtube::write(&spoken, out.chapters.as_deref(), &parts, &vocab.terms) {
+            Some(copy) => {
+                let p = sibling(&job.path, format!("{} YouTube.txt", stem(&job.path)));
+                match std::fs::write(&p, copy.text()) {
+                    Ok(()) => out.youtube_path = Some(p.to_string_lossy().into_owned()),
+                    Err(e) => out.warnings.push(format!("Couldn't save the YouTube text: {e}")),
+                }
+                out.youtube = Some(YouTube { title: copy.title, description: copy.description, tags: copy.tags });
+            }
+            None if said.is_some() => out.warnings.push("No YouTube title: too little was said.".into()),
+            None => {}
+        }
     }
 
     // 4. English, when the subtitles or a file are in English.
@@ -365,7 +415,7 @@ fn run_inner(job: &Job, plan: &std::cell::RefCell<Plan>, progress: &mut Report) 
     // 6. Subtitles written into the video, on the final cut.
     let mut cues = Vec::new();
     if fx.subtitles {
-        let words = if fx.translates() { english.take() } else { said.take() };
+        let words = if fx.translates() { english.take() } else { said.clone() };
         if let Some(w) = words {
             cues = place(&w);
         }
@@ -378,10 +428,14 @@ fn run_inner(job: &Job, plan: &std::cell::RefCell<Plan>, progress: &mut Report) 
             }
         }
     }
+    // The Shorts always have subtitles: the ones written into the video, or
+    // else the words as said.
+    let spoken_cues = if cues.is_empty() && !moments.is_empty() { said.as_deref().map(&place).unwrap_or_default() } else { Vec::new() };
+    let short_cues = if cues.is_empty() { &spoken_cues } else { &cues };
     cancelled()?;
 
-    // 7. The video (and the Short).
-    let rendered = render(job, &timeline, &cues, &mut out.warnings, &mut |p, d| {
+    // 7. The video (and the Shorts).
+    let rendered = render(job, &timeline, &cues, &moments, short_cues, &mut out.warnings, &mut |p, d| {
         progress("Editing the video", d, at + p * (100 - at) / 100)
     })?;
     out.edited = true;
@@ -389,6 +443,7 @@ fn run_inner(job: &Job, plan: &std::cell::RefCell<Plan>, progress: &mut Report) 
     out.size_bytes = file_size(&rendered.path);
     out.duration_ms = mf_writer::duration_ms(&rendered.path).unwrap_or(timeline.output_ms());
     out.short_path = rendered.short.map(|p| p.to_string_lossy().into_owned());
+    out.short_paths = rendered.moments.iter().map(|p| p.to_string_lossy().into_owned()).collect();
     Ok(out)
 }
 
@@ -599,6 +654,90 @@ impl Captions<'_> {
 struct Rendered {
     path: PathBuf,
     short: Option<PathBuf>,
+    moments: Vec<PathBuf>,
+}
+
+/// The writer settings of a vertical video of `sw × sh` made from `cfg`:
+/// always MP4, with a bitrate that keeps it sharp.
+fn short_config(cfg: WriterConfig, sw: usize, sh: usize) -> WriterConfig {
+    let mut sc = cfg;
+    sc.width = sw as u32;
+    sc.height = sh as u32;
+    sc.encoding = VideoFormat::Mp4.encoding();
+    let area = (sw * sh) as f64 / (cfg.width as f64 * cfg.height as f64).max(1.0);
+    sc.bitrate = ((cfg.bitrate as f64 * area * 1.3) as u32).max(2_500_000);
+    sc
+}
+
+/// A Short of one of the best moments, being written.
+struct Clip {
+    start: u64,
+    end: u64,
+    /// Its number, from 1.
+    n: usize,
+    still: bool,
+    out: Option<Output>,
+    /// The frame of the edited video it starts at, once started.
+    first: Option<u64>,
+    frames: u64,
+    /// Sound frames written so far, and all it will have.
+    sound: u64,
+    sound_total: u64,
+}
+
+/// A soft, dark copy of the whole frame filling the Short, behind a screen
+/// that doesn't fill it.
+fn blurred_backdrop(buf: &mut [u8], (sw, sh): (usize, usize), cur: &[u8], (w, h): (usize, usize), m: Matrix) {
+    let (tw, th) = (((sw / 12) & !1).max(2), ((sh / 12) & !1).max(2));
+    let mut tiny = vec![0u8; tw * th * 3 / 2];
+    if let Some(mut t) = Canvas::new(&mut tiny, tw, th) {
+        t.draw_frame(cur, w, h, paint::cover_crop(w, h, sw, sh), 0, 0, tw, th, false);
+    }
+    if let Some(mut c) = Canvas::new(buf, sw, sh) {
+        c.draw_frame(&tiny, tw, th, (0.0, 0.0, tw as f32, th as f32), 0, 0, sw, sh, false);
+    }
+    dim_to_backdrop(buf, sw, sh, 0.55, m, compose::BACKDROP);
+}
+
+/// One frame of a moment's Short: the camera on top, the screen below
+/// following what happens (or all of it when still), or the camera alone
+/// filling it when the recording shows only the camera.
+#[allow(clippy::too_many_arguments)]
+fn moment_frame(
+    buf: &mut [u8],
+    (sw, sh): (usize, usize),
+    cur: &[u8],
+    (w, h): (usize, usize),
+    layout: Layout,
+    st: &crate::moments::Stack,
+    left_top: (f32, f32),
+    bubble: Option<&BubbleAt>,
+    silhouette: bool,
+    m: Matrix,
+) {
+    if layout != Layout::Screen {
+        if let Some(mut c) = Canvas::new(buf, sw, sh) {
+            c.draw_frame(cur, w, h, paint::cover_crop(w, h, sw, sh), 0, 0, sw, sh, false);
+        }
+        return;
+    }
+    let (x, y, dw, dh) = st.screen;
+    if st.still {
+        blurred_backdrop(buf, (sw, sh), cur, (w, h), m);
+        if let Some(mut c) = Canvas::new(buf, sw, sh) {
+            c.draw_frame(cur, w, h, (0.0, 0.0, w as f32, h as f32), x, y, dw, dh, false);
+        }
+    } else if let Some(mut c) = Canvas::new(buf, sw, sh) {
+        if st.band > 0 {
+            c.fill_rect(0, 0, sw as i64, st.band as i64, paint::Yuv::rgb(m, compose::BACKDROP.0, compose::BACKDROP.1, compose::BACKDROP.2));
+        }
+        c.draw_frame(cur, w, h, (left_top.0, left_top.1, st.crop.0, st.crop.1), x, y, dw, dh, false);
+    }
+    if let (Some(b), Some((cx, cy, d))) = (bubble, st.camera) {
+        if let Some(t) = bubble_tile(cur, w, h, b, d, silhouette) {
+            overlay::composite(buf, sw, sh, &t, cx, cy);
+        }
+    }
 }
 
 /// A writer for an edited file, removed again if it isn't finished.
@@ -741,10 +880,13 @@ fn load_music(path: &Path, max_ms: u64) -> Result<Vec<i16>, String> {
     Ok(pcm)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render(
     job: &Job,
     timeline: &Timeline,
     cues: &[Cue],
+    moments: &[crate::moments::Moment],
+    short_cues: &[Cue],
     warnings: &mut Vec<String>,
     progress: &mut dyn FnMut(u32, &str),
 ) -> Result<Rendered, String> {
@@ -779,6 +921,45 @@ fn render(
     };
     let (sw, sh) = short_size(h);
     let follow = FollowTrack::build(&moves, out_dur, (h as f32 * 9.0 / 16.0 / w as f32).min(1.0));
+
+    // The best moments' Shorts: their layout with and without the camera,
+    // and windows that follow the mouse across and down.
+    let spx = compose::subtitle_px(sw, sh);
+    let stacks = [false, true].map(|camera| crate::moments::stack(w, h, sw, sh, camera, false, spx));
+    let still_stacks = [false, true].map(|camera| crate::moments::stack(w, h, sw, sh, camera, true, spx));
+    let moves_y: Vec<Focus> = moves.iter().map(|f| Focus { x: f.y, ..*f }).collect();
+    let tracks: Vec<(FollowTrack, FollowTrack)> = if moments.is_empty() {
+        Vec::new()
+    } else {
+        stacks
+            .iter()
+            .map(|st| (FollowTrack::build(&moves, out_dur, st.crop.0 / w as f32), FollowTrack::build(&moves_y, out_dur, st.crop.1 / h as f32)))
+            .collect()
+    };
+    let points: Vec<(u64, f32, f32)> = moves.iter().map(|f| (f.t, f.x, f.y)).collect();
+    let mut done: Vec<u64> =
+        log.clicks.iter().map(|c| c.t).chain(log.typing.iter().map(|f| f.t)).filter_map(|t| timeline.to_output(t)).collect();
+    done.sort_unstable();
+    let mut clips: Vec<Clip> = moments
+        .iter()
+        .enumerate()
+        .map(|(i, mo)| {
+            let frames = ((mo.end - mo.start) * fps).div_ceil(1000);
+            Clip {
+                start: mo.start,
+                end: mo.end,
+                n: i + 1,
+                still: crate::moments::is_still(&points, &done, mo.start, mo.end),
+                out: None,
+                first: None,
+                frames: 0,
+                sound: 0,
+                sound_total: frames * AUDIO_RATE as u64 / fps,
+            }
+        })
+        .collect();
+    let clip_cfg = short_config(cfg, sw, sh);
+    let mut clip_paths: Vec<PathBuf> = Vec::new();
 
     let logo = if fx.has_cards() && !fx.intro_logo.trim().is_empty() {
         match compose::load_logo(Path::new(fx.intro_logo.trim())) {
@@ -816,12 +997,7 @@ fn render(
     let ext = cfg.encoding.ext;
     let mut main = Output::create(sibling(&job.path, format!("{base}.editing.{ext}")), &cfg)?;
     let mut short = if fx.short_export {
-        let mut sc = cfg;
-        sc.width = sw as u32;
-        sc.height = sh as u32;
-        sc.encoding = VideoFormat::Mp4.encoding();
-        let area = (sw * sh) as f64 / (w * h) as f64;
-        sc.bitrate = ((cfg.bitrate as f64 * area * 1.3) as u32).max(2_500_000);
+        let sc = short_config(cfg, sw, sh);
         match Output::create(sibling(&job.path, format!("{base} (Short).editing.mp4")), &sc) {
             Ok(o) => Some(o),
             Err(e) => {
@@ -978,6 +1154,48 @@ fn render(
             out.writer().write_video(&sframe, time)?;
         }
 
+        // The best moments' Shorts: one is written while the video passes
+        // through it, and finished as soon as it is over.
+        let mut clip_on: Option<usize> = None;
+        for (k, clip) in clips.iter_mut().enumerate() {
+            let inside = out_ms_f >= clip.start as f64 && out_ms_f < clip.end as f64;
+            if clip.first.is_some() && !inside && clip.out.is_some() {
+                finish_clip(clip, &job.path, &base, fps, (sw, sh), &mut clip_paths, warnings);
+            }
+            let At::Source(src) = at else { continue };
+            if !inside {
+                continue;
+            }
+            if clip.first.is_none() {
+                clip.first = Some(i);
+                match Output::create(sibling(&job.path, format!("{base} (Short {}).editing.mp4", clip.n)), &clip_cfg) {
+                    Ok(o) => clip.out = Some(o),
+                    Err(e) => warnings.push(format!("Short {} couldn't be made: {e}", clip.n)),
+                }
+            }
+            let Some(out) = clip.out.as_mut() else { continue };
+            let s = src as u64;
+            let layout = log.layout_at(s);
+            let bubble = log.bubble_at_time(s).filter(|_| layout == Layout::Screen);
+            let camera = bubble.is_some() as usize;
+            let st = if clip.still { &still_stacks[camera] } else { &stacks[camera] };
+            let left_top = tracks.get(camera).map_or((0.0, 0.0), |(x, y)| (x.at(out_ms_f).0 * w as f32, y.at(out_ms_f).0 * h as f32));
+            let cur = frames.at((src * 10_000.0) as i64)?;
+            let cframe = VideoFrame::filled(sw as u32, sh as u32, |buf| {
+                moment_frame(buf, (sw, sh), cur, (w, h), layout, st, left_top, bubble.as_ref(), log.silhouette, sm);
+                if let (Some(fonts), Some(mut c)) = (fonts, Canvas::new(buf, sw, sh)) {
+                    if let Some(cue) = edit_plan::cue_at(short_cues, out_ms) {
+                        let bottom = if layout == Layout::Screen { st.subtitle_bottom } else { sh as f32 * 0.8 };
+                        compose::draw_subtitle_at(&mut c, fonts, &cue.lines.join(" "), edit_plan::word_at(cue, out_ms), st.subtitle_px, bottom, sm);
+                    }
+                }
+                dim_to_backdrop(buf, sw, sh, dim, sm, dim_color);
+            })?;
+            out.writer().write_video(&cframe, frame_hns(i - clip.first.unwrap_or(i)))?;
+            clip.frames += 1;
+            clip_on = Some(k);
+        }
+
         // Sound up to the end of this frame.
         if has_audio {
             let until = (i + 1) * AUDIO_RATE as u64 / fps;
@@ -987,6 +1205,13 @@ fn render(
                 if let Some(out) = short.as_mut() {
                     out.writer().write_audio(&pcm)?;
                 }
+                if let Some(clip) = clip_on.and_then(|k| clips.get_mut(k)) {
+                    let faded = faded_sound(&pcm, clip.sound, clip.sound_total);
+                    if let Some(out) = clip.out.as_mut() {
+                        out.writer().write_audio(&faded)?;
+                    }
+                    clip.sound += (pcm.len() / 4) as u64;
+                }
             }
         }
 
@@ -995,6 +1220,7 @@ fn render(
             At::Intro(_) => "Intro",
             At::Outro(_) => "Outro",
             At::Source(_) if dim > 0.0 => "Ending",
+            At::Source(_) if clip_on.is_some() => "Recording and the Shorts",
             At::Source(_) if short.is_some() => "Recording and the Short",
             At::Source(_) => "Recording",
         };
@@ -1015,6 +1241,9 @@ fn render(
         }
     }
     cancelled()?;
+    for clip in clips.iter_mut().filter(|c| c.out.is_some()) {
+        finish_clip(clip, &job.path, &base, fps, (sw, sh), &mut clip_paths, warnings);
+    }
 
     let end = (total_ms as i128 * HNS_PER_SEC as i128 / 1000) as i64;
     let edited = main.finish(end)?;
@@ -1055,7 +1284,43 @@ fn render(
             alt
         }
     };
-    Ok(Rendered { path, short: short_done })
+    Ok(Rendered { path, short: short_done, moments: clip_paths })
+}
+
+/// Ends a moment's Short and saves it as "Video (Short 2).mp4".
+fn finish_clip(clip: &mut Clip, path: &Path, base: &str, fps: u64, size: (usize, usize), saved: &mut Vec<PathBuf>, warnings: &mut Vec<String>) {
+    let Some(out) = clip.out.take() else { return };
+    let end = (clip.frames as i128 * HNS_PER_SEC as i128 / fps as i128) as i64;
+    let length = clip.frames * 1000 / fps;
+    let made = out.finish(end).and_then(|p| check(&p, length, size).map(|()| p));
+    match made {
+        Ok(p) => {
+            let dst = sibling(path, format!("{base} (Short {}).mp4", clip.n));
+            let _ = std::fs::remove_file(&dst);
+            match std::fs::rename(&p, &dst) {
+                Ok(()) => saved.push(dst),
+                Err(e) => {
+                    let _ = std::fs::remove_file(&p);
+                    warnings.push(format!("Short {} couldn't be saved: {e}", clip.n));
+                }
+            }
+        }
+        Err(e) => warnings.push(format!("Short {} couldn't be made: {e}", clip.n)),
+    }
+}
+
+/// `pcm` (16-bit stereo bytes) with the Short's fade in and out applied,
+/// `at` sound frames into a Short of `total`.
+fn faded_sound(pcm: &[u8], at: u64, total: u64) -> Vec<u8> {
+    let mut out = Vec::with_capacity(pcm.len());
+    for (f, frame) in pcm.chunks_exact(4).enumerate() {
+        let g = crate::moments::sound_gain(at + f as u64, total, AUDIO_RATE as u64);
+        for c in frame.chunks_exact(2) {
+            let v = i16::from_le_bytes([c[0], c[1]]) as f32 * g;
+            out.extend_from_slice(&(v.round() as i16).to_le_bytes());
+        }
+    }
+    out
 }
 
 /// What a file holds, for an error that says it is too short: its video
@@ -1308,6 +1573,52 @@ mod windows_tests {
         assert!(short_ms.abs_diff(after) < 300, "short {short_ms} ms, video {after} ms");
 
         // Nothing half-made is left behind.
+        let left: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.contains(".editing"))
+            .collect();
+        assert!(left.is_empty(), "{left:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn best_moments_become_vertical_shorts() {
+        let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = temp_dir("moments");
+        let path = dir.join("Take.mp4");
+        let config = record(&path, 50, |_| true);
+        let dur = mf_writer::duration_ms(&path).unwrap();
+        let mut log = EventLog::default();
+        // Busy in the first moment, still in the second.
+        for t in (2000..20_000).step_by(1500) {
+            log.click(t, 0.2 + t as f32 / 40_000.0, 0.6, false);
+        }
+        for t in (0..20_000).step_by(100) {
+            log.mouse(t, 0.2 + t as f32 / 40_000.0, 0.6);
+        }
+        let effects = Effects { auto_shorts: true, ..Effects::default() };
+        let job = job(&path, config, log, effects, &dir);
+        let timeline = Timeline::new(dur, &[], 0, 0);
+        let moments = vec![
+            crate::moments::Moment { start: 1000, end: 21_000, text: String::new() },
+            crate::moments::Moment { start: 26_000, end: 47_000, text: String::new() },
+        ];
+        let said = vec![vec![(1200, 1600, "Attention".to_string()), (1700, 2100, "voici".to_string()), (2200, 2600, "l'astuce.".to_string())]];
+        let cues = edit_plan::cues_from_words(&said);
+        let mut warnings = Vec::new();
+        let r = render(&job, &timeline, &[], &moments, &cues, &mut warnings, &mut |_, _| {}).unwrap();
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(r.moments.len(), 2, "{:?}", r.moments);
+        let (sw, sh) = short_size(H as usize);
+        for (p, m) in r.moments.iter().zip(&moments) {
+            assert!(p.file_name().unwrap().to_string_lossy().starts_with("Take (Short "), "{p:?}");
+            let ms = mf_writer::duration_ms(p).unwrap();
+            assert!(ms.abs_diff(m.end - m.start) < 400, "{p:?} is {ms} ms");
+            assert!(frames(p, sw, sh) as u64 >= (m.end - m.start) * FPS as u64 / 1000 * 9 / 10);
+            assert!(mf_reader::for_each_audio(p, |_, _| Ok(())).unwrap(), "{p:?} has sound");
+        }
         let left: Vec<_> = std::fs::read_dir(&dir)
             .unwrap()
             .filter_map(|e| e.ok())

@@ -4,6 +4,27 @@ All notable changes to Rekko are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [0.18.0] - 2026-12-18
+
+Download `Rekko_0.18.0_x64_Setup.exe` (installer) or `Rekko_0.18.0_x64_portable.zip` (unzip and
+run `Rekko.exe`, no installation). Windows 10 1903+ or Windows 11 (64-bit) with WebView2.
+
+### Added
+- Best moments as Shorts (Wizard): Rekko picks the 2 or 3 best moments from what you said
+  (a full sentence to start and end, a clear subject, something happening on screen) and saves
+  each as a vertical Short next to the video. Your camera sits on top, big subtitles under it,
+  and your screen below follows what you do. When nothing moves, the whole screen shows on a
+  blurred background. Made from the recording itself, not the zoomed video.
+- YouTube title, description and tags (Wizard), written from what you said and saved in a
+  text file next to the video, with the chapters in the description and a title for each
+  Short. Copy each with one click once the video is edited. Done on your PC, nothing is sent.
+
+### Changed
+- Chapters found by themselves have clearer names: what you announce ("Now let's configure
+  the domain") or the subject the part is about, not just its first words.
+- The Screen line shows the size the video is saved at when the resolution changes it
+  ("1600 × 900 → 1280 × 720"), and says when a smaller screen isn't enlarged.
+
 ## [0.17.0] - 2026-12-18
 
 Download `Rekko_0.17.0_x64_Setup.exe` (installer) or `Rekko_0.17.0_x64_portable.zip` (unzip and

@@ -108,6 +108,8 @@ export type Effects = {
   subtitleTarget: string;
   cutFillers: boolean;
   autoChapters: boolean;
+  autoShorts: boolean;
+  youtubeText: boolean;
   subtitleFiles: boolean;
   subtitleFileSpoken: boolean;
   subtitleFileEnglish: boolean;
@@ -168,6 +170,11 @@ export type Edited = {
   subtitlesPath: string | null;
   /** Subtitle files saved next to the video (Wizard). */
   subtitleFiles: string[];
+  /** The best moments as vertical Shorts (Wizard), in time order. */
+  shortPaths: string[];
+  /** Title, description and tags for YouTube (Wizard). */
+  youtube: { title: string; description: string; tags: string[] } | null;
+  youtubePath: string | null;
   /** What didn't work while the rest did. */
   warnings: string[];
 };

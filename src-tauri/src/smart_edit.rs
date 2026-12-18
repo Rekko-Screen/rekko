@@ -72,33 +72,7 @@ pub fn filler_cuts(words: &[Timed]) -> Vec<(u64, u64)> {
     cuts
 }
 
-/// One sentence: when it starts and ends (recording ms) and its words.
-struct Sentence {
-    start: u64,
-    end: u64,
-    words: Vec<String>,
-}
-
-fn sentences(words: &[Timed]) -> Vec<Sentence> {
-    let mut out: Vec<Sentence> = Vec::new();
-    let mut open = false;
-    for (a, b, t) in words {
-        if is_filler(t) {
-            continue;
-        }
-        if !open {
-            out.push(Sentence { start: *a, end: *b, words: Vec::new() });
-            open = true;
-        }
-        let s = out.last_mut().unwrap();
-        s.end = *b;
-        s.words.push(t.clone());
-        if t.trim_end().ends_with(['.', '!', '?', '…']) {
-            open = false;
-        }
-    }
-    out
-}
+use crate::topics::{sentences, Sentence};
 
 /// Small words that say nothing about the subject.
 const STOP: &[&str] = &[
@@ -149,28 +123,30 @@ const AUTO_CHAPTER_EVERY_MS: u64 = 75_000;
 /// A change of subject at least this large.
 const MIN_SCORE: f32 = 0.55;
 
-/// A short name from the start of a chapter: its first words, without the
-/// "um"s, with a capital letter.
-fn title(s: &Sentence) -> String {
-    let words: Vec<&str> = s.words.iter().map(String::as_str).take(7).collect();
-    let mut t = words.join(" ");
-    t = t.trim_end_matches(|c: char| !c.is_alphanumeric()).to_string();
-    let mut c = t.chars();
-    match c.next() {
-        Some(f) => f.to_uppercase().chain(c).collect(),
-        None => t,
+/// A short name for a chapter: what it announces ("now let's set up the
+/// domain"), else the words that set it apart from the rest of the video,
+/// else its first words.
+fn title(part: &[Sentence], all: &[Sentence], custom: &[String], language: &str) -> String {
+    if let Some(name) = crate::topics::name(part, custom, Some(all), language, 50) {
+        return name;
     }
+    let Some(s) = part.first() else { return String::new() };
+    let words: Vec<&str> = s.words.iter().map(String::as_str).take(7).collect();
+    let t = words.join(" ");
+    crate::topics::capital(t.trim_end_matches(|c: char| !c.is_alphanumeric()))
 }
 
 /// The chapter list for YouTube, found from what was said: where the
 /// subject changes (or at the marks made while recording, if any), each named
-/// by how it starts. `words` in recording time. None when there would be
-/// fewer than three chapters (YouTube then shows none).
-pub fn chapters(words: &[Timed], marks: &[u64], timeline: &Timeline) -> Option<String> {
+/// by what it is about. `words` in recording time; `custom` the person's own
+/// words, which count more. Each chapter as (output ms, name); none when
+/// there would be fewer than three (YouTube then shows none).
+pub fn chapter_list(words: &[Timed], marks: &[u64], timeline: &Timeline, custom: &[String]) -> Vec<(u64, String)> {
     let ss = sentences(words);
     if ss.is_empty() {
-        return None;
+        return Vec::new();
     }
+    let language = crate::topics::guess_language(&ss);
     let end = timeline.output_ms();
     let out = |src: u64| timeline.to_output_clamped(src);
     // (sentence index) of each chapter start after the first.
@@ -190,8 +166,8 @@ pub fn chapters(words: &[Timed], marks: &[u64], timeline: &Timeline) -> Option<S
         let mut scored: Vec<(f32, usize)> = (1..ss.len())
             .map(|i| {
                 let t = ss[i].start;
-                let before: Vec<_> = ss[..i].iter().filter(|s| s.start + WINDOW_MS >= t).map(|s| Sentence { start: s.start, end: s.end, words: s.words.clone() }).collect();
-                let after: Vec<_> = ss[i..].iter().filter(|s| s.start <= t + WINDOW_MS).map(|s| Sentence { start: s.start, end: s.end, words: s.words.clone() }).collect();
+                let before: Vec<_> = ss[..i].iter().filter(|s| s.start + WINDOW_MS >= t).cloned().collect();
+                let after: Vec<_> = ss[i..].iter().filter(|s| s.start <= t + WINDOW_MS).cloned().collect();
                 let pause = (t.saturating_sub(ss[i - 1].end) as f32 / 3000.0).min(1.0) * 0.15;
                 (difference(&before, &after) + pause, i)
             })
@@ -211,19 +187,39 @@ pub fn chapters(words: &[Timed], marks: &[u64], timeline: &Timeline) -> Option<S
         }
         starts.sort();
     }
-    let long = end >= 3_600_000;
-    let mut lines = vec![format!("{} Intro", timestamp(0, long))];
+    let mut kept: Vec<usize> = Vec::new();
     let mut last = 0;
     for i in starts {
         let t = out(ss[i].start);
         if t < last + CHAPTER_MIN_MS || t + CHAPTER_MIN_MS > end {
             continue;
         }
-        let name = title(&ss[i]);
-        lines.push(format!("{} {}", timestamp(t, long), if name.is_empty() { format!("Part {}", lines.len()) } else { name }));
+        kept.push(i);
         last = t;
     }
-    (lines.len() >= 3).then(|| lines.join("\n") + "\n")
+    if kept.len() < 2 {
+        return Vec::new();
+    }
+    let mut list = vec![(0, "Intro".to_string())];
+    for (n, i) in kept.iter().enumerate() {
+        let until = kept.get(n + 1).copied().unwrap_or(ss.len());
+        let name = title(&ss[*i..until], &ss, custom, language);
+        let name = if name.is_empty() { format!("Part {}", n + 2) } else { name };
+        list.push((out(ss[*i].start), name));
+    }
+    list
+}
+
+/// The chapter list as YouTube reads it in a description: "0:00 Intro".
+pub fn chapter_text(list: &[(u64, String)]) -> Option<String> {
+    let long = list.last().is_some_and(|c| c.0 >= 3_600_000);
+    (list.len() >= 3).then(|| list.iter().map(|(t, n)| format!("{} {n}", timestamp(*t, long))).collect::<Vec<_>>().join("\n") + "\n")
+}
+
+/// The chapter list for YouTube, found from what was said (see
+/// [`chapter_list`]).
+pub fn chapters(words: &[Timed], marks: &[u64], timeline: &Timeline, custom: &[String]) -> Option<String> {
+    chapter_text(&chapter_list(words, marks, timeline, custom))
 }
 
 #[cfg(test)]
@@ -275,12 +271,13 @@ mod tests {
         w.extend(talk(&["supabase", "tableau", "donnees"], 120_000, 40));
         w.extend(talk(&["domaine", "certificat", "navigateur"], 240_000, 40));
         let t = Timeline::new(360_000, &[], 0, 0);
-        let text = chapters(&w, &[], &t).unwrap();
+        let text = chapters(&w, &[], &t, &[]).unwrap();
         let lines: Vec<&str> = text.lines().collect();
         assert_eq!(lines.len(), 3, "{text}");
         assert_eq!(lines[0], "0:00 Intro");
-        assert!(lines[1].starts_with("2:00 Supabase"), "{text}");
-        assert!(lines[2].starts_with("4:00 Domaine"), "{text}");
+        // Named by the words that set each part apart, not "configure".
+        assert!(lines[1].starts_with("2:00 ") && lines[1].to_lowercase().contains("supabase") || lines[1].to_lowercase().contains("donnees"), "{text}");
+        assert!(lines[2].starts_with("4:00 ") && !lines[2].contains("onfigure"), "{text}");
     }
 
     #[test]
@@ -288,14 +285,26 @@ mod tests {
         let mut w = talk(&["serveur", "linux", "terminal"], 0, 40);
         w.extend(talk(&["supabase", "tableau", "donnees"], 120_000, 40));
         let t = Timeline::new(240_000, &[], 0, 0);
-        let text = chapters(&w, &[60_000, 130_000], &t).unwrap();
-        assert!(text.contains("\n1:00 ") && text.contains("\n2:09 Supabase"), "{text}");
+        let text = chapters(&w, &[60_000, 130_000], &t, &[]).unwrap();
+        assert!(text.contains("\n1:00 ") && text.contains("\n2:09 ") && text.to_lowercase().contains("supabase"), "{text}");
+    }
+
+    #[test]
+    fn a_chapter_that_announces_itself_is_named_by_it() {
+        let mut w = talk(&["serveur", "linux", "terminal"], 0, 40);
+        let said = "Maintenant on va configurer le nom de domaine. Le domaine pointe vers le serveur.";
+        w.extend(said.split_whitespace().enumerate().map(|(i, x)| (120_000 + i as u64 * 400, 120_000 + i as u64 * 400 + 350, x.to_string())));
+        w.extend(talk(&["domaine", "certificat", "navigateur"], 126_000, 38));
+        w.extend(talk(&["supabase", "tableau", "donnees"], 240_000, 40));
+        let t = Timeline::new(360_000, &[], 0, 0);
+        let text = chapters(&w, &[], &t, &[]).unwrap();
+        assert!(text.contains("\n2:00 Configurer le nom de domaine\n"), "{text}");
     }
 
     #[test]
     fn one_subject_has_no_chapters() {
         let w = talk(&["serveur", "linux", "terminal"], 0, 100);
-        assert_eq!(chapters(&w, &[], &Timeline::new(300_000, &[], 0, 0)), None);
-        assert_eq!(chapters(&[], &[], &Timeline::new(300_000, &[], 0, 0)), None);
+        assert_eq!(chapters(&w, &[], &Timeline::new(300_000, &[], 0, 0), &[]), None);
+        assert_eq!(chapters(&[], &[], &Timeline::new(300_000, &[], 0, 0), &[]), None);
     }
 }

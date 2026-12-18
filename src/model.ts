@@ -124,6 +124,10 @@ export type Prefs = {
   cutFillers: boolean;
   /** A YouTube chapter list found from what was said (Wizard). */
   autoChapters: boolean;
+  /** The 2 or 3 best moments as vertical Shorts, from what was said (Wizard). */
+  autoShorts: boolean;
+  /** A YouTube title, description and tags from what was said (Wizard). */
+  youtubeText: boolean;
   /** Subtitle files (.srt) saved next to the video, with or without subtitles in it (Wizard). */
   subtitleFiles: boolean;
   /** A file in the language spoken. */
@@ -259,7 +263,7 @@ export function editsAfterRecording(prefs: Prefs): boolean {
   const p = inUse(prefs);
   return (
     p.mode === "screen" &&
-    (p.autoZoom || p.removeSilences || p.subtitles || p.intro || p.outro || p.shortExport || p.keystrokes || p.redo || p.chapters || p.cutFillers || p.autoChapters || (p.subtitleFiles && (p.subtitleFileSpoken || p.subtitleFileEnglish)))
+    (p.autoZoom || p.removeSilences || p.subtitles || p.intro || p.outro || p.shortExport || p.keystrokes || p.redo || p.chapters || p.cutFillers || p.autoChapters || p.autoShorts || p.youtubeText || (p.subtitleFiles && (p.subtitleFileSpoken || p.subtitleFileEnglish)))
   );
 }
 
@@ -355,6 +359,8 @@ export const DEFAULT_PREFS: Prefs = {
   subtitleTarget: "",
   cutFillers: false,
   autoChapters: false,
+  autoShorts: false,
+  youtubeText: false,
   subtitleFiles: false,
   subtitleFileSpoken: true,
   subtitleFileEnglish: false,
@@ -417,6 +423,42 @@ export function resolutionLabel(r: Resolution): string {
   const names: Partial<Record<Resolution, string>> = { "2160": "4K", "1440": "2K", "1080": "Full HD", "720": "HD" };
   if (r === "original") return "Original";
   return names[r] ? `${names[r]} (${r}p)` : `${r}p`;
+}
+
+/** Largest side a recording can have (the video encoder's limit). */
+const MAX_VIDEO_SIDE = 4096;
+
+/**
+ * The size of the video recorded from a `w × h` picture at resolution `r`,
+ * as the recorder works it out: the preset sets the height, the width follows
+ * the shape, never bigger than the picture, both sides even.
+ */
+export function videoSize(w: number, h: number, r: Resolution): { width: number; height: number } {
+  const even = (v: number) => Math.max(2, Math.floor(v / 2) * 2);
+  const fullW = even(w);
+  const fullH = even(h);
+  const t = r === "original" ? null : Math.floor(Number(r) / 2) * 2;
+  const preset = t !== null && t >= 2 && t < fullH ? t : null;
+  const fit = Math.min(MAX_VIDEO_SIDE / fullW, MAX_VIDEO_SIDE / fullH);
+  const scale = Math.min(preset === null ? 1 : preset / fullH, fit);
+  if (scale >= 1) return { width: fullW, height: fullH };
+  const side = (v: number) => Math.max(2, Math.round((v * scale) / 2) * 2);
+  const height = preset !== null && fit * fullH >= preset ? preset : side(fullH);
+  return { width: Math.min(side(fullW), fullW), height: Math.min(height, fullH) };
+}
+
+/**
+ * The screen line under the source: its size, and the video's size when the
+ * chosen resolution changes it ("1600 × 900 → 1280 × 720"). A resolution
+ * bigger than the screen is not used, and the line says so.
+ */
+export function screenSizeLine(w: number, h: number, primary: boolean, r: Resolution): string {
+  const main = primary ? " · main" : "";
+  const out = videoSize(w, h, r);
+  const same = out.width === Math.max(2, Math.floor(w / 2) * 2) && out.height === Math.max(2, Math.floor(h / 2) * 2);
+  if (!same) return `${w} × ${h} → ${out.width} × ${out.height}${main}`;
+  if (r !== "original" && Number(r) > h) return `${w} × ${h}${main} · not enlarged to ${resolutionLabel(r).replace(/ \(.*\)$/, "")}`;
+  return `${w} × ${h}${main}`;
 }
 
 const oneOf = <T>(v: unknown, allowed: readonly T[], fallback: T): T => (allowed.includes(v as T) ? (v as T) : fallback);
@@ -523,6 +565,8 @@ export function normalizePrefs(raw: unknown): Prefs {
     subtitleTarget: oneOf(o.subtitleTarget, ["", "en"] as const, d.subtitleTarget),
     cutFillers: bool(o.cutFillers, d.cutFillers),
     autoChapters: bool(o.autoChapters, d.autoChapters),
+    autoShorts: bool(o.autoShorts, d.autoShorts),
+    youtubeText: bool(o.youtubeText, d.youtubeText),
     subtitleFiles: bool(o.subtitleFiles, d.subtitleFiles),
     subtitleFileSpoken: bool(o.subtitleFileSpoken, d.subtitleFileSpoken),
     subtitleFileEnglish: bool(o.subtitleFileEnglish, d.subtitleFileEnglish),
@@ -585,6 +629,8 @@ export const WIZARD_OFF = {
   subtitleTarget: "",
   cutFillers: false,
   autoChapters: false,
+  autoShorts: false,
+  youtubeText: false,
   subtitleFiles: false,
 } as const satisfies Partial<Prefs>;
 
@@ -804,6 +850,8 @@ export function effectsOf(p: Prefs): Effects {
     subtitleTarget: p.subtitleTarget,
     cutFillers: p.cutFillers,
     autoChapters: p.autoChapters,
+    autoShorts: p.autoShorts,
+    youtubeText: p.youtubeText,
     subtitleFiles: p.subtitleFiles,
     subtitleFileSpoken: p.subtitleFileSpoken,
     subtitleFileEnglish: p.subtitleFileEnglish,
@@ -849,11 +897,12 @@ export const ARTISAN_RECOMMENDED = {
   cursorHighlight: true,
 } as const satisfies Partial<Prefs>;
 
-/** Wizard also cuts the "um"s and finds the chapters. */
+/** Wizard also cuts the "um"s, finds the chapters and writes the YouTube text. */
 export const WIZARD_RECOMMENDED = {
   ...ARTISAN_RECOMMENDED,
   cutFillers: true,
   autoChapters: true,
+  youtubeText: true,
 } as const satisfies Partial<Prefs>;
 
 /**
