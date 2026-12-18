@@ -1709,3 +1709,31 @@ html[data-keyboard] .source:has(select:focus) {
 /* The library's folder menu opens below its button. */
 .menu.down { top: calc(100% + 6px); bottom: auto; }
 .menu button:disabled { opacity: 0.45; cursor: default; background: none; }
+
+/* Several editings: one line each, the file name first. */
+.edit-progress + .edit-progress {
+  margin-top: 6px;
+}
+.edit-name {
+  color: var(--ink);
+  font-weight: 500;
+}
+
+/* settings mode: Normal, Artisan, Wizard (soon) */
+.modes {
+  flex: none;
+  display: grid;
+  gap: 6px;
+}
+.modes .choice button:disabled {
+  color: var(--ink-3);
+  cursor: default;
+}
+.soon {
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: var(--surface-2);
+  color: var(--ink-3);
+}

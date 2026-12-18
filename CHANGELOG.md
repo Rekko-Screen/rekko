@@ -4,6 +4,28 @@ All notable changes to Rekko are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [0.14.0] - 2026-12-18
+
+Download `Rekko_0.14.0_x64_Setup.exe` (installer) or `Rekko_0.14.0_x64_portable.zip` (unzip and
+run `Rekko.exe`, no installation). Windows 10 1903+ or Windows 11 (64-bit) with WebView2.
+
+### Added
+- Settings has two modes. Normal shows the essentials. Artisan adds every helper that makes
+  recording and editing easier: the Effects and Editing tabs, camera background and their
+  shortcuts. Wizard is shown as coming soon. Helpers you turned on before keep working:
+  those settings open in Artisan. In Normal, the Artisan helpers are paused, not lost.
+- Record a new video while earlier ones are still being edited. Every edit in progress is
+  listed with its own progress bar and its own Stop button, also while recording.
+- A popup with a suggested fix when settings get in each other's way: the mouse halo with
+  the mouse not recorded, Blur or Silhouette with 4K, 2K or 60 fps, and 4K or 2K at 60 fps
+  on the processor encoder.
+- When subtitles, silence removal or redo last sentence is on and the microphone is off,
+  pressing record offers to turn the microphone on first.
+
+### Changed
+- Updates never interrupt a recording or an edit. A new version downloads in the background
+  and installs, then Rekko restarts, only once no recording or editing is in progress.
+
 ## [0.13.0] - 2026-12-17
 
 Download `Rekko_0.13.0_x64_Setup.exe` (installer) or `Rekko_0.13.0_x64_portable.zip` (unzip and

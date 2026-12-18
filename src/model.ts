@@ -118,7 +118,16 @@ export type Prefs = {
   introLogo: string;
   /** Also save a vertical 9:16 copy for Shorts, Reels and TikTok, following the mouse. */
   shortExport: boolean;
+  /** Which settings show and apply: the essentials, or every helper too. */
+  experience: Experience;
 };
+
+/**
+ * Normal shows the essentials. Artisan adds the helpers that make recording
+ * and editing easier (effects, editing after recording, camera background).
+ * Wizard is shown as coming later.
+ */
+export type Experience = "normal" | "artisan";
 
 export type Theme = "dark" | "light" | "system";
 export type CameraBackground = "off" | "blur" | "silhouette";
@@ -195,7 +204,8 @@ export const SHORTCUT_KEYS = [
 export type ShortcutKey = (typeof SHORTCUT_KEYS)[number];
 
 /** True when any change made after recording is on (the video is processed when it stops). */
-export function editsAfterRecording(p: Prefs): boolean {
+export function editsAfterRecording(prefs: Prefs): boolean {
+  const p = inUse(prefs);
   return p.mode === "screen" && (p.autoZoom || p.removeSilences || p.subtitles || p.intro || p.shortExport || p.keystrokes || p.redo || p.chapters);
 }
 
@@ -261,6 +271,7 @@ export const DEFAULT_PREFS: Prefs = {
   introName: "",
   introLogo: "",
   shortExport: false,
+  experience: "normal",
 };
 
 type FormatInfo<T> = { id: T; label: string; note: string };
@@ -392,6 +403,7 @@ export function normalizePrefs(raw: unknown): Prefs {
     introName: str(o.introName, d.introName).slice(0, 60),
     introLogo: str(o.introLogo, d.introLogo),
     shortExport: bool(o.shortExport, d.shortExport),
+    experience: d.experience,
   };
   // Two actions can't share a shortcut: any clash puts every shortcut back to its default.
   const seen = new Set<string>();
@@ -402,11 +414,44 @@ export function normalizePrefs(raw: unknown): Prefs {
     return false;
   });
   if (clash) for (const k of SHORTCUT_KEYS) p[k] = d[k];
+  // Before 0.14 there were no modes: anyone who turned on a helper keeps it.
+  p.experience = oneOf(o.experience, ["normal", "artisan"] as const, usesArtisan(p) ? "artisan" : "normal");
   return p;
 }
 
+/** The helpers only Artisan mode shows, as they are when off. */
+export const ARTISAN_OFF = {
+  cursorHighlight: false,
+  keystrokes: false,
+  drawing: false,
+  layouts: false,
+  chapters: false,
+  redo: false,
+  notes: false,
+  cameraBackground: "off",
+  autoZoom: false,
+  removeSilences: false,
+  subtitles: false,
+  intro: false,
+  shortExport: false,
+} as const satisfies Partial<Prefs>;
+
+/** True when any Artisan helper is switched on in these settings. */
+export function usesArtisan(p: Prefs): boolean {
+  return (Object.keys(ARTISAN_OFF) as (keyof typeof ARTISAN_OFF)[]).some((k) => p[k] !== ARTISAN_OFF[k]);
+}
+
+/**
+ * The settings that apply: in Normal mode the Artisan helpers are off, but
+ * their own settings are kept for when Artisan is picked again.
+ */
+export function inUse(p: Prefs): Prefs {
+  return p.experience === "artisan" ? p : { ...p, ...ARTISAN_OFF };
+}
+
 /** The shortcuts to register: an action whose feature is off gets none, so its keys stay free for other apps. */
-export function activeShortcuts(p: Prefs): Record<ShortcutAction, string | null> {
+export function activeShortcuts(prefs: Prefs): Record<ShortcutAction, string | null> {
+  const p = inUse(prefs);
   return {
     record: p.recordShortcut,
     screenshot: p.screenshotShortcut,
@@ -564,7 +609,8 @@ export function folderFor(p: Prefs, kind: "video" | "audio" | "screenshot"): str
 }
 
 /** Options sent to the recorder: only what applies to the chosen mode. */
-export function recordOptions(p: Prefs, source: SourceSel | null, cameras: number | null, formats?: FormatStatus[] | null): RecordOptions {
+export function recordOptions(prefs: Prefs, source: SourceSel | null, cameras: number | null, formats?: FormatStatus[] | null): RecordOptions {
+  const p = inUse(prefs);
   const audio = p.mode === "audio";
   return {
     mode: p.mode,

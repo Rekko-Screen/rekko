@@ -31,6 +31,7 @@ import {
   type Status,
   type VideoFormat,
 } from "./api";
+import { type Advice, adviceFor, listOf, needsMic } from "./advice.ts";
 import { bubbleQueue } from "./bubbleQueue.ts";
 import { LevelTrace, createLiveLevels } from "./LiveAudio";
 import {
@@ -53,6 +54,9 @@ import {
   ZOOM_STEP,
   zoomName,
   activeShortcuts,
+  inUse,
+  usesArtisan,
+  type Experience,
   areaLabel,
   availability,
   bubbleOptions,
@@ -652,16 +656,22 @@ const TAB_ICONS: Record<string, () => JSX.Element> = {
   "Save to": IconFolder,
   About: IconInfo,
 };
+/** Tabs only Artisan mode shows. */
+const ARTISAN_TABS = ["Effects", "Editing"];
+/** The Settings tabs a mode shows. */
+const tabsFor = (e: Experience) => (e === "artisan" ? SETTINGS_TABS : SETTINGS_TABS.filter((t) => !ARTISAN_TABS.includes(t)));
+/** Shortcuts of Artisan helpers; Normal mode hides them. */
+const ARTISAN_SHORTCUTS: ShortcutKey[] = ["drawShortcut", "layoutShortcut", "chapterShortcut", "redoShortcut", "notesShortcut"];
 /** The open Settings tab; kept for the whole session. */
 const [settingsTab, setSettingsTab] = createSignal(SETTINGS_TABS[0]);
 
 /** The tab bar above the settings: one tab per Section. */
-function SettingsTabs() {
+function SettingsTabs(props: { tabs: string[] }) {
   let list: HTMLDivElement | undefined;
   const tabs = () => Array.from(list?.querySelectorAll<HTMLButtonElement>("[role=tab]") ?? []);
-  const pick = (i: number) => setSettingsTab(SETTINGS_TABS[i]);
+  const pick = (i: number) => setSettingsTab(props.tabs[i]);
   const onKey = (e: KeyboardEvent) => {
-    const next = tabKeyTarget(e.key, SETTINGS_TABS.indexOf(settingsTab()), SETTINGS_TABS.length);
+    const next = tabKeyTarget(e.key, props.tabs.indexOf(settingsTab()), props.tabs.length);
     if (next === null) return;
     e.preventDefault();
     pick(next);
@@ -669,7 +679,7 @@ function SettingsTabs() {
   };
   return (
     <div class="tabs" role="tablist" aria-label="Settings" ref={list} onKeyDown={onKey}>
-      <For each={SETTINGS_TABS}>
+      <For each={props.tabs}>
         {(t, i) => (
           <button
             type="button"
@@ -688,6 +698,34 @@ function SettingsTabs() {
           </button>
         )}
       </For>
+    </div>
+  );
+}
+
+/** Normal or Artisan settings; Wizard comes later. */
+function ExperiencePicker(props: { value: Experience; kept: boolean; onChange: (e: Experience) => void }) {
+  const item = (e: Experience, label: string, title: string) => (
+    <button type="button" role="radio" aria-checked={props.value === e} title={title} classList={{ on: props.value === e }} onClick={() => props.onChange(e)}>
+      <span>{label}</span>
+    </button>
+  );
+  return (
+    <div class="modes">
+      <div class="choice" role="radiogroup" aria-label="Settings mode">
+        {item("normal", "Normal", "The essentials")}
+        {item("artisan", "Artisan", "The essentials and every helper")}
+        <button type="button" role="radio" aria-checked="false" disabled title="Wizard mode isn't available yet">
+          <span>Wizard</span>
+          <span class="soon">Soon</span>
+        </button>
+      </div>
+      <small class="note">
+        {props.value === "artisan"
+          ? "Everything in Normal, plus the helpers that make recording and editing easier: effects, editing after recording and camera background."
+          : props.kept
+            ? "The essentials to record your screen, sound and camera. Your Artisan helpers are paused and come back when you pick Artisan."
+            : "The essentials to record your screen, sound and camera."}
+      </small>
     </div>
   );
 }
@@ -799,6 +837,8 @@ type ConfirmReq = {
   danger?: boolean;
   /** A message with only an OK button, no Cancel. */
   alert?: boolean;
+  /** Label of the button that says no (Cancel by default). */
+  cancel?: string;
   resolve: (ok: boolean) => void;
 };
 
@@ -824,7 +864,7 @@ function ConfirmDialog(props: { req: ConfirmReq }) {
         <div class="dialog-actions">
           <Show when={!props.req.alert}>
             <button type="button" class="btn" onClick={() => done(false)}>
-              Cancel
+              {props.req.cancel ?? "Cancel"}
             </button>
           </Show>
           <button type="button" class="btn" classList={{ danger: props.req.danger, primary: !props.req.danger }} ref={okBtn} onClick={() => done(true)}>
@@ -878,9 +918,14 @@ function FormatField<T extends VideoFormat | AudioFormat>(props: {
 
 export default function App() {
   const [prefs, setPrefs] = createStore<Prefs>(loadPrefs());
+  /** Settings that just started to get in each other's way, waiting their turn. */
+  const advising: Advice[] = [];
+  const store = () => localStorage.setItem(PREFS_KEY, JSON.stringify(prefs));
   const save = <K extends keyof Prefs>(k: K, v: Prefs[K]) => {
+    const before = { ...prefs };
     setPrefs(k, v);
-    localStorage.setItem(PREFS_KEY, JSON.stringify(prefs));
+    store();
+    advise(before);
   };
 
   const [view, setView] = createSignal<"main" | "settings" | "library">("main");
@@ -927,6 +972,12 @@ export default function App() {
   }
   /** A recording is being edited (or waits for it). */
   const editing = () => Object.values(edits).some((e) => !("done" in e));
+  /** Editings not over yet, in the order they were asked for. */
+  const editQueue = () => Object.entries(edits).filter((e): e is [string, Exclude<EditState, { done: true }>] => !("done" in e[1]));
+  const lastPathOrNull = () => {
+    const l = last();
+    return l?.kind === "take" ? l.take.path : null;
+  };
   /** The speech model for subtitles. */
   const [model, setModel] = createSignal<ModelStatus & { done: number; total: number; error: string | null }>({
     ready: false,
@@ -1003,8 +1054,14 @@ export default function App() {
   /** Shows the in-app confirm dialog; resolves true if the user agrees. */
   /** The newest release when it is newer than this Rekko. */
   const [newVersion, setNewVersion] = createSignal<Latest | null>(null);
-  /** Download progress (percent) while an update installs. */
+  /** Download progress (percent) while an update downloads. */
   const [updating, setUpdating] = createSignal<number | null>(null);
+  /** The update is downloaded and installs once nothing is in progress. */
+  const [updateReady, setUpdateReady] = createSignal(false);
+  /** The person (or the automatic setting) asked for the update. */
+  const [wantUpdate, setWantUpdate] = createSignal(false);
+  /** The installer started: Rekko closes in a moment. */
+  const [applyingUpdate, setApplyingUpdate] = createSignal(false);
   const [checkingUpdate, setCheckingUpdate] = createSignal(false);
   /** The result of the last manual check, shown in Settings. */
   const [updateMsg, setUpdateMsg] = createSignal<string | null>(null);
@@ -1033,21 +1090,45 @@ export default function App() {
     }
   }
 
-  /** Downloads and installs the new version; Rekko then closes and starts again. Never during a recording. */
+  /** Downloads the new version (also during a recording); it installs, and
+   *  Rekko restarts, only once no recording and no editing is in progress. */
   async function installUpdate() {
     const u = newVersion();
-    if (!u || updating() !== null || phase() !== "idle") return;
-    setUpdating(0);
+    if (!u) return;
+    setWantUpdate(true);
     setUpdateMsg(null);
+    if (updateReady() || updating() !== null) return;
+    setUpdating(0);
     try {
-      await api.installUpdate(u);
+      await api.downloadUpdate(u);
+      setUpdateReady(true);
     } catch (e) {
-      setUpdating(null);
-      const msg = `Couldn't install the update: ${e instanceof Error ? e.message : String(e)}`;
+      setWantUpdate(false);
+      const msg = `Couldn't download the update: ${e instanceof Error ? e.message : String(e)}`;
       setUpdateMsg(msg);
       setError(msg);
+    } finally {
+      setUpdating(null);
     }
   }
+
+  /** What is in progress and holds the update back, if anything. */
+  const updateBlocker = () => (phase() !== "idle" ? "the recording" : editing() ? "the editing" : null);
+
+  // The downloaded update installs as soon as nothing is in progress.
+  createEffect(() => {
+    if (!wantUpdate() || !updateReady() || applyingUpdate() || updateBlocker()) return;
+    setApplyingUpdate(true);
+    api.applyUpdate().catch((e) => {
+      setApplyingUpdate(false);
+      const msg = e instanceof Error ? e.message : String(e);
+      // Something started in the meantime: the effect tries again once it's over.
+      if (/will update once/i.test(msg)) return;
+      setWantUpdate(false);
+      setUpdateMsg(`Couldn't install the update: ${msg}`);
+      setError(`Couldn't install the update: ${msg}`);
+    });
+  });
 
   function hideUpdate() {
     const u = newVersion();
@@ -1055,21 +1136,53 @@ export default function App() {
     setUpdateHidden(true);
   }
 
-  // Automatic updates: install as soon as Rekko isn't recording. One try per launch.
+  // Automatic updates: download at once, install once nothing is in progress. One try per launch.
   let autoTried = false;
   createEffect(() => {
-    if (!prefs.autoUpdate || !newVersion() || phase() !== "idle" || editing() || autoTried) return;
+    if (!prefs.autoUpdate || !newVersion() || autoTried) return;
     autoTried = true;
     void installUpdate();
   });
 
-  /** What Settings says about updates. */
-  const updateStatus = () => {
+  /** One line on where the update stands, or null when it hasn't been asked for. */
+  const updateProgress = () => {
     const pct = updating();
     if (pct !== null) return `Downloading Rekko ${newTag()}… ${pct}%`;
-    if (newVersion()) return phase() === "idle" ? `Rekko ${newTag()} is available.` : `Rekko ${newTag()} is available. You can install it once the recording is over.`;
+    if (applyingUpdate()) return `Installing Rekko ${newTag()}. Rekko restarts in a moment.`;
+    if (wantUpdate() && updateReady()) {
+      const b = updateBlocker();
+      return b ? `Rekko ${newTag()} is ready. It installs and Rekko restarts once ${b} is over.` : `Installing Rekko ${newTag()}…`;
+    }
+    return null;
+  };
+
+  /** What Settings says about updates. */
+  const updateStatus = () => {
+    const p = updateProgress();
+    if (p) return p;
+    if (newVersion()) return `Rekko ${newTag()} is available.`;
     return updateMsg() ?? (checkingUpdate() ? "Checking…" : `You have Rekko ${info()?.version ?? ""}.`);
   };
+
+  /** Shows a popup for each setting the last change put in conflict, with a fix. */
+  function advise(before: Prefs) {
+    const fresh = adviceFor(before, prefs).filter((a) => !advising.some((b) => b.id === a.id));
+    if (!fresh.length) return;
+    const idle = advising.length === 0;
+    advising.push(...fresh);
+    if (idle) void nextAdvice();
+  }
+  async function nextAdvice() {
+    while (advising.length) {
+      const a = advising[0];
+      const fix = await ask({ title: a.title, body: a.body, ok: a.fix.label, cancel: a.keep });
+      advising.shift();
+      if (fix) {
+        setPrefs(a.fix.changes);
+        store();
+      }
+    }
+  }
 
   function ask(req: Omit<ConfirmReq, "resolve">): Promise<boolean> {
     confirmReq()?.resolve(false);
@@ -1280,7 +1393,13 @@ export default function App() {
   });
 
   // Camera background blur is read by the camera thread.
-  createEffect(() => void api.setCameraBackground(prefs.cameraBackground).catch(() => {}));
+  createEffect(() => void api.setCameraBackground(inUse(prefs).cameraBackground).catch(() => {}));
+
+  /** Switches Normal / Artisan; a tab the mode hides gives way to the first one. */
+  function pickExperience(e: Experience) {
+    save("experience", e);
+    if (!tabsFor(e).includes(settingsTab())) setSettingsTab(SETTINGS_TABS[0]);
+  }
 
   let pollTimer: number | undefined;
   function startPolling() {
@@ -1330,9 +1449,34 @@ export default function App() {
   let countdownSent = false;
 
   /** Starts recording, after the countdown when one is set. */
-  function beginRecording() {
+  async function beginRecording() {
+    if (!(await micCheck())) return;
     const secs = prefs.recordCountdown;
     void startRecording(secs > 0);
+  }
+
+  /**
+   * Subtitles, silence removal and redo work from the voice: with the
+   * microphone off they do nothing. Offers to turn it on first, and waits
+   * for it to start. False when the recording shouldn't start now.
+   */
+  async function micCheck(): Promise<boolean> {
+    const uses = needsMic(prefs);
+    if (prefs.mic || audioOnly() || !uses.length || !gates().mic.on) return true;
+    const turnOn = await ask({
+      title: "The microphone is off",
+      body: `${listOf(uses).replace(/^./, (c) => c.toUpperCase())} ${uses.length > 1 ? "work" : "works"} from your voice, so ${uses.length > 1 ? "they" : "it"} won't do anything in this video without the microphone.`,
+      ok: "Turn on the microphone",
+      cancel: "Record without it",
+    });
+    if (!turnOn) return true;
+    save("mic", true);
+    for (let i = 0; i < 100 && !levels().micReady; i++) await new Promise((r) => setTimeout(r, 100));
+    if (!levels().micReady) {
+      setNotice("The microphone is on. Press record once its wave moves.");
+      return false;
+    }
+    return gates().record.on && phase() === "idle";
   }
 
   /** The prepared recording is ready: show the countdown on the screen. */
@@ -1565,7 +1709,7 @@ export default function App() {
 
   function toggle() {
     if (confirmReq()) return;
-    if (phase() === "idle") beginRecording();
+    if (phase() === "idle") void beginRecording();
     else if (armed && (phase() === "counting" || phase() === "starting")) void cancelCountdown();
     else if (phase() === "recording" || phase() === "starting") void stopRecording();
   }
@@ -1756,11 +1900,11 @@ export default function App() {
               </button>
             </div>
           </Show>
-          <Show when={newVersion() && (!updateHidden() || updating() !== null)}>
+          <Show when={newVersion() && (!updateHidden() || updateProgress())}>
             <div class="banner update" role="status">
-              <span>{updating() !== null ? `Updating to Rekko ${newTag()}… ${updating()}%. Rekko restarts when it's done.` : `Rekko ${newTag()} is available.`}</span>
-              <Show when={updating() === null}>
-                <button type="button" class="text-btn" disabled={phase() !== "idle"} title={phase() !== "idle" ? "Available once the recording is over" : undefined} onClick={() => void installUpdate()}>
+              <span>{updateProgress() ?? `Rekko ${newTag()} is available.`}</span>
+              <Show when={!updateProgress()}>
+                <button type="button" class="text-btn" onClick={() => void installUpdate()}>
                   Install
                 </button>
                 <button type="button" class="x" aria-label="Dismiss" onClick={hideUpdate}>
@@ -1979,6 +2123,27 @@ export default function App() {
               </div>
             )}
           </Show>
+          {/* Editings in progress or waiting: shown also during a new recording. */}
+          <For each={editQueue()}>
+            {([path, st]) => (
+              <div class="edit-progress" role="status">
+                <div class="edit-line">
+                  <small class="note" title={path}>
+                    <Show when={editQueue().length > 1 || path !== lastPathOrNull()}>
+                      <span class="edit-name">{fileName(path).replace(/\.(mp4|wmv)$/i, "")}: </span>
+                    </Show>
+                    {st.label}… {st.percent}%
+                  </small>
+                  <button type="button" class="text-btn" onClick={() => api.cancelEditing(path).catch(() => {})}>
+                    Stop
+                  </button>
+                </div>
+                <div class="edit-bar">
+                  <span style={{ width: `${st.percent}%` }} />
+                </div>
+              </div>
+            )}
+          </For>
           <Show when={!busy() && lastEdit()}>
             {(ed) => {
               const st = ed();
@@ -2011,21 +2176,7 @@ export default function App() {
                     </Show>
                   </div>
                 </Show>
-              ) : (
-                <div class="edit-progress" role="status">
-                  <div class="edit-line">
-                    <small class="note">
-                      {st.label}… {st.percent}%
-                    </small>
-                    <button type="button" class="text-btn" onClick={() => api.cancelEditing().catch(() => {})}>
-                      Stop
-                    </button>
-                  </div>
-                  <div class="edit-bar">
-                    <span style={{ width: `${st.percent}%` }} />
-                  </div>
-                </div>
-              );
+              ) : null;
             }}
           </Show>
 
@@ -2222,7 +2373,8 @@ export default function App() {
               <IconRestart />
             </button>
           </header>
-          <SettingsTabs />
+          <ExperiencePicker value={prefs.experience} kept={usesArtisan(prefs)} onChange={pickExperience} />
+          <SettingsTabs tabs={tabsFor(prefs.experience)} />
 
           <Section title="Recording">
             <Card>
@@ -2414,30 +2566,32 @@ export default function App() {
                 />
               </Line>
             </Card>
-            <Card>
-              <Line
-                icon={<IconPerson />}
-                label="Background"
-                hint="Blur softens what is behind you. Silhouette removes it: only you appear on the screen, in a portrait frame. Both use more of the processor."
-                stack
-              >
-                <Choice
-                  label="Camera background"
-                  value={prefs.cameraBackground}
-                  options={[
-                    { value: "off", label: "Off", title: "The camera as it is" },
-                    { value: "blur", label: "Blur", title: "Blur what is behind you" },
-                    { value: "silhouette", label: "Silhouette", title: "Only you, background removed" },
-                  ]}
-                  onChange={(v) => save("cameraBackground", v)}
-                />
-              </Line>
-            </Card>
+            <Show when={prefs.experience === "artisan"}>
+              <Card>
+                <Line
+                  icon={<IconPerson />}
+                  label="Background"
+                  hint="Blur softens what is behind you. Silhouette removes it: only you appear on the screen, in a portrait frame. Both use more of the processor."
+                  stack
+                >
+                  <Choice
+                    label="Camera background"
+                    value={prefs.cameraBackground}
+                    options={[
+                      { value: "off", label: "Off", title: "The camera as it is" },
+                      { value: "blur", label: "Blur", title: "Blur what is behind you" },
+                      { value: "silhouette", label: "Silhouette", title: "Only you, background removed" },
+                    ]}
+                    onChange={(v) => save("cameraBackground", v)}
+                  />
+                </Line>
+              </Card>
+            </Show>
           </Section>
 
           <Section title="Shortcuts">
             <Card>
-              <For each={[...SHORTCUT_KEYS]}>
+              <For each={SHORTCUT_KEYS.filter((k) => prefs.experience === "artisan" || !ARTISAN_SHORTCUTS.includes(k))}>
                 {(key) => {
                   const action = ACTION_OF[key];
                   const off = () => activeShortcuts(prefs)[action] === null;
@@ -2699,7 +2853,7 @@ export default function App() {
                     </button>
                   }
                 >
-                  <button type="button" class="btn primary" disabled={updating() !== null || phase() !== "idle"} onClick={() => void installUpdate()}>
+                  <button type="button" class="btn primary" disabled={!!updateProgress()} onClick={() => void installUpdate()}>
                     Install {newTag()}
                   </button>
                 </Show>
@@ -2707,7 +2861,7 @@ export default function App() {
               <ToggleRow
                 icon={<IconRefresh />}
                 label="Install automatically"
-                note="New versions install on their own when you aren't recording, and Rekko restarts."
+                note="New versions download on their own and install once no recording or editing is in progress, then Rekko restarts."
                 checked={prefs.autoUpdate}
                 onChange={(v) => save("autoUpdate", v)}
               />

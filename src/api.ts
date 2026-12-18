@@ -222,7 +222,8 @@ export const api = {
   downloadSubtitleModel: () => call<void>("download_subtitle_model"),
   cancelModelDownload: () => call<void>("cancel_model_download"),
   /** Stops the editing after a recording; the recording stays as recorded. */
-  cancelEditing: () => call<void>("cancel_editing"),
+  /** Stops the editing of `path` (waiting or running), or the one running now. */
+  cancelEditing: (path?: string) => call<void>("cancel_editing", { path: path ?? null }),
   /** Camera background: "off", "blur", or "silhouette" (the person alone). */
   setCameraBackground: (mode: "off" | "blur" | "silhouette") => call<void>("set_camera_background", { mode }),
   listCameras: () => call<CameraInfo[]>("list_cameras"),
@@ -261,8 +262,10 @@ export const api = {
   openUrl: (url: string) => call<void>("open_url", { url }),
   /** Rekko's newest release on GitHub: its tag and download. */
   checkUpdate: () => call<Latest>("check_update"),
-  /** Downloads and installs `latest`, then Rekko closes and starts again. Progress: the "update-progress" event (percent). */
-  installUpdate: (latest: Latest) => call<void>("install_update", { latest }),
+  /** Downloads `latest` without installing it (fine during a recording). Progress: the "update-progress" event (percent). */
+  downloadUpdate: (latest: Latest) => call<void>("download_update", { latest }),
+  /** Installs the downloaded update; Rekko closes and starts again. Refused while a recording or an editing is in progress. */
+  applyUpdate: () => call<void>("apply_update"),
   revealPath: (path: string) => call<void>("reveal_path", { path }),
   openLogFolder: () => call<void>("open_log_folder"),
   setExcludeFromCapture: (exclude: boolean) => call<boolean>("set_exclude_from_capture", { exclude }),
