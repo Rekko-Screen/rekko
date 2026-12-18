@@ -50,6 +50,8 @@ mod update;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod blur;
 #[cfg_attr(not(windows), allow(dead_code))]
+mod cards;
+#[cfg_attr(not(windows), allow(dead_code))]
 mod compose;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod edit_audio;
@@ -340,6 +342,35 @@ fn on_hotkey(app: &AppHandle, action: Action) {
         #[cfg(not(windows))]
         _ => {}
     }
+}
+
+/// A picture of the intro or outro card as Settings has it, for the live
+/// preview: a PNG data URL, or None when that card has nothing to show.
+#[tauri::command]
+async fn card_preview(effects: effects::Effects, outro: bool) -> Result<Option<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let (w, h) = (640usize, 360usize);
+        let logo = match effects.intro_logo.trim() {
+            "" => None,
+            p => compose::load_logo(std::path::Path::new(p)).ok(),
+        };
+        let fonts = text::Fonts::system();
+        let Some(rgb) = cards::preview(&effects, outro, logo.as_ref(), w, h, fonts.as_deref()) else {
+            return Ok(None);
+        };
+        let mut png = Vec::new();
+        image::ImageEncoder::write_image(
+            image::codecs::png::PngEncoder::new(&mut png),
+            &rgb,
+            w as u32,
+            h as u32,
+            image::ExtendedColorType::Rgb8,
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(Some(format!("data:image/png;base64,{}", cards::base64(&png))))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// Makes the 16:9 main window smaller, same ratio, on a screen too small for it.
@@ -967,6 +998,7 @@ pub fn run() {
         reveal_path,
         open_log_folder,
         set_exclude_from_capture,
+        card_preview,
     ]);
     #[cfg(not(windows))]
     let builder = builder.invoke_handler(tauri::generate_handler![
@@ -985,6 +1017,7 @@ pub fn run() {
         reveal_path,
         open_log_folder,
         set_exclude_from_capture,
+        card_preview,
     ]);
 
     builder

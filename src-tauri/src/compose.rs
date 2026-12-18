@@ -1,7 +1,7 @@
 //! Drawing the extras into a video frame (NV12): the camera layouts, the
-//! highlighted cursor and click ripples, shortcut captions, subtitles, and
-//! the intro and outro cards. Used both while recording and by the editing
-//! pass after it. Platform independent.
+//! highlighted cursor and click ripples, shortcut captions and subtitles
+//! (the intro and outro cards are in `cards`). Used both while recording
+//! and by the editing pass after it. Platform independent.
 
 use serde::{Deserialize, Serialize};
 
@@ -438,66 +438,9 @@ pub fn load_logo(path: &std::path::Path) -> Result<Rgba, String> {
     Ok(Rgba { data: rgba.into_raw(), w, h })
 }
 
-/// Intro and outro card content.
-pub struct Card<'a> {
-    pub name: &'a str,
-    /// Already fitted to the frame with `card_logo_box`.
-    pub logo: Option<&'a Rgba>,
-}
-
-/// Length of the intro.
-pub const CARD_MS: u64 = 2500;
-/// Length of the outro: it comes in and goes out slowly.
-pub const OUTRO_MS: u64 = 4000;
-/// How long the intro card fades in and out.
-pub const CARD_FADE_MS: f32 = 450.0;
-/// How long the outro card fades in and out.
-pub const OUTRO_FADE_MS: f32 = 1200.0;
-
 /// The largest size of the logo on a `w × h` card.
 pub fn card_logo_box(w: usize, h: usize) -> (usize, usize) {
     ((w as f32 * 0.42) as usize, (h as f32 * 0.32) as usize)
-}
-
-/// Draws the card `t_ms` into its `len_ms`: logo above the name, fading in
-/// and out over the backdrop in `fade_ms`.
-pub fn draw_card(canvas: &mut Canvas, fonts: Option<&Fonts>, card: &Card, t_ms: f32, len_ms: f32, fade_ms: f32, m: Matrix) {
-    let (w, h) = (canvas.w, canvas.h);
-    canvas.clear(rgb(m, BACKDROP));
-    let ease = |x: f32| x * x * (3.0 - 2.0 * x);
-    let fade_ms = fade_ms.max(1.0);
-    let fade_in = ease((t_ms / fade_ms).clamp(0.0, 1.0));
-    let fade_out = ease(((len_ms - t_ms) / fade_ms).clamp(0.0, 1.0));
-    let alpha = fade_in.min(fade_out);
-    if alpha <= 0.0 {
-        return;
-    }
-    let u = unit(w, h);
-    let rise = (1.0 - fade_in) * 14.0 * u;
-    let name_px = (60.0 * u).max(18.0);
-    let name = card.name.trim();
-    let lines = match fonts {
-        Some(f) if !name.is_empty() => {
-            let mut lines = f.wrap(name, name_px, w as f32 * 0.85);
-            lines.truncate(2);
-            lines
-        }
-        _ => Vec::new(),
-    };
-    let masks: Vec<_> = lines.iter().filter_map(|l| fonts.map(|f| f.render(l, name_px))).collect();
-    let text_h: f32 = masks.iter().map(|k| k.h as f32).sum();
-    let gap = if card.logo.is_some() && !masks.is_empty() { 36.0 * u } else { 0.0 };
-    let logo_h = card.logo.map_or(0.0, |l| l.h as f32);
-    let mut y = (h as f32 - (logo_h + gap + text_h)) / 2.0 + rise;
-    if let Some(l) = card.logo {
-        canvas.rgba(((w - l.w.min(w)) / 2) as i64, y.round() as i64, &l.data, l.w, l.h, m, alpha);
-        y += logo_h + gap;
-    }
-    let white = rgb(m, (245, 245, 247));
-    for k in masks {
-        canvas.mask(((w as f32 - k.w as f32) / 2.0).round() as i64, y.round() as i64, &k.data, k.w, k.h, white, alpha);
-        y += k.h as f32;
-    }
 }
 
 #[cfg(test)]
@@ -736,26 +679,5 @@ mod tests {
         std::fs::remove_file(&png).ok();
         std::fs::remove_file(&bad).ok();
         std::fs::remove_dir(&dir).ok();
-    }
-
-    #[test]
-    fn card_fades_and_shows_logo_and_name() {
-        let (w, h) = (320, 180);
-        let logo = Rgba { data: [255u8, 255, 255, 255].repeat(40 * 20), w: 40, h: 20 };
-        let f = fonts();
-        let card = Card { name: "Toscani TENEKEU", logo: Some(&logo) };
-        let mut out = frame(w, h, 16);
-        let mut c = Canvas::new(&mut out, w, h).unwrap();
-        draw_card(&mut c, f.as_deref(), &card, 0.0, 2500.0, CARD_FADE_MS, M);
-        let back = Yuv::rgb(M, BACKDROP.0, BACKDROP.1, BACKDROP.2).0[0];
-        assert!(out[..w * h].iter().all(|&v| v == back), "nothing shows at the first instant");
-        let mut c = Canvas::new(&mut out, w, h).unwrap();
-        draw_card(&mut c, f.as_deref(), &card, 1250.0, 2500.0, CARD_FADE_MS, M);
-        assert!(out[..w * h].iter().filter(|&&v| v > 200).count() >= 40 * 20 / 2);
-        // A name alone, and an empty card, are fine too.
-        let mut c = Canvas::new(&mut out, w, h).unwrap();
-        draw_card(&mut c, f.as_deref(), &Card { name: "Rekko", logo: None }, 1000.0, 2500.0, CARD_FADE_MS, M);
-        let mut c = Canvas::new(&mut out, w, h).unwrap();
-        draw_card(&mut c, None, &Card { name: "", logo: None }, 1000.0, 2500.0, CARD_FADE_MS, M);
     }
 }

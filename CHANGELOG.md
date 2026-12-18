@@ -4,6 +4,31 @@ All notable changes to Rekko are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [0.16.0] - 2026-12-18
+
+Download `Rekko_0.16.0_x64_Setup.exe` (installer) or `Rekko_0.16.0_x64_portable.zip` (unzip and
+run `Rekko.exe`, no installation). Windows 10 1903+ or Windows 11 (64-bit) with WebView2.
+
+### Added
+- A new Settings tab, Intro & outro (Artisan and Wizard), with a live picture of each card:
+  - Intro and outro are separate switches, each with its own length.
+  - The intro shows the video's title, with your name and logo; the outro says
+    "Thanks for watching" or your own text.
+  - Four looks: Plain, Bold (with an accent bar), Gradient, and Video, which blurs your first
+    and last picture behind the text.
+  - Five ways for the text to come in: Rise, Fade, Zoom, Slide and Typewriter.
+  - Background and accent colours, logo size (small, medium, large), logo above or left.
+  - A red Subscribe button on the outro.
+  - Room for YouTube's end screen: a 20 s outro with the text on the left.
+  - Music under the intro and outro (MP3, M4A, WAV…), with its volume; it fades in and out
+    and never plays under your voice.
+- Subtitle files (Wizard): .srt files saved next to the video, in the language spoken,
+  in English, or both, with the subtitles in the video on or off. Files are named like
+  `Video.fr.srt` and `Video.en.srt` so YouTube and players know the language.
+
+### Changed
+- Settings saved before 0.16 with the intro on keep both cards.
+
 ## [0.15.1] - 2026-12-18
 
 Download `Rekko_0.15.1_x64_Setup.exe` (installer) or `Rekko_0.15.1_x64_portable.zip` (unzip and

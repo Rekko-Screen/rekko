@@ -54,6 +54,15 @@ import {
   ZOOM_MIN,
   ZOOM_STEP,
   zoomName,
+  CARD_LOOKS,
+  CARD_MOTIONS,
+  END_SCREEN_MS,
+  INTRO_MS,
+  OUTRO_MS,
+  effectsOf,
+  hexColor,
+  type CardLook,
+  type CardMotion,
   activeShortcuts,
   inUse,
   usesArtisan,
@@ -363,6 +372,21 @@ const IconFilm = () => (
     <path d="M6.5 3.5v13M13.5 3.5v13M3 7.5h3.5M3 12.5h3.5M13.5 7.5H17M13.5 12.5H17" />
   </Icon>
 );
+const IconMusic = () => (
+  <Icon>
+    <path d="M8 15.5V4.5l8.5-1.5v10.5" />
+    <circle cx="6" cy="15.5" r="2" />
+    <circle cx="14.5" cy="13.5" r="2" />
+  </Icon>
+);
+const IconPalette = () => (
+  <Icon>
+    <path d="M10 3a7 7 0 1 0 0 14c1 0 1.5-.7 1.5-1.5 0-1.2-1-1.5-1-2.5 0-.8.7-1.5 1.5-1.5H14a3 3 0 0 0 3-3C17 5.5 14 3 10 3z" />
+    <circle cx="6.5" cy="9" r=".8" />
+    <circle cx="9" cy="6" r=".8" />
+    <circle cx="13" cy="6.5" r=".8" />
+  </Icon>
+);
 const IconFps = () => (
   <Icon>
     <path d="M3 13.5l3.5-4 3 2.5 4.5-6 3 3.5" />
@@ -650,7 +674,7 @@ function ShortcutField(props: {
 }
 
 /** The Settings tabs, in order. Each names one Section. */
-const SETTINGS_TABS = ["Recording", "Audio", "Camera", "Effects", "Editing", "Shortcuts", "Save to", "About"];
+const SETTINGS_TABS = ["Recording", "Audio", "Camera", "Effects", "Editing", "Intro & outro", "Shortcuts", "Save to", "About"];
 /** Each tab shows only its icon; the title is its tooltip and accessible name. */
 const TAB_ICONS: Record<string, () => JSX.Element> = {
   Recording: IconScreen,
@@ -658,12 +682,16 @@ const TAB_ICONS: Record<string, () => JSX.Element> = {
   Camera: IconCamera,
   Effects: IconSparkle,
   Editing: IconScissors,
+  "Intro & outro": IconFilm,
   Shortcuts: IconKeys,
   "Save to": IconFolder,
   About: IconInfo,
 };
+/** Names of the card looks and motions in Settings. */
+const LOOK_NAMES: Record<CardLook, string> = { minimal: "Plain", bold: "Bold", gradient: "Gradient", video: "Video" };
+const MOTION_NAMES: Record<CardMotion, string> = { rise: "Rise", fade: "Fade", zoom: "Zoom", slide: "Slide", type: "Typewriter" };
 /** Tabs Normal mode hides. */
-const ARTISAN_TABS = ["Effects", "Editing"];
+const ARTISAN_TABS = ["Effects", "Editing", "Intro & outro"];
 /** The Settings tabs a mode shows. */
 const tabsFor = (e: Experience) => (e !== "normal" ? SETTINGS_TABS : SETTINGS_TABS.filter((t) => !ARTISAN_TABS.includes(t)));
 /** Shortcuts of Artisan helpers; Normal mode hides them. */
@@ -1016,6 +1044,7 @@ export default function App() {
     const made: string[] = [];
     if (r.edited) made.push("Video edited");
     if (r.subtitlesPath) made.push("subtitles added");
+    if (r.subtitleFiles?.length) made.push(r.subtitleFiles.length === 1 ? "subtitle file saved" : `${r.subtitleFiles.length} subtitle files saved`);
     if (r.shortPath) made.push("Short saved");
     if (r.chaptersPath) made.push("chapter list saved");
     const line = made.join(", ");
@@ -1398,7 +1427,7 @@ export default function App() {
     setShortcutErr({});
     void applyShortcuts();
     void api.setExcludeFromCapture(prefs.hideSelf).catch(() => false);
-    needModel(inUse(prefs).subtitles || inUse(prefs).cutFillers || inUse(prefs).autoChapters);
+    needModel(inUse(prefs).subtitles || inUse(prefs).cutFillers || inUse(prefs).autoChapters || inUse(prefs).subtitleFiles);
   }
 
   /** Saves a new shortcut; returns why it can't be used, if so. */
@@ -1422,6 +1451,11 @@ export default function App() {
       setModel((m) => ({ ...m, downloading: false, error: (e as Error).message }));
     }
   }
+  /** The language spoken, as Settings names it, for the subtitle file choice. */
+  const spokenName = () => {
+    const name = SUBTITLE_LANGUAGES.find(([c]) => c === prefs.subtitleLanguage)?.[1];
+    return prefs.subtitleLanguage === "auto" || !name ? "Language spoken" : `${name} (spoken)`;
+  };
   /** Fetches the speech model when a setting that listens is turned on. */
   function needModel(on: boolean) {
     if (on && model().supported && !model().ready && !model().downloading) void downloadModel();
@@ -1447,6 +1481,33 @@ export default function App() {
     const file = await openDialog({ title: "Pick your logo", filters: [{ name: "Pictures", extensions: ["png", "jpg", "jpeg"] }] });
     if (typeof file === "string") save("introLogo", file);
   }
+
+  /** Picks the music played under the intro and outro. */
+  async function pickMusic() {
+    const file = await openDialog({ title: "Pick the music", filters: [{ name: "Music", extensions: ["mp3", "m4a", "aac", "wav", "wma"] }] });
+    if (typeof file === "string") save("cardMusic", file);
+  }
+
+  /** The live picture of the intro or outro in Settings. */
+  const [cardShown, setCardShown] = createSignal<"intro" | "outro">("intro");
+  const [cardPicture, setCardPicture] = createSignal<string | null>(null);
+  let previewTimer: number | undefined;
+  let previewAsk = 0;
+  createEffect(() => {
+    if (settingsTab() !== "Intro & outro") return;
+    const outro = cardShown() === "outro";
+    // Shown even while that card is switched off, so it can be set up first.
+    const fx = { ...effectsOf(prefs), intro: true, outro: true };
+    const ask = ++previewAsk;
+    window.clearTimeout(previewTimer);
+    previewTimer = window.setTimeout(() => {
+      api
+        .cardPreview(fx, outro)
+        .then((url) => ask === previewAsk && setCardPicture(url))
+        .catch(() => ask === previewAsk && setCardPicture(null));
+    }, 200);
+  });
+  onCleanup(() => window.clearTimeout(previewTimer));
 
   /** The colours in use: "system" follows Windows. */
   const darkQuery = window.matchMedia("(prefers-color-scheme: dark)");
@@ -2867,37 +2928,30 @@ export default function App() {
                     needModel(v);
                   }}
                 />
-              </Show>
-              <ToggleRow
-                icon={<IconFilm />}
-                label="Intro and outro"
-                note="A few seconds with your logo and name at the start and the end."
-                status={prefs.intro && !prefs.introName.trim() && !prefs.introLogo ? "Add a name or a logo." : null}
-                checked={prefs.intro}
-                onChange={(v) => save("intro", v)}
-              />
-              <Show when={prefs.intro}>
-                <div class="line-extra">
-                  <input
-                    class="text-input"
-                    type="text"
-                    maxLength={60}
-                    placeholder="Your name or channel"
-                    aria-label="Name shown in the intro"
-                    value={prefs.introName}
-                    onChange={(e) => save("introName", e.currentTarget.value.slice(0, 60))}
-                  />
-                  <div class="row-actions">
-                    <button type="button" class="btn" title={prefs.introLogo || undefined} onClick={() => void pickLogo()}>
-                      {prefs.introLogo ? fileName(prefs.introLogo) : "Pick a logo"}
-                    </button>
-                    <Show when={prefs.introLogo}>
-                      <button type="button" class="icon-btn" title="Remove the logo" aria-label="Remove the logo" onClick={() => save("introLogo", "")}>
-                        <IconX />
-                      </button>
-                    </Show>
+                <ToggleRow
+                  icon={<IconCaptions />}
+                  label="Subtitle files"
+                  note="Saves .srt files next to the video, for YouTube or a player. Works with the subtitles in the video on or off."
+                  status={prefs.subtitleFiles && !prefs.subtitleFileSpoken && !prefs.subtitleFileEnglish ? "Pick at least one language." : !prefs.subtitles && prefs.subtitleFiles ? modelNote() : null}
+                  checked={prefs.subtitleFiles}
+                  disabled={!model().supported}
+                  onChange={(v) => {
+                    save("subtitleFiles", v);
+                    needModel(v);
+                  }}
+                />
+                <Show when={prefs.subtitleFiles}>
+                  <div class="line-extra">
+                    <label class="lang-check">
+                      <input type="checkbox" checked={prefs.subtitleFileSpoken} onChange={(e) => save("subtitleFileSpoken", e.currentTarget.checked)} />
+                      <span>{spokenName()}</span>
+                    </label>
+                    <label class="lang-check">
+                      <input type="checkbox" checked={prefs.subtitleFileEnglish} onChange={(e) => save("subtitleFileEnglish", e.currentTarget.checked)} />
+                      <span>English{prefs.subtitleLanguage === "en" ? "" : " (translated)"}</span>
+                    </label>
                   </div>
-                </div>
+                </Show>
               </Show>
               <ToggleRow
                 icon={<IconPhone />}
@@ -2908,6 +2962,228 @@ export default function App() {
               />
             </Card>
             <small class="note">Done after you stop. The original stays if anything fails.</small>
+          </Section>
+
+          <Section title="Intro & outro">
+            <div class="card-preview">
+              <Show when={cardPicture()} fallback={<div class="card-preview-empty">Add a title, a name or a logo to see the intro.</div>}>
+                <img src={cardPicture()!} alt={`Preview of the ${cardShown()}`} />
+              </Show>
+              <Choice
+                label="Card shown"
+                value={cardShown()}
+                options={[
+                  { value: "intro", label: "Intro" },
+                  { value: "outro", label: "Outro" },
+                ]}
+                onChange={setCardShown}
+              />
+            </div>
+            <Card title="Intro">
+              <ToggleRow
+                icon={<IconFilm />}
+                label="Intro"
+                note="A few seconds before the video with its title, your name and your logo."
+                status={prefs.intro && !prefs.introTitle.trim() && !prefs.introName.trim() && !prefs.introLogo ? "Add a title, a name or a logo." : null}
+                checked={prefs.intro}
+                onChange={(v) => {
+                  save("intro", v);
+                  setCardShown("intro");
+                }}
+              />
+              <Line label="Title" stack>
+                <input
+                  class="text-input"
+                  type="text"
+                  maxLength={80}
+                  placeholder="The video's title (optional)"
+                  aria-label="Title shown in the intro"
+                  value={prefs.introTitle}
+                  onInput={(e) => save("introTitle", e.currentTarget.value.slice(0, 80))}
+                  onFocus={() => setCardShown("intro")}
+                />
+              </Line>
+              <Line label="Length" status={`${(prefs.introMs / 1000).toFixed(1)} s`}>
+                <input
+                  type="range"
+                  aria-label="Intro length"
+                  min={INTRO_MS.min}
+                  max={INTRO_MS.max}
+                  step={500}
+                  value={prefs.introMs}
+                  onInput={(e) => save("introMs", Number(e.currentTarget.value))}
+                />
+              </Line>
+            </Card>
+            <Card title="Outro">
+              <ToggleRow
+                icon={<IconFilm />}
+                label="Outro"
+                note="A card after your last word, while the picture fades out."
+                checked={prefs.outro}
+                onChange={(v) => {
+                  save("outro", v);
+                  setCardShown("outro");
+                }}
+              />
+              <Line label="Text" stack>
+                <input
+                  class="text-input"
+                  type="text"
+                  maxLength={60}
+                  placeholder="Thanks for watching"
+                  aria-label="Text shown in the outro"
+                  value={prefs.outroText}
+                  onInput={(e) => save("outroText", e.currentTarget.value.slice(0, 60))}
+                  onFocus={() => setCardShown("outro")}
+                />
+              </Line>
+              <Line label="Length" status={prefs.endScreen ? `${END_SCREEN_MS / 1000} s for the end screen` : `${(prefs.outroMs / 1000).toFixed(1)} s`}>
+                <input
+                  type="range"
+                  aria-label="Outro length"
+                  min={OUTRO_MS.min}
+                  max={OUTRO_MS.max}
+                  step={500}
+                  disabled={prefs.endScreen}
+                  value={prefs.outroMs}
+                  onInput={(e) => save("outroMs", Number(e.currentTarget.value))}
+                />
+              </Line>
+              <ToggleRow
+                label="Subscribe button"
+                note="A red Subscribe button under the text."
+                checked={prefs.subscribe}
+                onChange={(v) => {
+                  save("subscribe", v);
+                  setCardShown("outro");
+                }}
+              />
+              <ToggleRow
+                label="Room for YouTube end screen"
+                note="Makes the outro 20 s and keeps the text on the left, so the videos and the Subscribe button you add in YouTube Studio fit on the right."
+                checked={prefs.endScreen}
+                onChange={(v) => {
+                  save("endScreen", v);
+                  setCardShown("outro");
+                }}
+              />
+            </Card>
+            <Card title="You">
+              <Line label="Name" stack>
+                <input
+                  class="text-input"
+                  type="text"
+                  maxLength={60}
+                  placeholder="Your name or channel"
+                  aria-label="Name shown on the cards"
+                  value={prefs.introName}
+                  onInput={(e) => save("introName", e.currentTarget.value.slice(0, 60))}
+                />
+              </Line>
+              <Line label="Logo">
+                <div class="row-actions">
+                  <button type="button" class="btn" title={prefs.introLogo || undefined} onClick={() => void pickLogo()}>
+                    {prefs.introLogo ? fileName(prefs.introLogo) : "Pick a logo"}
+                  </button>
+                  <Show when={prefs.introLogo}>
+                    <button type="button" class="icon-btn" title="Remove the logo" aria-label="Remove the logo" onClick={() => save("introLogo", "")}>
+                      <IconX />
+                    </button>
+                  </Show>
+                </div>
+              </Line>
+              <Show when={prefs.introLogo}>
+                <Line label="Logo size">
+                  <Choice
+                    label="Logo size"
+                    value={prefs.logoSize}
+                    options={[
+                      { value: "small", label: "Small" },
+                      { value: "medium", label: "Medium" },
+                      { value: "large", label: "Large" },
+                    ]}
+                    onChange={(v) => save("logoSize", v)}
+                  />
+                </Line>
+                <Line label="Logo place">
+                  <Choice
+                    label="Logo place"
+                    value={prefs.logoPlace}
+                    options={[
+                      { value: "above", label: "Above" },
+                      { value: "left", label: "Left" },
+                    ]}
+                    onChange={(v) => save("logoPlace", v)}
+                  />
+                </Line>
+              </Show>
+            </Card>
+            <Card title="Style">
+              <Line icon={<IconPalette />} label="Look" hint="Video blurs your first and last picture behind the text.">
+                <Choice
+                  label="Look"
+                  value={prefs.cardLook}
+                  options={CARD_LOOKS.map((l) => ({ value: l, label: LOOK_NAMES[l] }))}
+                  onChange={(v: CardLook) => save("cardLook", v)}
+                />
+              </Line>
+              <Line label="Text comes in">
+                <label class="select">
+                  <select aria-label="How the text comes in" value={prefs.cardMotion} onChange={(e) => save("cardMotion", e.currentTarget.value as CardMotion)}>
+                    <For each={CARD_MOTIONS}>{(m) => <option value={m}>{MOTION_NAMES[m]}</option>}</For>
+                  </select>
+                </label>
+              </Line>
+              <Show when={prefs.cardLook !== "video"}>
+                <Line label="Background">
+                  <input
+                    class="color-input"
+                    type="color"
+                    aria-label="Background colour"
+                    value={prefs.cardColor}
+                    onInput={(e) => save("cardColor", hexColor(e.currentTarget.value, prefs.cardColor))}
+                  />
+                </Line>
+              </Show>
+              <Line label="Accent" hint="The bar and the name in Bold, the far end of Gradient.">
+                <input
+                  class="color-input"
+                  type="color"
+                  aria-label="Accent colour"
+                  value={prefs.cardAccent}
+                  onInput={(e) => save("cardAccent", hexColor(e.currentTarget.value, prefs.cardAccent))}
+                />
+              </Line>
+            </Card>
+            <Card title="Music">
+              <Line icon={<IconMusic />} label="Music" hint="Plays under the intro and the outro, fading in and out. Your voice is never under it.">
+                <div class="row-actions">
+                  <button type="button" class="btn" title={prefs.cardMusic || undefined} onClick={() => void pickMusic()}>
+                    {prefs.cardMusic ? fileName(prefs.cardMusic) : "Pick music"}
+                  </button>
+                  <Show when={prefs.cardMusic}>
+                    <button type="button" class="icon-btn" title="Remove the music" aria-label="Remove the music" onClick={() => save("cardMusic", "")}>
+                      <IconX />
+                    </button>
+                  </Show>
+                </div>
+              </Line>
+              <Show when={prefs.cardMusic}>
+                <Line label="Volume" status={`${prefs.musicVolume} %`}>
+                  <input
+                    type="range"
+                    aria-label="Music volume"
+                    min={0}
+                    max={100}
+                    step={5}
+                    value={prefs.musicVolume}
+                    onInput={(e) => save("musicVolume", Number(e.currentTarget.value))}
+                  />
+                </Line>
+              </Show>
+            </Card>
+            <small class="note">Added after you stop, like the other edits. Only music you have the rights to use is safe on YouTube.</small>
           </Section>
 
           <Section title="Save to">

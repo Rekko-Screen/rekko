@@ -11,8 +11,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde::Serialize;
 
-use crate::compose::{self, Card, Layout, Rgba};
-use crate::edit_audio::{AudioCursor, AudioOut, Pieces, PER_MS};
+use crate::cards::{self, Look};
+use crate::compose::{self, Layout, Rgba};
+use crate::edit_audio::{AudioCursor, AudioOut, Music, Pieces, PER_MS};
 use crate::edit_plan::{self, At, Cue, Envelope, Timeline};
 use crate::effects::Effects;
 use crate::events::{BubbleAt, EventLog};
@@ -62,6 +63,8 @@ pub struct Edited {
     pub chapters: Option<String>,
     pub chapters_path: Option<String>,
     pub subtitles_path: Option<String>,
+    /// Subtitle files saved next to the video (Wizard), one per language.
+    pub subtitle_files: Vec<String>,
     /// Things that didn't work while the rest did.
     pub warnings: Vec<String>,
 }
@@ -119,7 +122,7 @@ fn run_inner(job: &Job, progress: &mut dyn FnMut(&str, u32)) -> Result<Edited, S
     let mut env = Vec::new();
     let mut has_audio = job.config.audio;
     // The outro waits for the last word, so the sound is read for it too.
-    if (wants_cuts || fx.has_intro()) && has_audio {
+    if (wants_cuts || fx.has_outro()) && has_audio {
         progress("Finding silences", 0);
         let mut e = Envelope::new();
         let mut last = 0;
@@ -154,20 +157,20 @@ fn run_inner(job: &Job, progress: &mut dyn FnMut(&str, u32)) -> Result<Edited, S
     }
     // With the outro, the picture dims slowly for 5 s after the last word;
     // what was recorded after that is left out.
-    let last_voice = if fx.has_intro() && has_audio { edit_plan::last_voice_ms(&env) } else { None };
+    let last_voice = if fx.has_outro() && has_audio { edit_plan::last_voice_ms(&env) } else { None };
     if let Some(v) = last_voice {
         if v + edit_plan::END_FADE_MS < dur {
             cuts.push((v + edit_plan::END_FADE_MS, dur));
         }
     }
-    let (card_ms, outro_ms) = if fx.has_intro() { (compose::CARD_MS, compose::OUTRO_MS) } else { (0, 0) };
+    let (card_ms, outro_ms) = (fx.intro_len_ms(), fx.outro_len_ms());
     let build = |cuts: &[(u64, u64)], warnings: &mut Vec<String>| {
         let mut timeline = Timeline::new(dur, cuts, card_ms, outro_ms);
         if timeline.kept_ms() == 0 {
             warnings.push("Nothing was cut: the cuts would have removed everything.".into());
             timeline = Timeline::new(dur, &[], card_ms, outro_ms);
         }
-        if fx.has_intro() {
+        if fx.has_outro() {
             timeline = timeline.with_end_fade(last_voice);
         }
         timeline
@@ -181,10 +184,17 @@ fn run_inner(job: &Job, progress: &mut dyn FnMut(&str, u32)) -> Result<Edited, S
     let vocab = crate::vocab::Vocab::parse(&fx.subtitle_words);
     let mut at = 10;
     let mut said: Option<Vec<Vec<edit_plan::Timed>>> = None;
-    let original = fx.auto_chapters || (edits && (fx.cut_fillers || (fx.subtitles && !fx.translates())));
+    // English is heard again (translated) for the subtitles written into the
+    // video or for an English file.
+    let burns_english = edits && fx.subtitles && fx.translates();
+    let needs_english = burns_english || (fx.file_english() && !fx.speaks_english());
+    let original = fx.auto_chapters
+        || (edits && (fx.cut_fillers || (fx.subtitles && !fx.translates())))
+        || fx.file_spoken()
+        || (fx.file_english() && fx.speaks_english());
     if original {
         let task = if fx.listens_first() { "Listening" } else { "Writing subtitles" };
-        let span = if fx.subtitles && fx.translates() { 20 } else { 30 };
+        let span = if needs_english { 20 } else { 30 };
         match listen(job, &timeline, &vocab, false, fx.cut_fillers, &mut |p| progress(task, at + p * span / 100)) {
             Ok(w) => said = Some(w),
             Err(e) if e == CANCELLED => return Err(e),
@@ -227,6 +237,50 @@ fn run_inner(job: &Job, progress: &mut dyn FnMut(&str, u32)) -> Result<Edited, S
         out.chapters = Some(text);
     }
 
+    // 4. English, when the subtitles or a file are in English.
+    let mut english = None;
+    if needs_english {
+        cancelled()?;
+        let r = listen(job, &timeline, &vocab, true, false, &mut |p| progress("Translating subtitles", at + p * 25 / 100));
+        at += 25;
+        match r {
+            Ok(w) => english = Some(w),
+            Err(e) if e == CANCELLED => return Err(e),
+            Err(e) => out.warnings.push(e),
+        }
+    }
+    let place = |w: &[Vec<edit_plan::Timed>]| -> Vec<Cue> {
+        let placed: Vec<Vec<edit_plan::Timed>> = w.iter().map(|seg| timeline.words_to_output(seg)).collect();
+        edit_plan::cues_from_words(&placed)
+    };
+
+    // 5. Subtitle files (Wizard), on the final cut, whether or not the
+    // subtitles are written into the video.
+    if fx.writes_subtitle_files() {
+        let mut files: Vec<(String, Option<&Vec<Vec<edit_plan::Timed>>>)> = Vec::new();
+        if fx.file_spoken() {
+            files.push((subtitle_file_name(&stem(&job.path), fx.language()), said.as_ref()));
+        }
+        if fx.file_english() && !(fx.file_spoken() && fx.speaks_english()) {
+            let words = if fx.speaks_english() { said.as_ref() } else { english.as_ref() };
+            files.push((subtitle_file_name(&stem(&job.path), "en"), words));
+        }
+        for (name, words) in files {
+            // A failed listen already left a warning.
+            let Some(words) = words else { continue };
+            let cues = place(words);
+            if cues.is_empty() {
+                out.warnings.push(format!("{name} wasn't saved: no words were heard."));
+                continue;
+            }
+            let p = sibling(&job.path, name);
+            match std::fs::write(&p, edit_plan::srt(&cues)) {
+                Ok(()) => out.subtitle_files.push(p.to_string_lossy().into_owned()),
+                Err(e) => out.warnings.push(format!("Couldn't save the subtitle file: {e}")),
+            }
+        }
+    }
+
     if !edits {
         out.size_bytes = file_size(&job.path);
         out.duration_ms = dur;
@@ -234,28 +288,15 @@ fn run_inner(job: &Job, progress: &mut dyn FnMut(&str, u32)) -> Result<Edited, S
     }
     cancelled()?;
 
-    // 4. Subtitles, on the final cut.
+    // 6. Subtitles written into the video, on the final cut.
     let mut cues = Vec::new();
     if fx.subtitles {
-        let words = if fx.translates() {
-            let r = listen(job, &timeline, &vocab, true, false, &mut |p| progress("Translating subtitles", at + p * 25 / 100));
-            at += 25;
-            match r {
-                Ok(w) => Some(w),
-                Err(e) if e == CANCELLED => return Err(e),
-                Err(e) => {
-                    out.warnings.push(e);
-                    None
-                }
-            }
-        } else {
-            said.take()
-        };
+        let words = if fx.translates() { english.take() } else { said.take() };
         if let Some(w) = words {
-            let placed: Vec<Vec<edit_plan::Timed>> = w.iter().map(|seg| timeline.words_to_output(seg)).collect();
-            cues = edit_plan::cues_from_words(&placed);
+            cues = place(&w);
         }
-        if !cues.is_empty() {
+        // With subtitle files on, those are the files saved.
+        if !cues.is_empty() && !fx.writes_subtitle_files() {
             let p = sibling(&job.path, format!("{}.srt", stem(&job.path)));
             match std::fs::write(&p, edit_plan::srt(&cues)) {
                 Ok(()) => out.subtitles_path = Some(p.to_string_lossy().into_owned()),
@@ -265,7 +306,7 @@ fn run_inner(job: &Job, progress: &mut dyn FnMut(&str, u32)) -> Result<Edited, S
     }
     cancelled()?;
 
-    // 5. The video (and the Short).
+    // 7. The video (and the Short).
     let rendered = render(job, &timeline, &cues, &mut out.warnings, &mut |p| {
         progress("Editing the video", at + p * (100 - at) / 100)
     })?;
@@ -291,6 +332,16 @@ fn audio_cursor(path: &Path) -> Result<AudioCursor<AudioIn>, String> {
     Ok(AudioCursor::new(AudioIn::open(path)?))
 }
 
+/// The name of a subtitle file: "Video.fr.srt" (players and YouTube read the
+/// language from it), or "Video.srt" when the language was found by itself.
+fn subtitle_file_name(stem: &str, language: &str) -> String {
+    if language == "auto" || language.is_empty() {
+        format!("{stem}.srt")
+    } else {
+        format!("{stem}.{language}.srt")
+    }
+}
+
 /// Speech recognition on the kept sound: the words heard, by sentence, in
 /// recording time. `translate` writes them in English; `fillers` asks the
 /// model to write the "um"s down too.
@@ -302,7 +353,7 @@ fn listen(
     fillers: bool,
     progress: &mut dyn FnMut(u32),
 ) -> Result<Vec<Vec<edit_plan::Timed>>, String> {
-    let what = if job.effects.subtitles { "No subtitles" } else { "Nothing was heard" };
+    let what = if job.effects.subtitles || job.effects.writes_subtitle_files() { "No subtitles" } else { "Nothing was heard" };
     let model = speech::model_path(&job.data_dir);
     if !speech::model_ready(&model) {
         return Err(format!("{what}: the speech model isn't downloaded yet (Settings → Editing)."));
@@ -548,21 +599,12 @@ impl Fade {
     }
 }
 
-/// Length and fade of the intro or outro card.
-fn card_timing(at: At) -> (f32, f32) {
-    match at {
-        At::Outro(_) => (compose::OUTRO_MS as f32, compose::OUTRO_FADE_MS),
-        _ => (compose::CARD_MS as f32, compose::CARD_FADE_MS),
-    }
-}
-
-/// Moves an NV12 frame `dim` (0 to 1) of the way to the cards' backdrop, so
+/// Moves an NV12 frame `dim` (0 to 1) of the way to the outro's colour, so
 /// the end of the video goes dark slowly and meets the outro without a jump.
-fn dim_to_backdrop(buf: &mut [u8], w: usize, h: usize, dim: f32, m: Matrix) {
+fn dim_to_backdrop(buf: &mut [u8], w: usize, h: usize, dim: f32, m: Matrix, (r, g, b): (u8, u8, u8)) {
     if dim <= 0.0 {
         return;
     }
-    let (r, g, b) = compose::BACKDROP;
     let [y, u, v] = crate::nv12::rgb_to_yuv(m, r, g, b);
     let k = (dim.clamp(0.0, 1.0) * 256.0) as u32;
     let (luma, chroma) = buf.split_at_mut((w * h).min(buf.len()));
@@ -583,6 +625,45 @@ fn blend(dst: &mut [u8], from: &[u8], k: f32) {
     }
 }
 
+/// One card's backdrop and logo at one size.
+struct CardArt {
+    backdrop: Vec<u8>,
+    logo: Option<Rgba>,
+}
+
+/// The first picture of the edited video, for the Video look's intro.
+fn first_picture(path: &Path, timeline: &Timeline, w: usize, h: usize) -> Option<Vec<u8>> {
+    let start = timeline.keeps.first().map_or(0, |k| k.src_start);
+    let mut frames = Frames::open(path, w, h).ok()?;
+    frames.at((start * 10_000) as i64).ok().map(|f| f[..w * h * 3 / 2].to_vec())
+}
+
+/// The start of a music file (`max_ms` of it), as 48 kHz stereo.
+fn load_music(path: &Path, max_ms: u64) -> Result<Vec<i16>, String> {
+    if !path.is_file() {
+        return Err("The music was left out: its file wasn't found.".into());
+    }
+    let want = (max_ms * AUDIO_RATE as u64 / 1000) as usize * 2;
+    let mut pcm = Vec::with_capacity(want);
+    const ENOUGH: &str = "enough music";
+    let read = mf_reader::for_each_audio(path, |_, piece| {
+        pcm.extend_from_slice(piece);
+        if pcm.len() >= want {
+            Err(ENOUGH.into())
+        } else {
+            Ok(())
+        }
+    });
+    match read {
+        Ok(true) => {}
+        Err(e) if e == ENOUGH => {}
+        Ok(false) => return Err("The music was left out: the file has no sound Rekko can read.".into()),
+        Err(e) => return Err(format!("The music was left out: {e}")),
+    }
+    pcm.truncate(want);
+    Ok(pcm)
+}
+
 fn render(
     job: &Job,
     timeline: &Timeline,
@@ -599,7 +680,7 @@ fn render(
     let fps = cfg.fps.clamp(1, 240) as u64;
     let m = Matrix::for_height(h as u32);
     let fonts = Fonts::system();
-    if fonts.is_none() && (fx.subtitles || fx.keys_in_edit() || fx.has_intro()) {
+    if fonts.is_none() && (fx.subtitles || fx.keys_in_edit() || fx.has_cards()) {
         warnings.push("No font was found, so text was left out of the video.".into());
     }
     let fonts = fonts.as_deref();
@@ -622,7 +703,7 @@ fn render(
     let (sw, sh) = short_size(h);
     let follow = FollowTrack::build(&moves, out_dur, (h as f32 * 9.0 / 16.0 / w as f32).min(1.0));
 
-    let logo = if fx.has_intro() && !fx.intro_logo.trim().is_empty() {
+    let logo = if fx.has_cards() && !fx.intro_logo.trim().is_empty() {
         match compose::load_logo(Path::new(fx.intro_logo.trim())) {
             Ok(l) => Some(l),
             Err(e) => {
@@ -633,12 +714,24 @@ fn render(
     } else {
         None
     };
-    let fit_logo = |cw: usize, ch: usize| -> Option<Rgba> {
-        let (bw, bh) = compose::card_logo_box(cw, ch);
-        logo.as_ref().map(|l| l.fit(bw, bh))
+    // The cards: a backdrop and a fitted logo for each card and size, made
+    // once. The Video look blurs the first picture behind the intro and the
+    // last one behind the outro (that one is made when the outro starts).
+    let style = cards::Style::from_effects(fx);
+    let (intro_text, outro_text) = (cards::Text::intro(fx), cards::Text::outro(fx));
+    let sm = Matrix::for_height(sh as u32);
+    let dim_color = style.dim_color();
+    let make_card = |text: &cards::Text, still: Option<(&[u8], usize, usize)>, cw: usize, ch: usize, cm: Matrix| -> CardArt {
+        let (bw, bh) = cards::logo_box(cw, ch, &style, text.end_screen);
+        CardArt { backdrop: cards::backdrop(&style, still, cw, ch, cm), logo: logo.as_ref().map(|l| l.fit(bw, bh)) }
     };
-    let (logo_main, logo_short) = (fit_logo(w, h), fit_logo(sw, sh));
-    let name = fx.intro_name.trim();
+    let first = if style.look == Look::Video && timeline.intro_ms > 0 { first_picture(&job.path, timeline, w, h) } else { None };
+    let still = first.as_deref().map(|f| (f, w, h));
+    let intro_main = (timeline.intro_ms > 0).then(|| make_card(&intro_text, still, w, h, m));
+    let intro_short = (timeline.intro_ms > 0 && fx.short_export).then(|| make_card(&intro_text, still, sw, sh, sm));
+    let (mut outro_main, mut outro_short): (Option<CardArt>, Option<CardArt>) = (None, None);
+    let keep_last = style.look == Look::Video && timeline.outro_ms > 0;
+    let mut last_picture: Vec<u8> = Vec::new();
 
     let captions = Captions { fonts, keys: fx.keys_in_edit().then_some(log.shortcuts.as_slice()), cues };
 
@@ -664,8 +757,23 @@ fn render(
     };
 
     let mut frames = Frames::open(&job.path, w, h)?;
-    let mut audio = AudioOut::new(timeline, audio_cursor(&job.path)?);
     let has_audio = cfg.audio;
+    let music = match fx.music() {
+        Some(_) if timeline.intro_ms + timeline.outro_ms == 0 => None,
+        Some(_) if !has_audio => {
+            warnings.push("The music was left out: the video has no sound.".into());
+            None
+        }
+        Some((p, gain)) => match load_music(Path::new(p), timeline.intro_ms.max(timeline.outro_ms) + 500) {
+            Ok(pcm) => Some(Music { pcm, gain }),
+            Err(e) => {
+                warnings.push(e);
+                None
+            }
+        },
+        None => None,
+    };
+    let mut audio = AudioOut::new(timeline, audio_cursor(&job.path)?).with_music(music);
     let mut pcm = Vec::new();
 
     let total_ms = timeline.output_ms();
@@ -690,6 +798,10 @@ fn render(
                 let layout = log.layout_at(s);
                 let view = if layout == Layout::Screen { zoom.at(out_ms_f) } else { View::FULL };
                 let cur = frames.at((src * 10_000.0) as i64)?;
+                if keep_last && matches!(timeline.at(out_ms_f + frame_ms), At::Outro(_)) {
+                    last_picture.clear();
+                    last_picture.extend_from_slice(&cur[..w * h * 3 / 2]);
+                }
                 let bubble = log.bubble_at_time(s);
                 fade_main.begin(since_cut, frame_ms);
                 let fade = &mut fade_main;
@@ -711,24 +823,37 @@ fn render(
                         captions.draw(&mut c, Some(s), out_ms, m);
                     }
                     fade.end(buf);
-                    dim_to_backdrop(buf, w, h, dim, m);
+                    dim_to_backdrop(buf, w, h, dim, m, dim_color);
                 })?
             }
-            At::Intro(t) | At::Outro(t) => VideoFrame::filled(w as u32, h as u32, |buf| {
-                if let Some(mut c) = Canvas::new(buf, w, h) {
-                    let card = Card { name, logo: logo_main.as_ref() };
-                    let (len, fade) = card_timing(at);
-                    compose::draw_card(&mut c, fonts, &card, t as f32, len, fade, m);
-                    captions.draw(&mut c, None, out_ms, m);
+            At::Intro(t) | At::Outro(t) => {
+                let outro = matches!(at, At::Outro(_));
+                if outro && outro_main.is_none() {
+                    let still = (!last_picture.is_empty()).then(|| (&last_picture[..], w, h));
+                    outro_main = Some(make_card(&outro_text, still, w, h, m));
+                    if short.is_some() {
+                        outro_short = Some(make_card(&outro_text, still, sw, sh, sm));
+                    }
                 }
-            })?,
+                let (art, text, len) = if outro {
+                    (outro_main.as_ref(), &outro_text, timeline.outro_ms)
+                } else {
+                    (intro_main.as_ref(), &intro_text, timeline.intro_ms)
+                };
+                VideoFrame::filled(w as u32, h as u32, |buf| {
+                    if let (Some(mut c), Some(art)) = (Canvas::new(buf, w, h), art) {
+                        let mo = cards::Moment::new(t as f32, len as f32, outro);
+                        cards::draw(&mut c, &art.backdrop, fonts, &style, text, art.logo.as_ref(), mo, m);
+                        captions.draw(&mut c, None, out_ms, m);
+                    }
+                })?
+            }
         };
         let time = frame_hns(i);
         main.writer().write_video(&frame, time)?;
 
         // The Short.
         if let Some(out) = short.as_mut() {
-            let sm = Matrix::for_height(sh as u32);
             let sframe = match at {
                 At::Source(src) => {
                     let s = src as u64;
@@ -753,17 +878,24 @@ fn render(
                             captions.draw(&mut c, Some(s), out_ms, sm);
                         }
                         fade.end(buf);
-                        dim_to_backdrop(buf, sw, sh, dim, sm);
+                        dim_to_backdrop(buf, sw, sh, dim, sm, dim_color);
                     })?
                 }
-                At::Intro(t) | At::Outro(t) => VideoFrame::filled(sw as u32, sh as u32, |buf| {
-                    if let Some(mut c) = Canvas::new(buf, sw, sh) {
-                        let card = Card { name, logo: logo_short.as_ref() };
-                        let (len, fade) = card_timing(at);
-                        compose::draw_card(&mut c, fonts, &card, t as f32, len, fade, sm);
-                        captions.draw(&mut c, None, out_ms, sm);
-                    }
-                })?,
+                At::Intro(t) | At::Outro(t) => {
+                    let outro = matches!(at, At::Outro(_));
+                    let (art, text, len) = if outro {
+                        (outro_short.as_ref(), &outro_text, timeline.outro_ms)
+                    } else {
+                        (intro_short.as_ref(), &intro_text, timeline.intro_ms)
+                    };
+                    VideoFrame::filled(sw as u32, sh as u32, |buf| {
+                        if let (Some(mut c), Some(art)) = (Canvas::new(buf, sw, sh), art) {
+                            let mo = cards::Moment::new(t as f32, len as f32, outro);
+                            cards::draw(&mut c, &art.backdrop, fonts, &style, text, art.logo.as_ref(), mo, sm);
+                            captions.draw(&mut c, None, out_ms, sm);
+                        }
+                    })?
+                }
             };
             out.writer().write_video(&sframe, time)?;
         }
@@ -858,6 +990,13 @@ fn check(path: &Path, expected_ms: u64) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn subtitle_files_are_named_by_language() {
+        assert_eq!(subtitle_file_name("Rekko 1", "fr"), "Rekko 1.fr.srt");
+        assert_eq!(subtitle_file_name("Rekko 1", "en"), "Rekko 1.en.srt");
+        assert_eq!(subtitle_file_name("Rekko 1", "auto"), "Rekko 1.srt");
+    }
 
     #[test]
     fn short_is_vertical_and_even() {
@@ -1014,6 +1153,11 @@ mod windows_tests {
             keystrokes: true,
             intro: true,
             intro_name: "Rekko test".into(),
+            intro_title: "How to test".into(),
+            outro: true,
+            subscribe: true,
+            card_look: "video".into(),
+            card_motion: "type".into(),
             short_export: true,
             chapters: true,
             ..Effects::default()
@@ -1024,11 +1168,11 @@ mod windows_tests {
         assert!(out.edited, "{out:?}");
         assert!(out.warnings.is_empty(), "{:?}", out.warnings);
         assert!(!steps.is_empty() && steps.iter().all(|s| s.1 <= 100), "{steps:?}");
-        // About 3.3 s of silence cut, 2.5 s of intro, 5 s of the last picture
+        // About 3.3 s of silence cut, 3 s of intro, 5 s of the last picture
         // dimming after the last word (the sound goes on to the end), 4 s of
         // outro.
         let after = mf_writer::duration_ms(&path).unwrap();
-        assert!((14_500..=17_500).contains(&after), "edited video is {after} ms");
+        assert!((15_000..=18_000).contains(&after), "edited video is {after} ms");
         assert!(after.abs_diff(out.duration_ms) < 200, "{after} vs {}", out.duration_ms);
         let n = frames(&path, W as usize, H as usize);
         assert!(n as u64 >= after * FPS as u64 / 1000 * 9 / 10, "{n} frames for {after} ms");

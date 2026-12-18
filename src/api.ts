@@ -102,9 +102,27 @@ export type Effects = {
   subtitleTarget: string;
   cutFillers: boolean;
   autoChapters: boolean;
+  subtitleFiles: boolean;
+  subtitleFileSpoken: boolean;
+  subtitleFileEnglish: boolean;
   intro: boolean;
+  introTitle: string;
   introName: string;
   introLogo: string;
+  introMs: number;
+  outro: boolean;
+  outroText: string;
+  outroMs: number;
+  endScreen: boolean;
+  subscribe: boolean;
+  cardLook: string;
+  cardMotion: string;
+  cardColor: string;
+  cardAccent: string;
+  logoSize: string;
+  logoPlace: string;
+  cardMusic: string;
+  musicVolume: number;
   shortExport: boolean;
 };
 
@@ -142,6 +160,8 @@ export type Edited = {
   chapters: string | null;
   chaptersPath: string | null;
   subtitlesPath: string | null;
+  /** Subtitle files saved next to the video (Wizard). */
+  subtitleFiles: string[];
   /** What didn't work while the rest did. */
   warnings: string[];
 };
@@ -273,6 +293,8 @@ export const api = {
   revealPath: (path: string) => call<void>("reveal_path", { path }),
   openLogFolder: () => call<void>("open_log_folder"),
   setExcludeFromCapture: (exclude: boolean) => call<boolean>("set_exclude_from_capture", { exclude }),
+  /** A picture of the intro (or outro) as these settings make it: a PNG data URL, or null when it has nothing to show. */
+  cardPreview: (effects: Effects, outro: boolean) => call<string | null>("card_preview", { effects, outro }),
 };
 
 export function formatTimecode(ms: number) {

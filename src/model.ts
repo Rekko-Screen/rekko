@@ -119,11 +119,43 @@ export type Prefs = {
   cutFillers: boolean;
   /** A YouTube chapter list found from what was said (Wizard). */
   autoChapters: boolean;
-  /** An intro and an outro with your logo and name. */
+  /** Subtitle files (.srt) saved next to the video, with or without subtitles in it (Wizard). */
+  subtitleFiles: boolean;
+  /** A file in the language spoken. */
+  subtitleFileSpoken: boolean;
+  /** A file in English. */
+  subtitleFileEnglish: boolean;
+  /** A card before the video: title, name and logo. */
   intro: boolean;
+  /** The video's title on the intro; "" for the name alone. */
+  introTitle: string;
+  /** Name or channel, on both cards. */
   introName: string;
   /** Path of the logo picture (PNG or JPG); "" for none. */
   introLogo: string;
+  /** Intro length in ms. */
+  introMs: number;
+  /** A card after the last word. */
+  outro: boolean;
+  /** What the outro says; "" for "Thanks for watching". */
+  outroText: string;
+  /** Outro length in ms (the end screen makes it 20 s). */
+  outroMs: number;
+  /** A 20 s outro with the text on the left, for YouTube's end screen. */
+  endScreen: boolean;
+  /** A Subscribe button on the outro. */
+  subscribe: boolean;
+  cardLook: CardLook;
+  cardMotion: CardMotion;
+  /** Background and accent colours, "#rrggbb". */
+  cardColor: string;
+  cardAccent: string;
+  logoSize: LogoSize;
+  logoPlace: LogoPlace;
+  /** Music under both cards; "" for none. */
+  cardMusic: string;
+  /** Music volume, 0 to 100. */
+  musicVolume: number;
   /** Also save a vertical 9:16 copy for Shorts, Reels and TikTok, following the mouse. */
   shortExport: boolean;
   /** Which settings show and apply: the essentials, or every helper too. */
@@ -222,9 +254,24 @@ export function editsAfterRecording(prefs: Prefs): boolean {
   const p = inUse(prefs);
   return (
     p.mode === "screen" &&
-    (p.autoZoom || p.removeSilences || p.subtitles || p.intro || p.shortExport || p.keystrokes || p.redo || p.chapters || p.cutFillers || p.autoChapters)
+    (p.autoZoom || p.removeSilences || p.subtitles || p.intro || p.outro || p.shortExport || p.keystrokes || p.redo || p.chapters || p.cutFillers || p.autoChapters || (p.subtitleFiles && (p.subtitleFileSpoken || p.subtitleFileEnglish)))
   );
 }
+
+/** How the intro and outro look. */
+export const CARD_LOOKS = ["minimal", "bold", "gradient", "video"] as const;
+export type CardLook = (typeof CARD_LOOKS)[number];
+/** How their text comes in. */
+export const CARD_MOTIONS = ["rise", "fade", "zoom", "slide", "type"] as const;
+export type CardMotion = (typeof CARD_MOTIONS)[number];
+export const LOGO_SIZES = ["small", "medium", "large"] as const;
+export type LogoSize = (typeof LOGO_SIZES)[number];
+export const LOGO_PLACES = ["above", "left"] as const;
+export type LogoPlace = (typeof LOGO_PLACES)[number];
+/** Card lengths the sliders offer, in ms. */
+export const INTRO_MS = { min: 1500, max: 8000, def: 3000 } as const;
+export const OUTRO_MS = { min: 2000, max: 10000, def: 4000 } as const;
+export const END_SCREEN_MS = 20000;
 
 /** Countdown choices before recording, in seconds; 0 is off. */
 export const COUNTDOWNS = [0, 3, 5, 10] as const;
@@ -288,9 +335,27 @@ export const DEFAULT_PREFS: Prefs = {
   subtitleTarget: "",
   cutFillers: false,
   autoChapters: false,
+  subtitleFiles: false,
+  subtitleFileSpoken: true,
+  subtitleFileEnglish: false,
   intro: false,
+  introTitle: "",
   introName: "",
   introLogo: "",
+  introMs: INTRO_MS.def,
+  outro: false,
+  outroText: "",
+  outroMs: OUTRO_MS.def,
+  endScreen: false,
+  subscribe: false,
+  cardLook: "minimal",
+  cardMotion: "rise",
+  cardColor: "#121214",
+  cardAccent: "#3b82f6",
+  logoSize: "medium",
+  logoPlace: "above",
+  cardMusic: "",
+  musicVolume: 40,
   shortExport: false,
   experience: "normal",
 };
@@ -337,6 +402,17 @@ export function resolutionLabel(r: Resolution): string {
 const oneOf = <T>(v: unknown, allowed: readonly T[], fallback: T): T => (allowed.includes(v as T) ? (v as T) : fallback);
 const bool = (v: unknown, fallback: boolean) => (typeof v === "boolean" ? v : fallback);
 const str = (v: unknown, fallback: string) => (typeof v === "string" ? v : fallback);
+/** A whole number in [min, max], or the fallback. */
+const between = (v: unknown, min: number, max: number, fallback: number) =>
+  typeof v === "number" && Number.isFinite(v) ? Math.min(max, Math.max(min, Math.round(v))) : fallback;
+/** A colour as "#rrggbb" (lower case), or the fallback. */
+export function hexColor(v: unknown, fallback: string): string {
+  if (typeof v !== "string") return fallback;
+  const t = v.trim().toLowerCase();
+  if (/^#[0-9a-f]{6}$/.test(t)) return t;
+  const m = /^#([0-9a-f])([0-9a-f])([0-9a-f])$/.exec(t);
+  return m ? `#${m[1]}${m[1]}${m[2]}${m[2]}${m[3]}${m[3]}` : fallback;
+}
 
 /** An exact video bitrate in kbps between 500 and 80,000, or 0 (automatic). */
 export function videoKbps(v: unknown): number {
@@ -425,9 +501,28 @@ export function normalizePrefs(raw: unknown): Prefs {
     subtitleTarget: oneOf(o.subtitleTarget, ["", "en"] as const, d.subtitleTarget),
     cutFillers: bool(o.cutFillers, d.cutFillers),
     autoChapters: bool(o.autoChapters, d.autoChapters),
+    subtitleFiles: bool(o.subtitleFiles, d.subtitleFiles),
+    subtitleFileSpoken: bool(o.subtitleFileSpoken, d.subtitleFileSpoken),
+    subtitleFileEnglish: bool(o.subtitleFileEnglish, d.subtitleFileEnglish),
     intro: bool(o.intro, d.intro),
+    introTitle: str(o.introTitle, d.introTitle).slice(0, 80),
     introName: str(o.introName, d.introName).slice(0, 60),
     introLogo: str(o.introLogo, d.introLogo),
+    introMs: between(o.introMs, INTRO_MS.min, INTRO_MS.max, d.introMs),
+    // Before 0.16 one switch made both cards.
+    outro: bool(o.outro, bool(o.intro, d.intro)),
+    outroText: str(o.outroText, d.outroText).slice(0, 60),
+    outroMs: between(o.outroMs, OUTRO_MS.min, OUTRO_MS.max, d.outroMs),
+    endScreen: bool(o.endScreen, d.endScreen),
+    subscribe: bool(o.subscribe, d.subscribe),
+    cardLook: oneOf(o.cardLook, CARD_LOOKS, d.cardLook),
+    cardMotion: oneOf(o.cardMotion, CARD_MOTIONS, d.cardMotion),
+    cardColor: hexColor(o.cardColor, d.cardColor),
+    cardAccent: hexColor(o.cardAccent, d.cardAccent),
+    logoSize: oneOf(o.logoSize, LOGO_SIZES, d.logoSize),
+    logoPlace: oneOf(o.logoPlace, LOGO_PLACES, d.logoPlace),
+    cardMusic: str(o.cardMusic, d.cardMusic),
+    musicVolume: between(o.musicVolume, 0, 100, d.musicVolume),
     shortExport: bool(o.shortExport, d.shortExport),
     experience: d.experience,
   };
@@ -459,6 +554,7 @@ export const ARTISAN_OFF = {
   removeSilences: false,
   subtitles: false,
   intro: false,
+  outro: false,
   shortExport: false,
 } as const satisfies Partial<Prefs>;
 
@@ -467,6 +563,7 @@ export const WIZARD_OFF = {
   subtitleTarget: "",
   cutFillers: false,
   autoChapters: false,
+  subtitleFiles: false,
 } as const satisfies Partial<Prefs>;
 
 /** True when any Artisan helper is switched on in these settings. */
@@ -683,9 +780,27 @@ export function effectsOf(p: Prefs): Effects {
     subtitleTarget: p.subtitleTarget,
     cutFillers: p.cutFillers,
     autoChapters: p.autoChapters,
+    subtitleFiles: p.subtitleFiles,
+    subtitleFileSpoken: p.subtitleFileSpoken,
+    subtitleFileEnglish: p.subtitleFileEnglish,
     intro: p.intro,
+    introTitle: p.introTitle.trim(),
     introName: p.introName.trim(),
     introLogo: p.introLogo,
+    introMs: p.introMs,
+    outro: p.outro,
+    outroText: p.outroText.trim(),
+    outroMs: p.outroMs,
+    endScreen: p.endScreen,
+    subscribe: p.subscribe,
+    cardLook: p.cardLook,
+    cardMotion: p.cardMotion,
+    cardColor: p.cardColor,
+    cardAccent: p.cardAccent,
+    logoSize: p.logoSize,
+    logoPlace: p.logoPlace,
+    cardMusic: p.cardMusic,
+    musicVolume: p.musicVolume,
     shortExport: p.shortExport,
   };
 }
