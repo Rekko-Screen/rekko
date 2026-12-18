@@ -1870,3 +1870,68 @@ html[data-keyboard] .source:has(select:focus) {
   width: 15px;
   height: 15px;
 }
+
+/* ---------- editing progress: open the steps ---------- */
+.edit-open {
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  text-align: left;
+  background: none;
+  border: 0;
+  color: inherit;
+  cursor: pointer;
+}
+.edit-open:hover .note,
+.edit-open:focus-visible .note {
+  color: var(--ink);
+}
+.edit-more {
+  color: var(--ink-3, var(--ink-2));
+}
+.edit-steps .edit-bar {
+  margin-top: 10px;
+}
+.step-list {
+  list-style: none;
+  margin: 12px 0 0;
+  padding: 0;
+  display: grid;
+  gap: 6px;
+}
+.step-list li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  color: var(--ink-2);
+}
+.step-list li.now {
+  color: var(--ink);
+  font-weight: 600;
+}
+.step-mark {
+  display: inline-grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  flex: none;
+  border-radius: 50%;
+  border: 1px solid var(--line);
+  font-size: 11px;
+}
+.step-list li.done .step-mark,
+.step-list li.now .step-mark {
+  border-color: var(--accent, var(--ink));
+}
+.step-mark svg {
+  width: 12px;
+  height: 12px;
+}
+.step-name {
+  flex: 1;
+  min-width: 0;
+}
+.step-pct {
+  font-variant-numeric: tabular-nums;
+}

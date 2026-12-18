@@ -4,6 +4,18 @@ All notable changes to Rekko are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [0.16.1] - 2026-12-18
+
+Download `Rekko_0.16.1_x64_Setup.exe` (installer) or `Rekko_0.16.1_x64_portable.zip` (unzip and
+run `Rekko.exe`, no installation). Windows 10 1903+ or Windows 11 (64-bit) with WebView2.
+
+### Added
+- More detail while a video is edited: the step it is on (step 2 of 4), its percent, and the
+  time left. Click it to see every step, done, running and to come.
+
+### Changed
+- Stop asks first. The recording stays as it was recorded, without the edits.
+
 ## [0.16.0] - 2026-12-18
 
 Download `Rekko_0.16.0_x64_Setup.exe` (installer) or `Rekko_0.16.0_x64_portable.zip` (unzip and
@@ -25,9 +37,15 @@ run `Rekko.exe`, no installation). Windows 10 1903+ or Windows 11 (64-bit) with 
 - Subtitle files (Wizard): .srt files saved next to the video, in the language spoken,
   in English, or both, with the subtitles in the video on or off. Files are named like
   `Video.fr.srt` and `Video.en.srt` so YouTube and players know the language.
+- A screenshot taken with Rekko is also copied: paste it as a picture in a chat or a document,
+  as a file in a folder, or as its path where only text goes.
 
 ### Changed
 - Settings saved before 0.16 with the intro on keep both cards.
+- Stop now stops the editing at once, also while the words are being heard.
+
+### Fixed
+- Edited videos could lose their last seconds (picture and sound) when they were saved.
 
 ## [0.15.1] - 2026-12-18
 

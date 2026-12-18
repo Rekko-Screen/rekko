@@ -29,6 +29,7 @@ import {
   sourceExists,
   type Env,
   type Prefs,
+  timeLeft,
 } from "./model.ts";
 import type { AreaSel, Sources } from "./api.ts";
 import { readFileSync } from "node:fs";
@@ -566,4 +567,15 @@ test("subtitle files: Wizard only, apart from the subtitles in the video", () =>
   assert.equal(editsAfterRecording(p), true);
   assert.equal(recordOptions({ ...p, experience: "artisan" }, screen, 1).effects?.subtitleFiles, false);
   assert.equal(editsAfterRecording({ ...p, subtitleFileSpoken: false, subtitleFileEnglish: false }), false);
+});
+
+test("time left reads plainly", () => {
+  assert.equal(timeLeft(null), "");
+  assert.equal(timeLeft(undefined), "");
+  assert.equal(timeLeft(-1), "");
+  assert.equal(timeLeft(4), "a few seconds left");
+  assert.equal(timeLeft(14), "about 10 s left");
+  assert.equal(timeLeft(46), "about 50 s left");
+  assert.equal(timeLeft(150), "about 3 min left");
+  assert.equal(timeLeft(3 * 3600 + 25 * 60), "about 3 h 25 min left");
 });
