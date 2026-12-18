@@ -124,6 +124,10 @@ export type Prefs = {
   cutFillers: boolean;
   /** A YouTube chapter list found from what was said (Wizard). */
   autoChapters: boolean;
+  /** The 2 or 3 best moments as vertical Shorts, from what was said (Wizard). */
+  autoShorts: boolean;
+  /** A YouTube title, description and tags from what was said (Wizard). */
+  youtubeText: boolean;
   /** Subtitle files (.srt) saved next to the video, with or without subtitles in it (Wizard). */
   subtitleFiles: boolean;
   /** A file in the language spoken. */
@@ -259,7 +263,7 @@ export function editsAfterRecording(prefs: Prefs): boolean {
   const p = inUse(prefs);
   return (
     p.mode === "screen" &&
-    (p.autoZoom || p.removeSilences || p.subtitles || p.intro || p.outro || p.shortExport || p.keystrokes || p.redo || p.chapters || p.cutFillers || p.autoChapters || (p.subtitleFiles && (p.subtitleFileSpoken || p.subtitleFileEnglish)))
+    (p.autoZoom || p.removeSilences || p.subtitles || p.intro || p.outro || p.shortExport || p.keystrokes || p.redo || p.chapters || p.cutFillers || p.autoChapters || p.autoShorts || p.youtubeText || (p.subtitleFiles && (p.subtitleFileSpoken || p.subtitleFileEnglish)))
   );
 }
 
@@ -355,6 +359,8 @@ export const DEFAULT_PREFS: Prefs = {
   subtitleTarget: "",
   cutFillers: false,
   autoChapters: false,
+  autoShorts: false,
+  youtubeText: false,
   subtitleFiles: false,
   subtitleFileSpoken: true,
   subtitleFileEnglish: false,
@@ -559,6 +565,8 @@ export function normalizePrefs(raw: unknown): Prefs {
     subtitleTarget: oneOf(o.subtitleTarget, ["", "en"] as const, d.subtitleTarget),
     cutFillers: bool(o.cutFillers, d.cutFillers),
     autoChapters: bool(o.autoChapters, d.autoChapters),
+    autoShorts: bool(o.autoShorts, d.autoShorts),
+    youtubeText: bool(o.youtubeText, d.youtubeText),
     subtitleFiles: bool(o.subtitleFiles, d.subtitleFiles),
     subtitleFileSpoken: bool(o.subtitleFileSpoken, d.subtitleFileSpoken),
     subtitleFileEnglish: bool(o.subtitleFileEnglish, d.subtitleFileEnglish),
@@ -621,6 +629,8 @@ export const WIZARD_OFF = {
   subtitleTarget: "",
   cutFillers: false,
   autoChapters: false,
+  autoShorts: false,
+  youtubeText: false,
   subtitleFiles: false,
 } as const satisfies Partial<Prefs>;
 
@@ -840,6 +850,8 @@ export function effectsOf(p: Prefs): Effects {
     subtitleTarget: p.subtitleTarget,
     cutFillers: p.cutFillers,
     autoChapters: p.autoChapters,
+    autoShorts: p.autoShorts,
+    youtubeText: p.youtubeText,
     subtitleFiles: p.subtitleFiles,
     subtitleFileSpoken: p.subtitleFileSpoken,
     subtitleFileEnglish: p.subtitleFileEnglish,
@@ -885,11 +897,12 @@ export const ARTISAN_RECOMMENDED = {
   cursorHighlight: true,
 } as const satisfies Partial<Prefs>;
 
-/** Wizard also cuts the "um"s and finds the chapters. */
+/** Wizard also cuts the "um"s, finds the chapters and writes the YouTube text. */
 export const WIZARD_RECOMMENDED = {
   ...ARTISAN_RECOMMENDED,
   cutFillers: true,
   autoChapters: true,
+  youtubeText: true,
 } as const satisfies Partial<Prefs>;
 
 /**

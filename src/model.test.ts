@@ -279,7 +279,8 @@ test("reset puts each mode on its recommended settings", () => {
     assert.equal(r.mic || r.system || r.camera, false, "sound and camera off");
     assert.equal(r.resolution, "1080");
     assert.equal(r.recordCountdown, 3);
-    assert.equal(r.cutFillers && r.autoChapters, mode === "wizard");
+    assert.equal(r.cutFillers && r.autoChapters && r.youtubeText, mode === "wizard");
+    assert.equal(r.autoShorts, false, "Shorts take longer, so they stay off");
     assert.equal(r.subtitleTarget, "", "no translation unless picked");
   }
 });
@@ -494,19 +495,23 @@ test("settings from before the modes open in Artisan only when a helper is on", 
 });
 
 test("Wizard settings apply in Wizard mode only", () => {
-  const p = prefs({ experience: "wizard", subtitles: true, subtitleTarget: "en", cutFillers: true, autoChapters: true, subtitleWords: "KmerHosting" });
+  const p = prefs({ experience: "wizard", subtitles: true, subtitleTarget: "en", cutFillers: true, autoChapters: true, autoShorts: true, youtubeText: true, subtitleWords: "KmerHosting" });
   const fx = recordOptions(p, screen, 1).effects;
   assert.equal(fx?.subtitleTarget, "en");
   assert.equal(fx?.cutFillers, true);
   assert.equal(fx?.autoChapters, true);
+  assert.equal(fx?.autoShorts && fx?.youtubeText, true);
   assert.equal(fx?.subtitleWords, "KmerHosting");
   const a = recordOptions({ ...p, experience: "artisan" }, screen, 1).effects;
   assert.equal(a?.subtitleTarget, "");
-  assert.equal(a?.cutFillers || a?.autoChapters, false);
+  assert.equal(a?.cutFillers || a?.autoChapters || a?.autoShorts || a?.youtubeText, false);
   assert.equal(a?.subtitles, true, "Artisan helpers still apply");
   assert.equal(a?.subtitleWords, "KmerHosting", "custom words are an Artisan setting");
   assert.equal(editsAfterRecording(prefs({ experience: "wizard", autoChapters: true })), true);
   assert.equal(editsAfterRecording(prefs({ experience: "artisan", autoChapters: true })), false);
+  assert.equal(editsAfterRecording(prefs({ experience: "wizard", autoShorts: true })), true);
+  assert.equal(editsAfterRecording(prefs({ experience: "wizard", youtubeText: true })), true);
+  assert.equal(normalizePrefs({ autoShorts: "yes" }).autoShorts, false);
   assert.equal(normalizePrefs({ subtitleTarget: "de" }).subtitleTarget, "");
   assert.equal(normalizePrefs({ subtitleWords: "x".repeat(5000) }).subtitleWords.length, 2000);
 });

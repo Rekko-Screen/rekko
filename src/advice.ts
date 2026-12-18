@@ -70,6 +70,8 @@ export function needsMic(prefs: Prefs): string[] {
   if (p.redo) out.push("redo last sentence");
   if (p.cutFillers) out.push("cutting filler words");
   if (p.autoChapters) out.push("chapters found by themselves");
+  if (p.autoShorts) out.push("best moments as Shorts");
+  if (p.youtubeText) out.push("the YouTube title and description");
   return out;
 }
 
