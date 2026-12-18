@@ -90,6 +90,7 @@ import {
   type ShortcutKey,
   type ShotKind,
   type SubtitleLanguage,
+  timeLeft,
 } from "./model.ts";
 import { allSelected, prune, selectAll, selectedPaths, toggle as toggleSelected } from "./selection.ts";
 import { DEFAULT_SHORTCUTS, fromKeyPress } from "./shortcuts.ts";
@@ -119,7 +120,9 @@ function loadPrefs(): Prefs {
 type LastItem = { kind: "take"; take: Finished } | { kind: "shot"; shot: Shot };
 
 /** The editing of one recording: running (a step and its percent), then done. */
-type EditState = { label: string; percent: number } | { done: true; result: Edited | null; error: string | null };
+type EditState =
+  | { label: string; percent: number; detail?: string; steps?: string[]; step?: number; stepPercent?: number; secondsLeft?: number | null }
+  | { done: true; result: Edited | null; error: string | null };
 
 /** The action of each shortcut setting. */
 const ACTION_OF = Object.fromEntries(Object.entries(SHORTCUT_OF).map(([a, k]) => [k, a])) as Record<ShortcutKey, ShortcutAction>;
@@ -963,6 +966,63 @@ function ConfirmDialog(props: { req: ConfirmReq }) {
   );
 }
 
+/** The steps of one editing: done, running (with its part and percent) and to come. */
+function EditSteps(props: {
+  name: string;
+  st: Exclude<EditState, { done: true }>;
+  onClose: () => void;
+  onStop: () => void;
+}) {
+  const onKey = (e: KeyboardEvent) => {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      props.onClose();
+    }
+  };
+  window.addEventListener("keydown", onKey);
+  onCleanup(() => window.removeEventListener("keydown", onKey));
+  const steps = () => (props.st.steps?.length ? props.st.steps : [props.st.label]);
+  const now = () => props.st.step ?? 0;
+  return (
+    <div class="scrim" onClick={(e) => e.target === e.currentTarget && props.onClose()}>
+      <div class="dialog edit-steps" role="dialog" aria-modal="true" aria-labelledby="steps-title">
+        <h2 id="steps-title">Editing {props.name}</h2>
+        <p>
+          {props.st.percent}% done
+          <Show when={timeLeft(props.st.secondsLeft)}> · {timeLeft(props.st.secondsLeft)}</Show>
+        </p>
+        <div class="edit-bar">
+          <span style={{ width: `${props.st.percent}%` }} />
+        </div>
+        <ol class="step-list">
+          <For each={steps()}>
+            {(name, i) => (
+              <li classList={{ done: i() < now(), now: i() === now() }}>
+                <span class="step-mark">{i() < now() ? <IconCheck /> : i() + 1}</span>
+                <span class="step-name">
+                  {name}
+                  <Show when={i() === now() && props.st.detail}>
+                    <small class="note"> · {props.st.detail}</small>
+                  </Show>
+                </span>
+                <span class="step-pct">{i() < now() ? "Done" : i() === now() ? `${props.st.stepPercent ?? props.st.percent}%` : "Waiting"}</span>
+              </li>
+            )}
+          </For>
+        </ol>
+        <div class="dialog-actions">
+          <button type="button" class="btn danger" onClick={() => props.onStop()}>
+            Stop editing
+          </button>
+          <button type="button" class="btn primary" onClick={() => props.onClose()}>
+            Close
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 /** A file format picker; formats this PC can't write are greyed out with the reason. */
 function FormatField<T extends VideoFormat | AudioFormat>(props: {
   label: string;
@@ -1033,6 +1093,8 @@ export default function App() {
   const [shortcutErr, setShortcutErr] = createSignal<Partial<Record<ShortcutAction, string | null>>>({});
   /** The editing after each recording, by file: its progress, then what it made. */
   const [edits, setEdits] = createStore<Record<string, EditState>>({});
+  /** The editing whose steps are shown in a popup. */
+  const [editOpen, setEditOpen] = createSignal<string | null>(null);
   /** The editing of the last recording, if any. */
   const lastEdit = () => {
     const l = last();
@@ -1270,6 +1332,20 @@ export default function App() {
         store();
       }
     }
+  }
+
+  /** Stops an editing at once, after a warning; the recording stays as it was recorded. */
+  async function stopEditing(path: string) {
+    const ok = await ask({
+      title: "Stop editing this video?",
+      body: "The editing stops right away and nothing of it is kept. The recording stays as it was recorded, without the edits.",
+      ok: "Stop editing",
+      cancel: "Keep editing",
+      danger: true,
+    });
+    if (!ok) return;
+    if (editOpen() === path) setEditOpen(null);
+    await api.cancelEditing(path).catch(() => {});
   }
 
   function ask(req: Omit<ConfirmReq, "resolve">): Promise<boolean> {
@@ -1878,7 +1954,15 @@ export default function App() {
     onCleanup(unlistenRedo);
     // The editing after a recording.
     const unlistenPost = await listen<PostProgress>("post-progress", (e) =>
-      setEdits(e.payload.path, { label: e.payload.label, percent: e.payload.percent }),
+      setEdits(e.payload.path, {
+        label: e.payload.label,
+        percent: e.payload.percent,
+        detail: e.payload.detail,
+        steps: [...e.payload.steps],
+        step: e.payload.step,
+        stepPercent: e.payload.stepPercent,
+        secondsLeft: e.payload.secondsLeft,
+      }),
     );
     onCleanup(unlistenPost);
     const unlistenPostDone = await listen<PostDone>("post-done", (e) => {
@@ -2256,13 +2340,24 @@ export default function App() {
             {([path, st]) => (
               <div class="edit-progress" role="status">
                 <div class="edit-line">
-                  <small class="note" title={path}>
-                    <Show when={editQueue().length > 1 || path !== lastPathOrNull()}>
-                      <span class="edit-name">{fileName(path).replace(/\.(mp4|wmv)$/i, "")}: </span>
-                    </Show>
-                    {st.label}… {st.percent}%
-                  </small>
-                  <button type="button" class="text-btn" onClick={() => api.cancelEditing(path).catch(() => {})}>
+                  <button type="button" class="edit-open" title="Show the steps" onClick={() => setEditOpen(path)}>
+                    <small class="note">
+                      <Show when={editQueue().length > 1 || path !== lastPathOrNull()}>
+                        <span class="edit-name">{fileName(path).replace(/\.(mp4|wmv)$/i, "")}: </span>
+                      </Show>
+                      {st.label}… {st.percent}%
+                      <Show when={(st.steps?.length ?? 0) > 1}>
+                        <span class="edit-more">
+                          {" "}
+                          · step {(st.step ?? 0) + 1} of {st.steps?.length}
+                        </span>
+                      </Show>
+                      <Show when={timeLeft(st.secondsLeft)}>
+                        <span class="edit-more"> · {timeLeft(st.secondsLeft)}</span>
+                      </Show>
+                    </small>
+                  </button>
+                  <button type="button" class="text-btn" onClick={() => void stopEditing(path)}>
                     Stop
                   </button>
                 </div>
@@ -3281,6 +3376,31 @@ export default function App() {
         </section>
       </Show>
 
+      <Show when={editOpen()}>
+        {(p) => {
+          const st = () => edits[p()];
+          const running = () => {
+            const v = st();
+            return v && !("done" in v) ? v : null;
+          };
+          // Closes by itself when the editing ends.
+          createEffect(() => {
+            if (!running()) setEditOpen(null);
+          });
+          return (
+            <Show when={running()}>
+              {(r) => (
+                <EditSteps
+                  name={fileName(p()).replace(/\.(mp4|wmv)$/i, "")}
+                  st={r()}
+                  onClose={() => setEditOpen(null)}
+                  onStop={() => void stopEditing(p())}
+                />
+              )}
+            </Show>
+          );
+        }}
+      </Show>
       <Show when={confirmReq()}>{(req) => <ConfirmDialog req={req()} />}</Show>
     </div>
   );

@@ -165,7 +165,21 @@ export type Edited = {
   /** What didn't work while the rest did. */
   warnings: string[];
 };
-export type PostProgress = { path: string; label: string; percent: number };
+export type PostProgress = {
+  path: string;
+  /** The step being done, like "Writing subtitles". */
+  label: string;
+  /** The whole editing, 0 to 100. */
+  percent: number;
+  /** The part of the step, like "Intro" (may be empty). */
+  detail: string;
+  /** All the steps planned, in order, and which one runs. */
+  steps: string[];
+  step: number;
+  stepPercent: number;
+  /** Time left, once Rekko can tell. */
+  secondsLeft: number | null;
+};
 export type PostDone = { path: string; result: Edited | null; error: string | null };
 export type ModelStatus = { ready: boolean; downloading: boolean; supported: boolean };
 export type ModelProgress = { done: number; total: number };

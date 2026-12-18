@@ -862,3 +862,12 @@ export function isNewer(latest: string, current: string): boolean {
   }
   return false;
 }
+
+/** "about 2 min left", from seconds; empty while unknown. */
+export function timeLeft(s: number | null | undefined): string {
+  if (s == null || !Number.isFinite(s) || s < 0) return "";
+  if (s < 10) return "a few seconds left";
+  if (s < 60) return `about ${Math.max(10, Math.round(s / 10) * 10)} s left`;
+  const m = Math.round(s / 60);
+  return m < 60 ? `about ${m} min left` : `about ${Math.floor(m / 60)} h ${m % 60} min left`;
+}
