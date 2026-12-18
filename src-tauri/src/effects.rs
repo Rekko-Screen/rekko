@@ -30,6 +30,15 @@ pub struct Effects {
     pub subtitles: bool,
     /// Whisper language code, or "auto".
     pub subtitle_language: String,
+    /// Names and terms to spell right ("Custom words" in Settings).
+    pub subtitle_words: String,
+    /// Language of the subtitles: "" for the one spoken, "en" to translate
+    /// into English (Wizard mode).
+    pub subtitle_target: String,
+    /// Cut the "um"s and words said twice in a row (Wizard mode).
+    pub cut_fillers: bool,
+    /// A chapter list found from what was said (Wizard mode).
+    pub auto_chapters: bool,
     pub intro: bool,
     pub intro_name: String,
     /// Path of a PNG or JPEG logo, empty for none.
@@ -84,6 +93,7 @@ impl Effects {
         self.auto_zoom
             || self.remove_silences
             || self.subtitles
+            || self.cut_fillers
             || self.has_intro()
             || self.short_export
             || self.keys_in_edit()
@@ -92,7 +102,18 @@ impl Effects {
 
     /// Something to do after the recording, even if only a chapter list.
     pub fn needs_post(&self, log: &EventLog) -> bool {
-        self.needs_edit(log) || (self.chapters && !log.chapters.is_empty())
+        self.needs_edit(log) || (self.chapters && !log.chapters.is_empty()) || self.auto_chapters
+    }
+
+    /// What was said is needed before the cuts are final: the "um"s and
+    /// the chapters come from it.
+    pub fn listens_first(&self) -> bool {
+        self.cut_fillers || self.auto_chapters
+    }
+
+    /// The subtitles are translated into English.
+    pub fn translates(&self) -> bool {
+        self.subtitle_target.trim() == "en" && self.language() != "en"
     }
 
     pub fn language(&self) -> &str {
@@ -138,6 +159,10 @@ mod tests {
         assert!(!i.has_intro());
         let i = Effects { intro: true, intro_logo: "C:\\logo.png".into(), ..Default::default() };
         assert!(i.has_intro());
+        let w = Effects { auto_chapters: true, ..Default::default() };
+        assert!(w.needs_post(&EventLog::default()) && !w.needs_edit(&EventLog::default()) && w.listens_first());
+        let w = Effects { cut_fillers: true, ..Default::default() };
+        assert!(w.needs_edit(&EventLog::default()) && w.listens_first());
     }
 
     #[test]
@@ -148,6 +173,12 @@ mod tests {
         assert!(e.auto_zoom);
         let e: Effects = serde_json::from_str(r#"{"subtitleLanguage": "fr"}"#).unwrap();
         assert_eq!(e.language(), "fr");
+        assert!(!e.translates());
+        let e: Effects = serde_json::from_str(r#"{"subtitleLanguage": "fr", "subtitleTarget": "en", "subtitleWords": "KmerHosting"}"#).unwrap();
+        assert!(e.translates() && e.subtitle_words == "KmerHosting");
+        // Nothing to translate when English is spoken.
+        let e: Effects = serde_json::from_str(r#"{"subtitleLanguage": "en", "subtitleTarget": "en"}"#).unwrap();
+        assert!(!e.translates());
         assert_eq!(e.zoom(), ZOOM_MIN);
     }
 }

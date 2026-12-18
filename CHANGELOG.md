@@ -4,6 +4,37 @@ All notable changes to Rekko are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [0.15.0] - 2026-12-18
+
+Download `Rekko_0.15.0_x64_Setup.exe` (installer) or `Rekko_0.15.0_x64_portable.zip` (unzip and
+run `Rekko.exe`, no installation). Windows 10 1903+ or Windows 11 (64-bit) with WebView2.
+
+### Added
+- Wizard mode, for a video ready for YouTube when the recording stops. It has everything in
+  Artisan, plus:
+  - Subtitles in English, translated from the language spoken.
+  - Cut filler words: the "um"s and "uh"s, and a word said twice in a row, are cut out.
+  - Chapters by themselves: a YouTube chapter list found where the subject changes, each
+    named by how it starts. Chapter marks made while recording set where chapters start.
+- The word being said is shown in blue in the subtitles, like live clips, without moving the
+  other words.
+- Custom words for subtitles: names and terms to spell right, and fixes written as
+  "heard = written" for a word that keeps coming out wrong.
+- A note under the zoom level at 3× that says what it costs and when it is worth it.
+
+### Changed
+- Subtitles are more precise: a larger speech model (about 190 MB, downloaded once), a wider
+  search for each sentence, cleaner sound for the model and exact timing for every word.
+- Auto zoom is calmer. It zooms when you type for a while or click several times in one place.
+  A single click, a double click or clicks spread over the screen no longer zoom, zooms stay at
+  least 4 seconds apart, and there are 4 at most in a minute.
+- New defaults: videos record in Full HD (1080p) at 30 frames a second (a smaller screen stays
+  at its own size). Saved settings keep their resolution.
+- Reset all settings now gives each mode its recommended settings and keeps the mode. Artisan
+  and Wizard start with auto zoom (Medium), silence removal, subtitles and the mouse halo on;
+  Wizard also cuts filler words and finds chapters. Normal keeps only the essentials.
+  Microphone, PC sound and camera stay off at every launch.
+
 ## [0.14.1] - 2026-12-18
 
 Download `Rekko_0.14.1_x64_Setup.exe` (installer) or `Rekko_0.14.1_x64_portable.zip` (unzip and

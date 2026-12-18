@@ -66,7 +66,10 @@ mod keys;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod paint;
 #[cfg_attr(not(windows), allow(dead_code))]
+mod smart_edit;
+#[cfg_attr(not(windows), allow(dead_code))]
 mod speech;
+mod vocab;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod text;
 #[cfg_attr(not(windows), allow(dead_code))]

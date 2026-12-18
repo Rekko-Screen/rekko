@@ -188,6 +188,26 @@ pub fn draw_caption(
     alpha: f32,
     m: Matrix,
 ) -> f32 {
+    draw_caption_marked(canvas, fonts, lines, px, cx, bottom, alpha, None, m)
+}
+
+/// Colour of the word being said in a subtitle.
+pub const SAID_BLUE: (u8, u8, u8) = (64, 156, 255);
+
+/// Like `draw_caption`, with the word number `mark` (counting the words of
+/// all lines) drawn in blue.
+#[allow(clippy::too_many_arguments)]
+fn draw_caption_marked(
+    canvas: &mut Canvas,
+    fonts: &Fonts,
+    lines: &[String],
+    px: f32,
+    cx: f32,
+    bottom: f32,
+    alpha: f32,
+    mark: Option<usize>,
+    m: Matrix,
+) -> f32 {
     if lines.is_empty() || alpha <= 0.0 {
         return bottom;
     }
@@ -200,12 +220,37 @@ pub fn draw_caption(
     let top = bottom - bh;
     canvas.round_rect(cx - bw / 2.0, top, bw, bh, px * 0.35, rgb(m, (16, 16, 18)), 0.78 * alpha);
     let white = rgb(m, (255, 255, 255));
-    for (i, k) in masks.iter().enumerate() {
+    let blue = rgb(m, SAID_BLUE);
+    let mut first_word = 0;
+    for (i, (k, line)) in masks.iter().zip(lines).enumerate() {
         let x = (cx - k.w as f32 / 2.0).round() as i64;
         let y = (top + pad_y + i as f32 * line_h).round() as i64;
-        canvas.mask(x, y, &k.data, k.w, k.h, white, alpha);
+        let words: Vec<&str> = line.split_whitespace().collect();
+        let here = mark.and_then(|n| n.checked_sub(first_word)).filter(|&j| j < words.len());
+        first_word += words.len();
+        let Some(j) = here else {
+            canvas.mask(x, y, &k.data, k.w, k.h, white, alpha);
+            continue;
+        };
+        // The whole line is drawn once, cut in three column bands (before,
+        // the word, after), so every letter stays exactly where it was.
+        let before = words[..j].join(" ");
+        let upto = words[..=j].join(" ");
+        let cut = |t: &str| (fonts.width(t, px).round().max(0.0) as usize).min(k.w);
+        let start = if j == 0 { 0 } else { cut(&format!("{before} ")) };
+        let end = cut(&upto).max(start);
+        for (c0, c1, colour) in [(0, start, white), (start, end, blue), (end, k.w, white)] {
+            if c1 > c0 {
+                canvas.mask(x + c0 as i64, y, &columns(&k.data, k.w, k.h, c0, c1), c1 - c0, k.h, colour, alpha);
+            }
+        }
     }
     top
+}
+
+/// Columns `c0..c1` of a `w` by `h` mask.
+fn columns(data: &[u8], w: usize, h: usize, c0: usize, c1: usize) -> Vec<u8> {
+    (0..h).flat_map(|r| data[r * w + c0..r * w + c1].iter().copied()).collect()
 }
 
 /// How long a shortcut caption stays.
@@ -238,9 +283,10 @@ pub fn caption_margin(h: usize) -> f32 {
     h as f32 * 0.06
 }
 
-/// Draws a subtitle at the bottom of the frame, made to fit its width.
+/// Draws a subtitle at the bottom of the frame, made to fit its width, with
+/// word number `said` (the one being spoken) in blue.
 /// Returns the top of the subtitle box (where a shortcut caption can go).
-pub fn draw_subtitle(canvas: &mut Canvas, fonts: &Fonts, text: &str, m: Matrix) -> f32 {
+pub fn draw_subtitle(canvas: &mut Canvas, fonts: &Fonts, text: &str, said: Option<usize>, m: Matrix) -> f32 {
     let (w, h) = (canvas.w, canvas.h);
     let bottom = h as f32 - caption_margin(h);
     if text.trim().is_empty() {
@@ -256,7 +302,7 @@ pub fn draw_subtitle(canvas: &mut Canvas, fonts: &Fonts, text: &str, m: Matrix) 
         px *= 0.85;
         lines = fonts.wrap(text, px, max_w);
     }
-    draw_caption(canvas, fonts, &lines, px, w as f32 / 2.0, bottom, 1.0, m)
+    draw_caption_marked(canvas, fonts, &lines, px, w as f32 / 2.0, bottom, 1.0, said, m)
 }
 
 /// Bottom edge of the shortcut caption. With subtitles on, it stays above
@@ -608,7 +654,7 @@ mod tests {
         let (w, h) = (640, 360);
         let mut out = frame(w, h, 128);
         let mut c = Canvas::new(&mut out, w, h).unwrap();
-        let top = draw_subtitle(&mut c, &f, "Hello there, this is a fairly long subtitle that has to wrap onto two lines", M);
+        let top = draw_subtitle(&mut c, &f, "Hello there, this is a fairly long subtitle that has to wrap onto two lines", None, M);
         assert!(top > h as f32 / 2.0 && top < h as f32);
         let top2 = draw_caption(&mut c, &f, &["Ctrl + S".into()], key_px(w, h), w as f32 / 2.0, top - 8.0, 1.0, M);
         assert!(top2 < top);
@@ -619,7 +665,35 @@ mod tests {
         let (w, h) = (200, 356);
         let mut out = frame(w, h, 128);
         let mut c = Canvas::new(&mut out, w, h).unwrap();
-        draw_subtitle(&mut c, &f, "Bonjour à tous et bienvenue dans cette nouvelle vidéo sur Rekko pour Windows", M);
+        draw_subtitle(&mut c, &f, "Bonjour à tous et bienvenue dans cette nouvelle vidéo sur Rekko pour Windows", Some(30), M);
+    }
+
+    #[test]
+    fn the_word_being_said_turns_blue_and_nothing_moves() {
+        let Some(f) = fonts() else { return };
+        let (w, h) = (640, 360);
+        let text = "Bonjour à tous sur KmerHosting";
+        let draw = |said| {
+            let mut out = frame(w, h, 128);
+            let mut c = Canvas::new(&mut out, w, h).unwrap();
+            draw_subtitle(&mut c, &f, text, said, M);
+            out
+        };
+        let plain = draw(None);
+        let marked = draw(Some(3));
+        // Same brightness where the text is (only the colour changes)...
+        let (y, uv) = (w * h, w * h..);
+        let bright = |o: &[u8]| o[..y].iter().filter(|&&v| v > 200).count();
+        assert!(bright(&marked) < bright(&plain));
+        // ...and some colour appears (blue pushes U up).
+        assert!(plain[uv.clone()].iter().all(|&v| (120..=136).contains(&v)));
+        assert!(marked[uv].iter().any(|&v| v > 150));
+        // Only white letters get darker (blue): no new ink, nothing moves.
+        let changed: Vec<usize> = (0..y).filter(|&i| plain[i] != marked[i]).collect();
+        assert!(!changed.is_empty());
+        assert!(changed.iter().all(|&i| plain[i] > marked[i]));
+        // A mark past the last word changes nothing.
+        assert_eq!(draw(Some(99)), plain);
     }
 
     #[test]
