@@ -1856,17 +1856,12 @@ impl Session {
         let log = shared.live.take_log();
         let effects = shared.live.effects.clone();
         let edit = match *shared.config.lock() {
-            Some(config) if !discarding && shared.plan.video && effects.needs_post(&log) => {
+            // Studio edits it later from the details kept with it.
+            Some(config) if !discarding && shared.plan.video => {
                 if keep.len() == 1 {
                     Some(EditInput { config, log, effects })
                 } else {
-                    log::warn!("editing skipped: the recording is in {} parts", keep.len());
-                    if warning.is_none() {
-                        warning = Some(
-                            "The encoder was replaced during the recording, so the automatic editing was skipped."
-                                .into(),
-                        );
-                    }
+                    log::warn!("no Studio details: the recording is in {} parts", keep.len());
                     None
                 }
             }

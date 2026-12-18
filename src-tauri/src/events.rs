@@ -4,10 +4,12 @@
 //! timeline (pauses left out), places are shares (0 to 1) of the video.
 //! Platform independent.
 
+use serde::{Deserialize, Serialize};
+
 use crate::compose::Layout;
 use crate::zoom::Focus;
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Click {
     pub t: u64,
     pub x: f32,
@@ -16,7 +18,7 @@ pub struct Click {
 }
 
 /// Camera bubble in the video from `t` on: top-left and diameter in pixels.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BubbleAt {
     pub t: u64,
     pub x: usize,
@@ -24,7 +26,8 @@ pub struct BubbleAt {
     pub d: usize,
 }
 
-#[derive(Default, Debug, Clone)]
+#[derive(Default, Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct EventLog {
     pub clicks: Vec<Click>,
     /// Typing, where it happened (the text cursor, or the mouse).

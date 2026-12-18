@@ -22,6 +22,8 @@ pub struct Recording {
     /// Seconds since the Unix epoch.
     pub modified: u64,
     pub duration_ms: Option<u64>,
+    /// Made from another recording by Studio (a YouTube video, a Short…).
+    pub made: bool,
 }
 
 /// "video", "audio" or "screenshot" for a file Rekko makes.
@@ -66,6 +68,7 @@ pub fn list(dirs: &[String]) -> Vec<Recording> {
                 .map(|d| d.as_secs())
                 .unwrap_or(0),
             duration_ms: if kind == "screenshot" { None } else { crate::mf_writer::duration_ms(&p) },
+            made: p.file_name().is_some_and(|n| crate::studio::is_made_file(&n.to_string_lossy())),
             path: p.to_string_lossy().into_owned(),
         })
         .collect()
@@ -111,6 +114,9 @@ pub fn delete(paths: &[String]) -> Result<(), String> {
                 std::fs::remove_file(p).map_err(|e| format!("Couldn't delete {p}: {e}"))?;
             }
         }
+    }
+    for p in paths {
+        crate::studio::forget(Path::new(p));
     }
     log::info!("deleted {} file(s)", paths.len());
     Ok(())

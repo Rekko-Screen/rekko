@@ -48,6 +48,23 @@ pub struct Job {
     pub data_dir: PathBuf,
     /// This program (it runs speech recognition in a copy of itself).
     pub exe: PathBuf,
+    /// Made in Studio: a new file, the recording left as it is.
+    pub studio: Option<StudioJob>,
+}
+
+/// What Studio adds to an editing.
+pub struct StudioJob {
+    /// The video to make (replaced if it is there).
+    pub target: PathBuf,
+    pub out: crate::studio::OutSize,
+    /// The trim and the struck words, in recording time.
+    pub cuts: Vec<(u64, u64)>,
+    /// The part kept by the trim handles.
+    pub trim: (u64, u64),
+    /// Music under the whole video, and its level (0 to 1).
+    pub bed: Option<(PathBuf, f32)>,
+    /// The words already heard (recording time), if they match the language.
+    pub words: Option<Vec<Vec<edit_plan::Timed>>>,
 }
 
 /// What the editing made.
@@ -169,6 +186,16 @@ pub fn run(job: Job, mut progress: impl FnMut(&Progress)) -> Result<Edited, Stri
     r
 }
 
+/// Hears the whole recording (Studio's transcript): the words by sentence,
+/// in recording time, "um"s included so they can be struck.
+pub fn hear(job: &Job, progress: &mut dyn FnMut(u32, &str)) -> Result<Vec<Vec<edit_plan::Timed>>, String> {
+    crate::recorder::ensure_com();
+    mf_writer::mf_startup()?;
+    let timeline = Timeline::new(job.duration_ms.max(1), &[], 0, 0);
+    let vocab = crate::vocab::Vocab::parse(&job.effects.subtitle_words);
+    listen(job, &timeline, &vocab, false, true, progress)
+}
+
 fn below_normal_priority() {
     use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL};
     // Editing runs in the background: a new recording comes first.
@@ -182,7 +209,8 @@ fn run_inner(job: &Job, plan: &std::cell::RefCell<Plan>, progress: &mut Report) 
     let mut out = Edited { path: job.path.to_string_lossy().into_owned(), ..Default::default() };
     let dur = job.duration_ms.max(1);
     let wants_cuts = fx.remove_silences || (fx.redo && !job.log.redos.is_empty());
-    let edits = fx.needs_edit(&job.log) && job.config.video;
+    let studio = job.studio.as_ref();
+    let edits = (fx.needs_edit(&job.log) || studio.is_some()) && job.config.video;
     // English is heard again (translated) for the subtitles written into the
     // video or for an English file.
     let burns_english = edits && fx.subtitles && fx.translates();
@@ -236,7 +264,7 @@ fn run_inner(job: &Job, plan: &std::cell::RefCell<Plan>, progress: &mut Report) 
         })?;
         env = e.finish();
     }
-    let mut cuts = Vec::new();
+    let mut cuts = studio.map(|s| s.cuts.clone()).unwrap_or_default();
     if fx.redo {
         cuts.extend(edit_plan::redo_cuts(&env, &job.log.redos, dur));
     }
@@ -255,7 +283,13 @@ fn run_inner(job: &Job, plan: &std::cell::RefCell<Plan>, progress: &mut Report) 
     }
     // With the outro, the picture dims slowly for 5 s after the last word;
     // what was recorded after that is left out.
-    let last_voice = if fx.has_outro() && has_audio { edit_plan::last_voice_ms(&env) } else { None };
+    let last_voice = if fx.has_outro() && has_audio {
+        // In Studio, the last word before the end of the trim.
+        let upto = studio.map_or(env.len(), |s| ((s.trim.1 / edit_plan::STEP_MS) as usize).min(env.len()));
+        edit_plan::last_voice_ms(&env[..upto])
+    } else {
+        None
+    };
     if let Some(v) = last_voice {
         if v + edit_plan::END_FADE_MS < dur {
             cuts.push((v + edit_plan::END_FADE_MS, dur));
@@ -281,7 +315,12 @@ fn run_inner(job: &Job, plan: &std::cell::RefCell<Plan>, progress: &mut Report) 
     let vocab = crate::vocab::Vocab::parse(&fx.subtitle_words);
     let mut at = 10;
     let mut said: Option<Vec<Vec<edit_plan::Timed>>> = None;
-    if original {
+    if let (true, Some(words)) = (original, studio.and_then(|s| s.words.clone())) {
+        // Heard already in Studio: no need to listen again.
+        said = Some(words);
+        progress(listen_task, "", at + listen_span);
+        at += listen_span;
+    } else if original {
         let (task, span) = (listen_task, listen_span);
         match listen(job, &timeline, &vocab, false, fx.cut_fillers, &mut |p, d| progress(task, d, at + p * span / 100)) {
             Ok(w) => said = Some(w),
@@ -301,6 +340,18 @@ fn run_inner(job: &Job, plan: &std::cell::RefCell<Plan>, progress: &mut Report) 
                     timeline = shorter;
                 }
             }
+        }
+    }
+    // Studio heard the "um"s too (to show them): they never go in the
+    // subtitles.
+    if studio.is_some_and(|s| s.words.is_some()) {
+        if let Some(w) = said.take() {
+            let kept: Vec<Vec<edit_plan::Timed>> = w
+                .into_iter()
+                .map(|seg| seg.into_iter().filter(|(_, _, t)| !crate::smart_edit::is_filler(t)).collect::<Vec<_>>())
+                .filter(|seg| !seg.is_empty())
+                .collect();
+            said = Some(kept);
         }
     }
 
@@ -485,7 +536,7 @@ fn listen(
     let what = if job.effects.subtitles || job.effects.writes_subtitle_files() { "No subtitles" } else { "Nothing was heard" };
     let model = speech::model_path(&job.data_dir);
     if !speech::model_ready(&model) {
-        return Err(format!("{what}: the speech model isn't downloaded yet (Settings → Editing)."));
+        return Err(format!("{what}: the speech model isn't downloaded yet (get it in Studio)."));
     }
     if !job.config.audio {
         return Err(format!("{what}: the recording has no sound."));
@@ -600,8 +651,7 @@ fn bubble_tile(src: &[u8], w: usize, h: usize, b: &BubbleAt, d: usize, silhouett
 
 /// Size of the vertical video for a `w × h` recording.
 pub fn short_size(h: usize) -> (usize, usize) {
-    let sh = h.min(1920) & !1;
-    ((sh * 9 / 16) & !1, sh)
+    crate::studio::short_size(h)
 }
 
 /// The part of the recording the Short shows at a moment: x, y, width,
@@ -833,6 +883,20 @@ fn dim_to_backdrop(buf: &mut [u8], w: usize, h: usize, dim: f32, m: Matrix, (r, 
     }
 }
 
+/// A frame of `out` size, painted by `paint` at the recording's size `src`
+/// (in `scratch`, then scaled) when the two differ.
+fn sized_frame(out: (usize, usize), src: (usize, usize), scratch: &mut [u8], paint: impl FnOnce(&mut [u8])) -> Result<VideoFrame, String> {
+    if out == src {
+        return VideoFrame::filled(out.0 as u32, out.1 as u32, paint);
+    }
+    paint(scratch);
+    VideoFrame::filled(out.0 as u32, out.1 as u32, |buf| {
+        if let Some(mut c) = Canvas::new(buf, out.0, out.1) {
+            c.draw_frame(scratch, src.0, src.1, (0.0, 0.0, src.0 as f32, src.1 as f32), 0, 0, out.0, out.1, false);
+        }
+    })
+}
+
 /// `dst` becomes `from` × (1 − k) + `dst` × k, byte by byte (fine for NV12).
 fn blend(dst: &mut [u8], from: &[u8], k: f32) {
     let k = (k.clamp(0.0, 1.0) * 256.0) as u32;
@@ -896,7 +960,18 @@ fn render(
     if w < 2 || h < 2 || w % 2 != 0 || h % 2 != 0 {
         return Err(format!("unexpected video size {w}×{h}"));
     }
-    let fps = cfg.fps.clamp(1, 240) as u64;
+    let studio = job.studio.as_ref();
+    let fps = studio.map_or(cfg.fps, |s| s.out.fps).clamp(1, 240) as u64;
+    let vertical = studio.is_some_and(|s| s.out.vertical);
+    // The wide video's size (Studio can make it smaller than the recording).
+    let (ow, oh) = match studio {
+        Some(s) if !vertical => (s.out.width as usize & !1, s.out.height as usize & !1),
+        _ => (w, h),
+    };
+    if ow < 2 || oh < 2 {
+        return Err(format!("unexpected export size {ow}×{oh}"));
+    }
+    let wants_short = fx.short_export || vertical;
     let m = Matrix::for_height(h as u32);
     let fonts = Fonts::system();
     if fonts.is_none() && (fx.subtitles || fx.keys_in_edit() || fx.has_cards()) {
@@ -986,7 +1061,7 @@ fn render(
     let first = if style.look == Look::Video && timeline.intro_ms > 0 { first_picture(&job.path, timeline, w, h) } else { None };
     let still = first.as_deref().map(|f| (f, w, h));
     let intro_main = (timeline.intro_ms > 0).then(|| make_card(&intro_text, still, w, h, m));
-    let intro_short = (timeline.intro_ms > 0 && fx.short_export).then(|| make_card(&intro_text, still, sw, sh, sm));
+    let intro_short = (timeline.intro_ms > 0 && wants_short).then(|| make_card(&intro_text, still, sw, sh, sm));
     let (mut outro_main, mut outro_short): (Option<CardArt>, Option<CardArt>) = (None, None);
     let keep_last = style.look == Look::Video && timeline.outro_ms > 0;
     let mut last_picture: Vec<u8> = Vec::new();
@@ -994,9 +1069,35 @@ fn render(
     let captions = Captions { fonts, keys: fx.keys_in_edit().then_some(log.shortcuts.as_slice()), cues };
 
     let base = stem(&job.path);
-    let ext = cfg.encoding.ext;
-    let mut main = Output::create(sibling(&job.path, format!("{base}.editing.{ext}")), &cfg)?;
-    let mut short = if fx.short_export {
+    let mut main_cfg = cfg;
+    if let Some(st) = studio {
+        main_cfg.width = ow as u32;
+        main_cfg.height = oh as u32;
+        main_cfg.fps = fps as u32;
+        main_cfg.bitrate = st.out.bitrate;
+        main_cfg.audio_kbps = st.out.audio_kbps;
+        main_cfg.encoding = VideoFormat::Mp4.encoding();
+    }
+    let ext = main_cfg.encoding.ext;
+    // Studio writes "<name>.editing.mp4" next to the video it makes.
+    let studio_tmp = studio.map(|st| st.target.with_file_name(format!("{}.editing.mp4", stem(&st.target))));
+    let mut main = match &studio_tmp {
+        _ if vertical => None,
+        Some(tmp) => Some(Output::create(tmp.clone(), &main_cfg)?),
+        None => Some(Output::create(sibling(&job.path, format!("{base}.editing.{ext}")), &main_cfg)?),
+    };
+    // A smaller wide video (Studio) is drawn at the recording's size first,
+    // then scaled.
+    let mut scratch: Vec<u8> = if (ow, oh) != (w, h) { vec![0u8; w * h * 3 / 2] } else { Vec::new() };
+    let mut short = if vertical {
+        let mut sc = short_config(cfg, sw, sh);
+        if let Some(st) = studio {
+            sc.fps = fps as u32;
+            sc.bitrate = st.out.bitrate;
+            sc.audio_kbps = st.out.audio_kbps;
+        }
+        Some(Output::create(studio_tmp.clone().ok_or("no file to make")?, &sc)?)
+    } else if fx.short_export {
         let sc = short_config(cfg, sw, sh);
         match Output::create(sibling(&job.path, format!("{base} (Short).editing.mp4")), &sc) {
             Ok(o) => Some(o),
@@ -1026,7 +1127,22 @@ fn render(
         },
         None => None,
     };
-    let mut audio = AudioOut::new(timeline, audio_cursor(&job.path)?).with_music(music);
+    let bed = match studio.and_then(|s| s.bed.as_ref()) {
+        Some(_) if !has_audio => {
+            warnings.push("The background music was left out: the video has no sound.".into());
+            None
+        }
+        // About four minutes, played again for longer videos.
+        Some((p, gain)) => match load_music(p, 240_000.min(timeline.output_ms() + 1000)) {
+            Ok(pcm) => Some(crate::edit_audio::Bed { pcm, gain: *gain }),
+            Err(e) => {
+                warnings.push(e.replace("The music", "The background music"));
+                None
+            }
+        },
+        None => None,
+    };
+    let mut audio = AudioOut::new(timeline, audio_cursor(&job.path)?).with_music(music).with_bed(bed);
     let mut pcm = Vec::new();
 
     let total_ms = timeline.output_ms();
@@ -1045,21 +1161,37 @@ fn render(
         let since_cut = timeline.since_cut(out_ms_f);
         let dim = timeline.dim_at(out_ms_f);
 
+        // The last picture, for the Video look's outro.
+        if let At::Source(src) = at {
+            if keep_last && matches!(timeline.at(out_ms_f + frame_ms), At::Outro(_)) {
+                let cur = frames.at((src * 10_000.0) as i64)?;
+                last_picture.clear();
+                last_picture.extend_from_slice(&cur[..w * h * 3 / 2]);
+            }
+        }
+        if matches!(at, At::Outro(_)) && outro_main.is_none() && outro_short.is_none() {
+            let still = (!last_picture.is_empty()).then(|| (&last_picture[..], w, h));
+            if main.is_some() {
+                outro_main = Some(make_card(&outro_text, still, w, h, m));
+            }
+            if short.is_some() {
+                outro_short = Some(make_card(&outro_text, still, sw, sh, sm));
+            }
+        }
+        let time = frame_hns(i);
+
         // The main video.
+        if let Some(mo) = main.as_mut() {
         let frame = match at {
             At::Source(src) => {
                 let s = src as u64;
                 let layout = log.layout_at(s);
                 let view = if layout == Layout::Screen { zoom.at(out_ms_f) } else { View::FULL };
                 let cur = frames.at((src * 10_000.0) as i64)?;
-                if keep_last && matches!(timeline.at(out_ms_f + frame_ms), At::Outro(_)) {
-                    last_picture.clear();
-                    last_picture.extend_from_slice(&cur[..w * h * 3 / 2]);
-                }
                 let bubble = log.bubble_at_time(s);
                 fade_main.begin(since_cut, frame_ms);
                 let fade = &mut fade_main;
-                VideoFrame::filled(w as u32, h as u32, |buf| {
+                sized_frame((ow, oh), (w, h), &mut scratch, |buf| {
                     if view.scale > 1.001 {
                         if let Some(mut c) = Canvas::new(buf, w, h) {
                             c.draw_frame(cur, w, h, view.crop(w, h), 0, 0, w, h, false);
@@ -1082,19 +1214,12 @@ fn render(
             }
             At::Intro(t) | At::Outro(t) => {
                 let outro = matches!(at, At::Outro(_));
-                if outro && outro_main.is_none() {
-                    let still = (!last_picture.is_empty()).then(|| (&last_picture[..], w, h));
-                    outro_main = Some(make_card(&outro_text, still, w, h, m));
-                    if short.is_some() {
-                        outro_short = Some(make_card(&outro_text, still, sw, sh, sm));
-                    }
-                }
                 let (art, text, len) = if outro {
                     (outro_main.as_ref(), &outro_text, timeline.outro_ms)
                 } else {
                     (intro_main.as_ref(), &intro_text, timeline.intro_ms)
                 };
-                VideoFrame::filled(w as u32, h as u32, |buf| {
+                sized_frame((ow, oh), (w, h), &mut scratch, |buf| {
                     if let (Some(mut c), Some(art)) = (Canvas::new(buf, w, h), art) {
                         let mo = cards::Moment::new(t as f32, len as f32, outro);
                         cards::draw(&mut c, &art.backdrop, fonts, &style, text, art.logo.as_ref(), mo, m);
@@ -1103,8 +1228,8 @@ fn render(
                 })?
             }
         };
-        let time = frame_hns(i);
-        main.writer().write_video(&frame, time)?;
+        mo.writer().write_video(&frame, time)?;
+        }
 
         // The Short.
         if let Some(out) = short.as_mut() {
@@ -1201,7 +1326,9 @@ fn render(
             let until = (i + 1) * AUDIO_RATE as u64 / fps;
             audio.until(until, &mut pcm)?;
             if !pcm.is_empty() {
-                main.writer().write_audio(&pcm)?;
+                if let Some(mo) = main.as_mut() {
+                    mo.writer().write_audio(&pcm)?;
+                }
                 if let Some(out) = short.as_mut() {
                     out.writer().write_audio(&pcm)?;
                 }
@@ -1234,7 +1361,9 @@ fn render(
         let total = audio.total();
         audio.until(total, &mut pcm)?;
         if !pcm.is_empty() {
-            main.writer().write_audio(&pcm)?;
+            if let Some(mo) = main.as_mut() {
+                mo.writer().write_audio(&pcm)?;
+            }
             if let Some(out) = short.as_mut() {
                 out.writer().write_audio(&pcm)?;
             }
@@ -1246,6 +1375,23 @@ fn render(
     }
 
     let end = (total_ms as i128 * HNS_PER_SEC as i128 / 1000) as i64;
+    if let Some(st) = studio {
+        // Studio: a new file; the recording stays as it was.
+        let (out, size) = match (main.take(), short.take()) {
+            (Some(o), _) => (o, (ow, oh)),
+            (None, Some(o)) => (o, (sw, sh)),
+            (None, None) => return Err("nothing was made".into()),
+        };
+        let made = out.finish(end)?;
+        check(&made, total_ms, size)?;
+        let _ = std::fs::remove_file(&st.target);
+        std::fs::rename(&made, &st.target).map_err(|e| {
+            let _ = std::fs::remove_file(&made);
+            format!("couldn't save {}: {e} (is it open in a player?)", st.target.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())
+        })?;
+        return Ok(Rendered { path: st.target.clone(), short: None, moments: clip_paths });
+    }
+    let Some(main) = main.take() else { return Err("nothing was made".into()) };
     let edited = main.finish(end)?;
     check(&edited, total_ms, (w, h))?;
     let short_done = match short.take() {
@@ -1487,6 +1633,7 @@ mod windows_tests {
             effects,
             data_dir: dir.to_path_buf(),
             exe: std::env::current_exe().unwrap(),
+            studio: None,
         }
     }
 
@@ -1642,6 +1789,73 @@ mod windows_tests {
         let after = mf_writer::duration_ms(&path).unwrap();
         let what = streams(&path, (config.width as usize, config.height as usize));
         assert!(before.abs_diff(18_000) < 200 && after.abs_diff(before) < 200, "{before} ms, then {after} ms ({what})");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn studio_makes_each_export_and_keeps_the_recording() {
+        use crate::studio::{self, Export, Plan};
+        use crate::studio_run;
+        let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = temp_dir("studio");
+        let path = dir.join("Take.mp4");
+        record(&path, 8, |_| true);
+        let size = std::fs::metadata(&path).unwrap().len();
+        let music = dir.join("Music.mp4");
+        record(&music, 3, |_| true);
+
+        // No details were saved while recording here: they are read from the file.
+        let info = studio_run::info(&path, "auto", "").unwrap();
+        assert_eq!((info.width, info.height), (W, H));
+        assert!((29..=30).contains(&info.fps), "{} fps", info.fps);
+        assert!(info.duration_ms.abs_diff(8000) < 200, "{} ms", info.duration_ms);
+        assert!(info.audio && !info.has_events && info.transcript.is_none());
+        assert!(studio::load(&path).is_some(), "the details are kept for next time");
+
+        // A picture from the middle, and a thumbnail.
+        let url = studio_run::frame(&path, 4000, 320).unwrap();
+        assert!(url.starts_with("data:image/jpeg;base64,") && url.len() > 1000);
+        let t = studio_run::thumbnail(&path, 2000, "How to test Rekko", "#2f7bff", true).unwrap();
+        assert!(t.preview.starts_with("data:image/jpeg;base64,"));
+        assert_eq!(image::image_dimensions(&t.path).unwrap(), (studio::THUMB_W as u32, studio::THUMB_H as u32));
+
+        for export in [Export::Youtube, Export::Light, Export::Vertical, Export::Original] {
+            // Kept: 1 s to 7 s, without the struck words at 3 s to 4 s, with music under it.
+            let plan = Plan {
+                trim_start_ms: 1000,
+                trim_end_ms: 7000,
+                removed: vec![(3000, 4000)],
+                export,
+                music: music.to_string_lossy().into_owned(),
+                music_volume: 30,
+            };
+            let job = studio_run::make_job(&path, Effects::default(), &plan, dir.clone()).unwrap();
+            let target = job.studio.as_ref().unwrap().target.clone();
+            let want = studio::out_size(export, W, H, FPS, 0);
+            let out = run(job, |_| {}).unwrap();
+            assert!(out.edited, "{export:?}: {out:?}");
+            assert!(out.warnings.is_empty(), "{export:?}: {:?}", out.warnings);
+            assert_eq!(Path::new(&out.path), target.as_path(), "{export:?}");
+            let p = mf_reader::probe(&target).unwrap();
+            assert_eq!((p.width, p.height), (want.width, want.height), "{export:?}");
+            assert_eq!(p.height > p.width, export == Export::Vertical, "{export:?}");
+            assert!(p.audio, "{export:?} has sound");
+            assert!((4500..=5400).contains(&p.duration_ms), "{export:?} is {} ms", p.duration_ms);
+            assert!(frames(&target, want.width as usize, want.height as usize) as u64 >= p.duration_ms * want.fps as u64 / 1000 * 9 / 10, "{export:?}");
+        }
+
+        // The recording itself is as it was, and everything made is listed.
+        assert_eq!(std::fs::metadata(&path).unwrap().len(), size);
+        let mut kinds: Vec<_> = studio_run::made_files(&path).into_iter().map(|m| m.kind).collect();
+        kinds.sort_unstable();
+        assert_eq!(kinds, ["edited", "light", "thumbnail", "vertical", "youtube"]);
+        let left: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.contains(".editing"))
+            .collect();
+        assert!(left.is_empty(), "{left:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

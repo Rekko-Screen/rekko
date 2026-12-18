@@ -1955,3 +1955,292 @@ html[data-keyboard] .source:has(select:focus) {
   outline: 2px solid var(--ink);
   outline-offset: 2px;
 }
+
+/* ---------- 0.19: Record and Studio ---------- */
+
+/* The switch between the two spaces, at the top. */
+.spaces {
+  flex: none;
+  display: flex;
+  gap: 4px;
+  margin: 10px 14px 0;
+  padding: 3px;
+  background: var(--surface);
+  border-radius: 10px;
+}
+.spaces button {
+  flex: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  color: var(--ink-2);
+  font-weight: 600;
+}
+.spaces button svg {
+  width: 14px;
+  height: 14px;
+}
+.spaces button:hover:not(:disabled) {
+  color: var(--ink-hover);
+  background: var(--hover);
+}
+.spaces button.on {
+  color: var(--ink);
+  background: var(--surface-2);
+  box-shadow: var(--raised);
+}
+.spaces button:disabled {
+  opacity: 0.45;
+}
+
+.studio {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px;
+  min-height: 0;
+  overflow-y: auto;
+  animation: in 0.18s ease-out;
+}
+.studio-list,
+.studio-edit {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.studio-empty {
+  padding: 24px 0;
+  text-align: center;
+}
+
+/* The recordings to pick from. */
+.rec-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.rec-pick {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 10px 12px;
+  text-align: left;
+  background: var(--surface);
+  border-radius: 10px;
+}
+.rec-pick:hover {
+  background: var(--hover);
+}
+.rec-name {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+}
+
+.studio-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.studio-head h2 {
+  margin: 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+/* The picture, the slider and the part kept. */
+.studio-preview {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.studio-preview img,
+.studio-picture-empty {
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  object-fit: contain;
+  background: #000;
+  border-radius: 10px;
+}
+.scrub {
+  width: 100%;
+  accent-color: var(--red);
+}
+.trim-bar {
+  position: relative;
+  height: 6px;
+  background: var(--track);
+  border-radius: 3px;
+  overflow: hidden;
+}
+.trim-bar span {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  background: var(--green);
+  border-radius: 3px;
+}
+.trim-actions {
+  justify-content: flex-start;
+}
+.trim-actions .note {
+  min-width: 56px;
+  font-family: var(--mono);
+}
+
+/* Presets and steps. */
+.preset-row {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  gap: 8px;
+  padding: 8px 0;
+}
+.preset {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 10px 12px;
+  text-align: left;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.preset:hover {
+  border-color: var(--ring-hover);
+}
+.preset.on {
+  border-color: var(--red);
+  box-shadow: 0 0 0 1px var(--red) inset;
+}
+.preset b {
+  font-weight: 600;
+}
+.step-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 8px 0;
+}
+.step-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  color: var(--ink-2);
+}
+.step-chip:hover:not(:disabled) {
+  border-color: var(--ring-hover);
+  color: var(--ink);
+}
+.step-chip.on {
+  color: var(--ink);
+  background: var(--tint);
+  border-color: var(--green);
+}
+.step-chip:disabled {
+  opacity: 0.45;
+}
+
+/* The words: a click cuts one. */
+.words-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 8px 0;
+}
+.transcript {
+  max-height: 260px;
+  overflow-y: auto;
+  padding: 8px 0;
+  user-select: none;
+}
+.sentence {
+  margin: 0 0 6px;
+  line-height: 1.7;
+}
+.sentence-time {
+  margin-right: 6px;
+  padding: 0 4px;
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--ink-3);
+  border-radius: 4px;
+}
+.sentence-time:hover {
+  color: var(--ink);
+  background: var(--hover);
+}
+.word {
+  padding: 1px 2px;
+  border-radius: 3px;
+}
+.word:hover {
+  background: var(--hover);
+}
+.word.struck {
+  color: var(--ink-3);
+  text-decoration: line-through;
+  text-decoration-color: var(--red);
+  background: var(--err-bg);
+}
+
+.thumb-preview {
+  width: 100%;
+  max-width: 480px;
+  aspect-ratio: 16 / 9;
+  border-radius: 8px;
+}
+
+.studio-make {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px 0;
+}
+.make-btn {
+  align-self: flex-start;
+  padding: 8px 18px;
+  font-weight: 600;
+}
+.made-list {
+  list-style: none;
+  margin: 0;
+  padding: 4px 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.made-list li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.made-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.preset small {
+  color: var(--ink-2);
+}

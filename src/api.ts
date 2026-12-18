@@ -225,6 +225,41 @@ export type Recording = {
   /** Seconds since the Unix epoch. */
   modified: number;
   duration_ms: number | null;
+  /** Made from another recording by Studio (a YouTube video, a Short…). */
+  made?: boolean;
+};
+
+/** A file Studio made from a recording. */
+export type Made = {
+  kind: "youtube" | "vertical" | "light" | "edited" | "thumbnail" | "short" | "chapters" | "text" | "subtitles";
+  path: string;
+  name: string;
+  sizeBytes: number;
+  modified: number;
+};
+
+/** What Studio shows of a recording. */
+export type StudioInfo = {
+  width: number;
+  height: number;
+  fps: number;
+  durationMs: number;
+  audio: boolean;
+  /** Mouse and clicks were saved with it. */
+  hasEvents: boolean;
+  /** Words already heard (for this language and these custom words). */
+  transcript: [number, number, string][][] | null;
+  made: Made[];
+};
+export type Hearing = { path: string; percent: number; detail: string };
+
+export type StudioPlanArg = {
+  trimStartMs: number;
+  trimEndMs: number;
+  removed: [number, number][];
+  export: "youtube" | "vertical" | "light" | "original";
+  music: string;
+  musicVolume: number;
 };
 
 export type AppInfo = {
@@ -320,6 +355,17 @@ export const api = {
   revealPath: (path: string) => call<void>("reveal_path", { path }),
   openLogFolder: () => call<void>("open_log_folder"),
   setExcludeFromCapture: (exclude: boolean) => call<boolean>("set_exclude_from_capture", { exclude }),
+  /** What Studio shows of a recording. */
+  studioInfo: (path: string, language: string, words: string) => call<StudioInfo>("studio_info", { path, language, words }),
+  /** The words of a recording, by sentence (heard once, then kept). Progress: "studio-hearing". */
+  studioTranscript: (path: string, effects: Effects) => call<[number, number, string][][]>("studio_transcript", { path, effects }),
+  /** A picture of the recording at `atMs`, `width` wide (JPEG data URL). */
+  studioFrame: (path: string, atMs: number, width: number) => call<string>("studio_frame", { path, atMs: Math.max(0, Math.round(atMs)), width }),
+  /** A 1280 × 720 thumbnail from the picture at `atMs`; saved next to the recording when `save`. */
+  studioThumbnail: (path: string, atMs: number, title: string, accent: string, save: boolean) =>
+    call<{ path: string; preview: string }>("studio_thumbnail", { path, atMs: Math.max(0, Math.round(atMs)), title, accent, save }),
+  /** Starts making a new video from a recording (the recording stays). Progress: "post-progress", then "post-done" for `path`. Returns the new video's path. */
+  studioMake: (path: string, effects: Effects, plan: StudioPlanArg) => call<string>("studio_make", { path, effects, plan }),
   /** A picture of the intro (or outro) as these settings make it: a PNG data URL, or null when it has nothing to show. */
   cardPreview: (effects: Effects, outro: boolean) => call<string | null>("card_preview", { effects, outro }),
 };

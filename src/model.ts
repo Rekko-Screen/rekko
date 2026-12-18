@@ -167,18 +167,27 @@ export type Prefs = {
   musicVolume: number;
   /** Also save a vertical 9:16 copy for Shorts, Reels and TikTok, following the mouse. */
   shortExport: boolean;
-  /** Which settings show and apply: the essentials, or every helper too. */
-  experience: Experience;
+
+  // Studio.
+  /** The preset last picked; the steps can then be changed one by one. */
+  studioPreset: StudioPreset;
+  /** The kind of video Studio makes. */
+  studioExport: StudioExport;
+  /** Music under the whole video (lowered while you speak); "" for none. */
+  studioMusic: string;
+  /** Its volume, 0 to 100. */
+  studioMusicVolume: number;
+  /** Make the video in Studio as soon as a recording stops, with these steps. */
+  editAfterRecording: boolean;
 };
 
-/**
- * Normal shows the essentials. Artisan adds the helpers that make recording
- * and editing easier (effects, editing after recording, camera background).
- * Wizard adds what makes the video ready for YouTube on its own (translated
- * subtitles, "um"s cut, chapters).
- */
-export type Experience = "normal" | "artisan" | "wizard";
-export const EXPERIENCES = ["normal", "artisan", "wizard"] as const;
+/** Ready-made sets of Studio steps. */
+export type StudioPreset = "youtube" | "short" | "raw";
+export const STUDIO_PRESETS = ["youtube", "short", "raw"] as const;
+/** What Studio makes: a video for YouTube (up to 1080p), a vertical Short,
+ *  a light copy for WhatsApp, or the recording's own size and quality. */
+export type StudioExport = "youtube" | "vertical" | "light" | "original";
+export const STUDIO_EXPORTS = ["youtube", "vertical", "light", "original"] as const;
 /** "" keeps the language spoken; "en" translates into English. */
 export type SubtitleTarget = "" | "en";
 /** Longest "Custom words" text kept. */
@@ -258,13 +267,9 @@ export const SHORTCUT_KEYS = [
 ] as const;
 export type ShortcutKey = (typeof SHORTCUT_KEYS)[number];
 
-/** True when any change made after recording is on (the video is processed when it stops). */
-export function editsAfterRecording(prefs: Prefs): boolean {
-  const p = inUse(prefs);
-  return (
-    p.mode === "screen" &&
-    (p.autoZoom || p.removeSilences || p.subtitles || p.intro || p.outro || p.shortExport || p.keystrokes || p.redo || p.chapters || p.cutFillers || p.autoChapters || p.autoShorts || p.youtubeText || (p.subtitleFiles && (p.subtitleFileSpoken || p.subtitleFileEnglish)))
-  );
+/** True when Studio makes the video as soon as a recording stops. */
+export function editsAfterRecording(p: Prefs): boolean {
+  return p.mode === "screen" && p.editAfterRecording;
 }
 
 /** How the intro and outro look. */
@@ -350,17 +355,17 @@ export const DEFAULT_PREFS: Prefs = {
   notes: false,
   notesShortcut: DEFAULT_SHORTCUTS.notes,
   cameraBackground: "off",
-  autoZoom: false,
+  autoZoom: true,
   zoomLevel: 2,
-  removeSilences: false,
-  subtitles: false,
+  removeSilences: true,
+  subtitles: true,
   subtitleLanguage: "auto",
   subtitleWords: "",
   subtitleTarget: "",
-  cutFillers: false,
-  autoChapters: false,
+  cutFillers: true,
+  autoChapters: true,
   autoShorts: false,
-  youtubeText: false,
+  youtubeText: true,
   subtitleFiles: false,
   subtitleFileSpoken: true,
   subtitleFileEnglish: false,
@@ -383,7 +388,11 @@ export const DEFAULT_PREFS: Prefs = {
   cardMusic: "",
   musicVolume: 40,
   shortExport: false,
-  experience: "normal",
+  studioPreset: "youtube",
+  studioExport: "youtube",
+  studioMusic: "",
+  studioMusicVolume: 25,
+  editAfterRecording: false,
 };
 
 type FormatInfo<T> = { id: T; label: string; note: string };
@@ -590,7 +599,11 @@ export function normalizePrefs(raw: unknown): Prefs {
     cardMusic: str(o.cardMusic, d.cardMusic),
     musicVolume: between(o.musicVolume, 0, 100, d.musicVolume),
     shortExport: bool(o.shortExport, d.shortExport),
-    experience: d.experience,
+    studioPreset: oneOf(o.studioPreset, STUDIO_PRESETS, d.studioPreset),
+    studioExport: oneOf(o.studioExport, STUDIO_EXPORTS, d.studioExport),
+    studioMusic: str(o.studioMusic, d.studioMusic),
+    studioMusicVolume: between(o.studioMusicVolume, 0, 100, d.studioMusicVolume),
+    editAfterRecording: bool(o.editAfterRecording, d.editAfterRecording),
   };
   // Two actions can't share a shortcut: any clash puts every shortcut back to its default.
   const seen = new Set<string>();
@@ -601,13 +614,32 @@ export function normalizePrefs(raw: unknown): Prefs {
     return false;
   });
   if (clash) for (const k of SHORTCUT_KEYS) p[k] = d[k];
-  // Before 0.14 there were no modes: anyone who turned on a helper keeps it.
-  p.experience = oneOf(o.experience, EXPERIENCES, usesArtisan(p) ? "artisan" : "normal");
+  // Before 0.19 the editing ran after each recording, in the Normal,
+  // Artisan or Wizard mode picked. What that mode left off stays off, and
+  // whoever had the editing on gets it after each recording still.
+  if (!("studioPreset" in o) && Object.keys(o).length > 0) {
+    // The steps were off by default then (now the YouTube preset): one never saved was off.
+    for (const k of STEP_KEYS) if (!(k in o)) p[k] = false;
+    const old = oneOf(o.experience, ["normal", "artisan", "wizard"] as const, usesArtisan(p) ? "artisan" : "normal");
+    if (old !== "wizard") Object.assign(p, WIZARD_OFF);
+    if (old === "normal") Object.assign(p, ARTISAN_OFF);
+    p.editAfterRecording = p.mode === "screen" && hasSteps(p);
+    p.shortExport = false;
+    if (!hasSteps(p)) Object.assign(p, PRESET_STEPS.youtube);
+    p.studioPreset = presetOf(p) ?? "youtube";
+  }
   return p;
 }
 
-/** The helpers only Artisan mode shows, as they are when off. */
-export const ARTISAN_OFF = {
+/** Any step Studio would do (the recording would not come out as it was). */
+export function hasSteps(p: Prefs): boolean {
+  return (
+    p.autoZoom || p.removeSilences || p.subtitles || p.intro || p.outro || p.cutFillers || p.autoChapters || p.autoShorts || p.youtubeText || (p.subtitleFiles && (p.subtitleFileSpoken || p.subtitleFileEnglish))
+  );
+}
+
+/** What the old Normal mode left off (before 0.19). */
+const ARTISAN_OFF = {
   cursorHighlight: false,
   keystrokes: false,
   drawing: false,
@@ -624,8 +656,8 @@ export const ARTISAN_OFF = {
   shortExport: false,
 } as const satisfies Partial<Prefs>;
 
-/** What only Wizard mode shows, as it is when off. */
-export const WIZARD_OFF = {
+/** What only the old Wizard mode used (before 0.19). */
+const WIZARD_OFF = {
   subtitleTarget: "",
   cutFillers: false,
   autoChapters: false,
@@ -634,24 +666,12 @@ export const WIZARD_OFF = {
   subtitleFiles: false,
 } as const satisfies Partial<Prefs>;
 
-/** True when any Artisan helper is switched on in these settings. */
-export function usesArtisan(p: Prefs): boolean {
+function usesArtisan(p: Prefs): boolean {
   return (Object.keys(ARTISAN_OFF) as (keyof typeof ARTISAN_OFF)[]).some((k) => p[k] !== ARTISAN_OFF[k]);
 }
 
-/**
- * The settings that apply: in Normal mode the Artisan helpers are off, but
- * their own settings are kept for when Artisan is picked again.
- */
-export function inUse(p: Prefs): Prefs {
-  if (p.experience === "wizard") return p;
-  if (p.experience === "artisan") return { ...p, ...WIZARD_OFF };
-  return { ...p, ...ARTISAN_OFF, ...WIZARD_OFF };
-}
-
 /** The shortcuts to register: an action whose feature is off gets none, so its keys stay free for other apps. */
-export function activeShortcuts(prefs: Prefs): Record<ShortcutAction, string | null> {
-  const p = inUse(prefs);
+export function activeShortcuts(p: Prefs): Record<ShortcutAction, string | null> {
   return {
     record: p.recordShortcut,
     screenshot: p.screenshotShortcut,
@@ -809,8 +829,7 @@ export function folderFor(p: Prefs, kind: "video" | "audio" | "screenshot"): str
 }
 
 /** Options sent to the recorder: only what applies to the chosen mode. */
-export function recordOptions(prefs: Prefs, source: SourceSel | null, cameras: number | null, formats?: FormatStatus[] | null): RecordOptions {
-  const p = inUse(prefs);
+export function recordOptions(p: Prefs, source: SourceSel | null, cameras: number | null, formats?: FormatStatus[] | null): RecordOptions {
   const audio = p.mode === "audio";
   return {
     mode: p.mode,
@@ -888,35 +907,121 @@ export function libraryFolders(p: Prefs): string[] {
   });
 }
 
-/** The helpers Artisan and Wizard turn on after a reset: the ones most tutorials want. */
-export const ARTISAN_RECOMMENDED = {
-  autoZoom: true,
-  zoomLevel: 2,
-  removeSilences: true,
-  subtitles: true,
-  cursorHighlight: true,
-} as const satisfies Partial<Prefs>;
+/** The Studio steps of each preset, and the video it makes. */
+export const PRESET_STEPS: Record<StudioPreset, Pick<Prefs, StepKey> & { studioExport: StudioExport }> = {
+  youtube: {
+    removeSilences: true,
+    cutFillers: true,
+    autoZoom: true,
+    subtitles: true,
+    autoChapters: true,
+    youtubeText: true,
+    autoShorts: false,
+    subtitleFiles: false,
+    studioExport: "youtube",
+  },
+  short: {
+    removeSilences: true,
+    cutFillers: true,
+    autoZoom: false,
+    subtitles: true,
+    autoChapters: false,
+    youtubeText: false,
+    autoShorts: false,
+    subtitleFiles: false,
+    studioExport: "vertical",
+  },
+  raw: {
+    removeSilences: false,
+    cutFillers: false,
+    autoZoom: false,
+    subtitles: false,
+    autoChapters: false,
+    youtubeText: false,
+    autoShorts: false,
+    subtitleFiles: false,
+    studioExport: "original",
+  },
+};
 
-/** Wizard also cuts the "um"s, finds the chapters and writes the YouTube text. */
-export const WIZARD_RECOMMENDED = {
-  ...ARTISAN_RECOMMENDED,
-  cutFillers: true,
-  autoChapters: true,
-  youtubeText: true,
-} as const satisfies Partial<Prefs>;
+/** The steps a preset sets (the intro and outro stay as they are). */
+export const STEP_KEYS = ["removeSilences", "cutFillers", "autoZoom", "subtitles", "autoChapters", "youtubeText", "autoShorts", "subtitleFiles"] as const;
+export type StepKey = (typeof STEP_KEYS)[number];
+
+/** The settings after picking `preset`. */
+export function applyPreset(preset: StudioPreset): Partial<Prefs> {
+  return { ...PRESET_STEPS[preset], studioPreset: preset };
+}
+
+/** The preset these settings match, or null when steps were changed one by one. */
+export function presetOf(p: Prefs): StudioPreset | null {
+  const same = (k: StudioPreset) => STEP_KEYS.every((s) => p[s] === PRESET_STEPS[k][s]) && p.studioExport === PRESET_STEPS[k].studioExport;
+  if (same(p.studioPreset)) return p.studioPreset;
+  return STUDIO_PRESETS.find(same) ?? null;
+}
+
+/** Steps that need the speech model. */
+export function needsWords(p: Prefs): boolean {
+  return p.subtitles || p.cutFillers || p.autoChapters || p.autoShorts || p.youtubeText || p.subtitleFiles;
+}
+
+/** What Studio is asked to do besides the steps (see `studio::Plan`). */
+export type StudioPlan = {
+  trimStartMs: number;
+  trimEndMs: number;
+  removed: [number, number][];
+  export: StudioExport;
+  music: string;
+  musicVolume: number;
+};
+
+/** One word heard: start and end (ms in the recording) and the word. */
+export type Word = [number, number, string];
 
 /**
- * Settings after "Reset all settings": the recommended settings of the mode
- * in use (the mode stays), except the save folders (set again to Rekko's
- * default folders by the caller) and what Rekko learned about this PC (a GPU
- * encoder that failed).
+ * The plan for a video: `trim` the part kept ([0, 0] keeps it all), and the
+ * words struck out by their sentence and word index ("3:7").
+ */
+export function studioPlan(p: Prefs, trim: [number, number], words: Word[][] | null, struck: ReadonlySet<string>): StudioPlan {
+  const removed: [number, number][] = [];
+  if (words)
+    words.forEach((sentence, i) =>
+      sentence.forEach(([a, b], j) => {
+        if (struck.has(`${i}:${j}`)) removed.push([a, b]);
+      }),
+    );
+  return {
+    trimStartMs: Math.max(0, Math.round(trim[0])),
+    trimEndMs: Math.max(0, Math.round(trim[1])),
+    removed,
+    export: p.studioExport,
+    music: p.studioMusic,
+    musicVolume: p.studioMusicVolume,
+  };
+}
+
+/** The time a video made with these cuts lasts, roughly (the steps can shorten it more). */
+export function keptMs(durationMs: number, trim: [number, number], removed: [number, number][]): number {
+  const start = trim[0];
+  const end = trim[1] > start ? Math.min(trim[1], durationMs) : durationMs;
+  let ms = Math.max(0, end - start);
+  for (const [a, b] of removed) ms -= Math.max(0, Math.min(b, end) - Math.max(a, start));
+  return Math.max(0, ms);
+}
+
+/** The recordings Studio edits: videos Rekko recorded, not ones made from them. */
+export function studioRecordings<T extends { kind: string; made?: boolean }>(items: T[]): T[] {
+  return items.filter((r) => r.kind === "video" && !r.made);
+}
+
+/**
+ * Settings after "Reset all settings": the defaults, except the save folders
+ * (set again to Rekko's default folders by the caller) and what Rekko learned
+ * about this PC (a GPU encoder that failed).
  */
 export function resetPrefs(p: Prefs, dirs: { video: string; audio: string; screenshot: string } | null): Prefs {
-  const helpers = p.experience === "wizard" ? WIZARD_RECOMMENDED : p.experience === "artisan" ? ARTISAN_RECOMMENDED : {};
   return {
     ...DEFAULT_PREFS,
-    ...helpers,
-    experience: p.experience,
     videoDir: dirs?.video ?? p.videoDir,
     audioDir: dirs?.audio ?? p.audioDir,
     screenshotDir: dirs?.screenshot ?? p.screenshotDir,

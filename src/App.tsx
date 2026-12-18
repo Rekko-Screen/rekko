@@ -18,6 +18,9 @@ import {
   type CameraInfo,
   type Edited,
   type Finished,
+  type Hearing,
+  type Made,
+  type StudioInfo,
   type FormatStatus,
   type ModelStatus,
   type PostDone,
@@ -64,9 +67,17 @@ import {
   type CardLook,
   type CardMotion,
   activeShortcuts,
-  inUse,
-  usesArtisan,
-  type Experience,
+  editsAfterRecording,
+  needsWords,
+  studioPlan,
+  applyPreset,
+  keptMs,
+  presetOf,
+  studioRecordings,
+  type StepKey,
+  type StudioExport,
+  type StudioPreset,
+  type Word,
   areaLabel,
   availability,
   bubbleOptions,
@@ -680,15 +691,13 @@ function ShortcutField(props: {
 }
 
 /** The Settings tabs, in order. Each names one Section. */
-const SETTINGS_TABS = ["Recording", "Audio", "Camera", "Effects", "Editing", "Intro & outro", "Shortcuts", "Save to", "About"];
+const SETTINGS_TABS = ["Recording", "Audio", "Camera", "Effects", "Shortcuts", "Save to", "About"];
 /** Each tab shows only its icon; the title is its tooltip and accessible name. */
 const TAB_ICONS: Record<string, () => JSX.Element> = {
   Recording: IconScreen,
   Audio: IconMic,
   Camera: IconCamera,
   Effects: IconSparkle,
-  Editing: IconScissors,
-  "Intro & outro": IconFilm,
   Shortcuts: IconKeys,
   "Save to": IconFolder,
   About: IconInfo,
@@ -696,12 +705,6 @@ const TAB_ICONS: Record<string, () => JSX.Element> = {
 /** Names of the card looks and motions in Settings. */
 const LOOK_NAMES: Record<CardLook, string> = { minimal: "Plain", bold: "Bold", gradient: "Gradient", video: "Video" };
 const MOTION_NAMES: Record<CardMotion, string> = { rise: "Rise", fade: "Fade", zoom: "Zoom", slide: "Slide", type: "Typewriter" };
-/** Tabs Normal mode hides. */
-const ARTISAN_TABS = ["Effects", "Editing", "Intro & outro"];
-/** The Settings tabs a mode shows. */
-const tabsFor = (e: Experience) => (e !== "normal" ? SETTINGS_TABS : SETTINGS_TABS.filter((t) => !ARTISAN_TABS.includes(t)));
-/** Shortcuts of Artisan helpers; Normal mode hides them. */
-const ARTISAN_SHORTCUTS: ShortcutKey[] = ["drawShortcut", "layoutShortcut", "chapterShortcut", "redoShortcut", "notesShortcut"];
 /** The open Settings tab; kept for the whole session. */
 const [settingsTab, setSettingsTab] = createSignal(SETTINGS_TABS[0]);
 
@@ -739,87 +742,6 @@ function SettingsTabs(props: { tabs: string[] }) {
         )}
       </For>
     </div>
-  );
-}
-
-/** The settings mode for the whole app: a small button next to Reset that opens the three modes. */
-function ModeMenu(props: { value: Experience; kept: boolean; onChange: (e: Experience) => void }) {
-  const [open, setOpen] = createSignal(false);
-  let anchor: HTMLSpanElement | undefined;
-  const items = () => Array.from(anchor?.querySelectorAll<HTMLButtonElement>("[role=menuitemradio]:not(:disabled)") ?? []);
-  const close = (focus = false) => {
-    setOpen(false);
-    if (focus) anchor?.querySelector<HTMLElement>("[aria-haspopup]")?.focus();
-  };
-  const onKey = (e: KeyboardEvent) => {
-    if (!open()) return;
-    if (e.key === "Escape") {
-      e.preventDefault();
-      close(true);
-    } else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
-      e.preventDefault();
-      const list = items();
-      const i = list.indexOf(document.activeElement as HTMLButtonElement);
-      list[(i + (e.key === "ArrowDown" ? 1 : list.length - 1)) % list.length]?.focus();
-    }
-  };
-  const onPointer = (e: PointerEvent) => {
-    if (open() && anchor && !anchor.contains(e.target as Node)) close();
-  };
-  window.addEventListener("keydown", onKey);
-  window.addEventListener("pointerdown", onPointer);
-  onCleanup(() => {
-    window.removeEventListener("keydown", onKey);
-    window.removeEventListener("pointerdown", onPointer);
-  });
-  const toggle = () => {
-    setOpen((v) => !v);
-    if (open()) queueMicrotask(() => (items().find((b) => b.getAttribute("aria-checked") === "true") ?? items()[0])?.focus());
-  };
-  const item = (e: Experience, label: string, about: string) => (
-    <button
-      type="button"
-      role="menuitemradio"
-      aria-checked={props.value === e}
-      onClick={() => {
-        props.onChange(e);
-        close(true);
-      }}
-    >
-      <span class="mode-item">
-        <b>{label}</b>
-        <small>{about}</small>
-      </span>
-      <Show when={props.value === e}>
-        <IconCheck />
-      </Show>
-    </button>
-  );
-  const name = () => ({ normal: "Normal", artisan: "Artisan", wizard: "Wizard" })[props.value];
-  return (
-    <span class="menu-anchor head-end" ref={anchor}>
-      <button
-        type="button"
-        class="mode-btn"
-        classList={{ open: open() }}
-        title="Settings mode, for all of Settings"
-        aria-label={`Settings mode: ${name()}`}
-        aria-haspopup="menu"
-        aria-expanded={open()}
-        onClick={toggle}
-      >
-        {name()}
-        <IconDown />
-      </button>
-      <Show when={open()}>
-        <div class="menu down mode-menu" role="menu" aria-label="Settings mode">
-          <small class="menu-title">Mode for all of Settings</small>
-          {item("normal", "Normal", props.kept && props.value === "normal" ? "The essentials. Artisan helpers are paused." : "The essentials to record.")}
-          {item("artisan", "Artisan", "Every helper: effects, editing, camera background.")}
-          {item("wizard", "Wizard", "Artisan, plus a video ready for YouTube: translated subtitles, \"um\"s cut, chapters.")}
-        </div>
-      </Show>
-    </span>
   );
 }
 
@@ -1064,6 +986,643 @@ function FormatField<T extends VideoFormat | AudioFormat>(props: {
   );
 }
 
+/* ---------- Studio ---------- */
+
+/** Names of what Studio makes. */
+const EXPORT_CHOICES: { value: StudioExport; label: string; title: string }[] = [
+  { value: "youtube", label: "YouTube", title: "Up to 1080p, sharp for YouTube" },
+  { value: "vertical", label: "Short", title: "Vertical 9:16 for Shorts, Reels and TikTok, following the mouse" },
+  { value: "light", label: "Light", title: "720p and small, to send on WhatsApp" },
+  { value: "original", label: "Original", title: "The recording's own size and quality" },
+];
+const PRESET_INFO: { id: StudioPreset; label: string; about: string }[] = [
+  { id: "youtube", label: "YouTube tutorial", about: "Silences and ums cut, smart zooms, subtitles, chapters and the YouTube text." },
+  { id: "short", label: "Short", about: "Vertical, silences and ums cut, big subtitles." },
+  { id: "raw", label: "Raw", about: "Only what you cut by hand, at the recording's quality." },
+];
+const MADE_NAMES: Record<Made["kind"], string> = {
+  youtube: "YouTube video",
+  vertical: "Vertical Short",
+  light: "Light video",
+  edited: "Edited video",
+  thumbnail: "Thumbnail",
+  short: "Best moment Short",
+  chapters: "Chapters",
+  text: "YouTube text",
+  subtitles: "Subtitles",
+};
+
+type StudioProps = {
+  prefs: Prefs;
+  save: <K extends keyof Prefs>(k: K, v: Prefs[K]) => void;
+  setMany: (changes: Partial<Prefs>) => void;
+  edits: Record<string, EditState>;
+  model: { ready: boolean; supported: boolean; downloading: boolean };
+  modelNote: string | null;
+  needModel: (on: boolean) => void;
+  stepsPanel: () => JSX.Element;
+  introPanel: () => JSX.Element;
+  editResult: (done: { result: Edited | null; error: string | null }) => JSX.Element;
+  onStarted: (path: string) => void;
+  openEdit: (path: string) => void;
+  stopEdit: (path: string) => void;
+  onError: (msg: string) => void;
+  flash: (msg: string) => void;
+  /** A recording to open right away (from a recording just made). */
+  open: string | null;
+  onOpened: () => void;
+};
+
+function StudioView(props: StudioProps) {
+  const p = () => props.prefs;
+  const [recs, setRecs] = createSignal<Recording[] | null>(null);
+  const [sel, setSel] = createSignal<string | null>(null);
+  const [info, setInfo] = createSignal<StudioInfo | null>(null);
+  const [loading, setLoading] = createSignal(false);
+  const [trim, setTrim] = createSignal<[number, number]>([0, 0]);
+  const [at, setAt] = createSignal(0);
+  const [picture, setPicture] = createSignal<string | null>(null);
+  const [words, setWords] = createSignal<Word[][] | null>(null);
+  const [hearing, setHearing] = createSignal<{ percent: number; detail: string } | null>(null);
+  const [struck, setStruck] = createSignal<Set<string>>(new Set());
+  const [lastWord, setLastWord] = createSignal<[number, number] | null>(null);
+  const [more, setMore] = createSignal<"steps" | "intro" | null>(null);
+  const [thumbTitle, setThumbTitle] = createSignal("");
+  const [thumb, setThumb] = createSignal<string | null>(null);
+  const [thumbBusy, setThumbBusy] = createSignal(false);
+  const [starting, setStarting] = createSignal(false);
+
+  const dur = () => info()?.durationMs ?? 0;
+  const preset = () => presetOf(p());
+
+  async function loadList() {
+    const dirs = libraryFolders(p());
+    const all = dirs.length ? await api.listRecordings(dirs).catch(() => [] as Recording[]) : [];
+    setRecs(studioRecordings(all));
+  }
+
+  async function openRec(path: string) {
+    setSel(path);
+    setInfo(null);
+    setWords(null);
+    setStruck(new Set<string>());
+    setLastWord(null);
+    setThumb(null);
+    setPicture(null);
+    setThumbTitle(p().introTitle);
+    setLoading(true);
+    try {
+      const i = await api.studioInfo(path, p().subtitleLanguage, p().subtitleWords);
+      if (sel() !== path) return;
+      setInfo(i);
+      setTrim([0, i.durationMs]);
+      setAt(0);
+      setWords(i.transcript);
+    } catch (e) {
+      props.onError((e as Error).message);
+      setSel(null);
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function refreshInfo() {
+    const path = sel();
+    if (!path) return;
+    const i = await api.studioInfo(path, p().subtitleLanguage, p().subtitleWords).catch(() => null);
+    if (i && sel() === path) setInfo(i);
+  }
+
+  onMount(() => {
+    void loadList();
+    if (props.open) {
+      void openRec(props.open);
+      props.onOpened();
+    }
+  });
+  createEffect(
+    on(
+      () => props.open,
+      (o) => {
+        if (o) {
+          void openRec(o);
+          props.onOpened();
+        }
+      },
+      { defer: true },
+    ),
+  );
+
+  // The picture at the scrubber, fetched shortly after it stops moving.
+  let frameTimer: number | undefined;
+  createEffect(
+    on([sel, at, info], ([path, ms, i]) => {
+      window.clearTimeout(frameTimer);
+      if (!path || !i) return;
+      frameTimer = window.setTimeout(() => {
+        api
+          .studioFrame(path, ms, 640)
+          .then((url) => sel() === path && setPicture(url))
+          .catch(() => {});
+      }, 140);
+    }),
+  );
+  onCleanup(() => window.clearTimeout(frameTimer));
+
+  const unlisten = listen<Hearing>("studio-hearing", (e) => {
+    if (e.payload.path === sel()) setHearing({ percent: e.payload.percent, detail: e.payload.detail });
+  });
+  onCleanup(() => void unlisten.then((f) => f()));
+
+  // When a video of this recording is made, its new files show.
+  createEffect(
+    on(
+      () => {
+        const path = sel();
+        const st = path ? props.edits[path] : undefined;
+        return st && "done" in st;
+      },
+      (done) => {
+        if (done) void refreshInfo();
+      },
+      { defer: true },
+    ),
+  );
+
+  async function hear() {
+    const path = sel();
+    if (!path) return;
+    if (!props.model.ready) {
+      props.needModel(true);
+      return;
+    }
+    setHearing({ percent: 0, detail: "" });
+    try {
+      const w = await api.studioTranscript(path, effectsOf(p()));
+      if (sel() === path) setWords(w);
+    } catch (e) {
+      props.onError((e as Error).message);
+    } finally {
+      setHearing(null);
+    }
+  }
+
+  function strike(i: number, j: number, range: boolean) {
+    const s = new Set(struck());
+    const key = `${i}:${j}`;
+    const on = !s.has(key);
+    const from = lastWord();
+    const w = words();
+    if (range && from && w) {
+      // Shift-click: every word between the last one clicked and this one.
+      const flat: [number, number][] = [];
+      w.forEach((sentence, a) => sentence.forEach((_, b) => flat.push([a, b])));
+      const ia = flat.findIndex(([a, b]) => a === from[0] && b === from[1]);
+      const ib = flat.findIndex(([a, b]) => a === i && b === j);
+      const [lo, hi] = ia < ib ? [ia, ib] : [ib, ia];
+      for (const [a, b] of flat.slice(lo, hi + 1)) on ? s.add(`${a}:${b}`) : s.delete(`${a}:${b}`);
+    } else if (on) s.add(key);
+    else s.delete(key);
+    setStruck(s);
+    setLastWord([i, j]);
+  }
+  function strikeSentence(i: number) {
+    const w = words();
+    if (!w) return;
+    const s = new Set(struck());
+    const all = w[i].every((_, j) => s.has(`${i}:${j}`));
+    w[i].forEach((_, j) => (all ? s.delete(`${i}:${j}`) : s.add(`${i}:${j}`)));
+    setStruck(s);
+  }
+
+  const plan = () => studioPlan(p(), [trim()[0], trim()[1] >= dur() ? 0 : trim()[1]], words(), struck());
+  const kept = () => keptMs(dur(), trim(), plan().removed);
+  const cutWordsMs = () => dur() && keptMs(dur(), trim(), []) - kept();
+
+  const edit = () => {
+    const path = sel();
+    return path ? (props.edits[path] ?? null) : null;
+  };
+  const running = () => {
+    const e = edit();
+    return e && !("done" in e) ? e : null;
+  };
+  const waitsForModel = () => needsWords(p()) && !props.model.ready;
+
+  async function make() {
+    const path = sel();
+    if (!path || running()) return;
+    if (waitsForModel()) {
+      props.needModel(true);
+      return;
+    }
+    setStarting(true);
+    try {
+      props.onStarted(path);
+      await api.studioMake(path, effectsOf(p()), plan());
+    } catch (e) {
+      props.onError((e as Error).message);
+    } finally {
+      setStarting(false);
+    }
+  }
+
+  async function makeThumb(save: boolean) {
+    const path = sel();
+    if (!path) return;
+    setThumbBusy(true);
+    try {
+      const t = await api.studioThumbnail(path, at(), thumbTitle(), p().cardAccent, save);
+      setThumb(t.preview);
+      if (save) {
+        props.flash("Thumbnail saved next to the recording.");
+        void refreshInfo();
+      }
+    } catch (e) {
+      props.onError((e as Error).message);
+    } finally {
+      setThumbBusy(false);
+    }
+  }
+
+  async function pickStudioMusic() {
+    const file = await openDialog({ title: "Pick the music", filters: [{ name: "Music", extensions: ["mp3", "m4a", "aac", "wav", "wma"] }] });
+    if (typeof file === "string") props.save("studioMusic", file);
+  }
+
+  function toggleStep(k: StepKey | "introOutro", v: boolean) {
+    if (k === "introOutro") props.setMany({ intro: v, outro: v });
+    else props.save(k, v);
+    if (v && k !== "introOutro" && k !== "removeSilences" && k !== "autoZoom") props.needModel(true);
+  }
+
+  const QUICK: { key: StepKey | "introOutro"; label: string; icon: () => JSX.Element; words?: boolean; title: string }[] = [
+    { key: "removeSilences", label: "Silences", icon: IconScissors, title: "Cut pauses of 1.5 s or more" },
+    { key: "cutFillers", label: "Ums", icon: IconScissors, words: true, title: 'Cut the "um"s and words said twice' },
+    { key: "autoZoom", label: "Zooms", icon: IconZoom, title: "Zoom in where you type and click" },
+    { key: "subtitles", label: "Subtitles", icon: IconCaptions, words: true, title: "Subtitles from your voice, in the video" },
+    { key: "autoChapters", label: "Chapters", icon: IconFlag, words: true, title: "A YouTube chapter list" },
+    { key: "youtubeText", label: "YouTube text", icon: IconNotes, words: true, title: "Title, description and tags, ready to copy" },
+    { key: "autoShorts", label: "Best Shorts", icon: IconSparkle, words: true, title: "The 2 or 3 best moments as vertical Shorts" },
+    { key: "introOutro", label: "Intro & outro", icon: IconFilm, title: "Cards before and after (set them below)" },
+  ];
+  const stepOn = (k: StepKey | "introOutro") => (k === "introOutro" ? p().intro || p().outro : p()[k]);
+
+  return (
+    <section class="studio">
+      <Show
+        when={sel()}
+        fallback={
+          <div class="studio-list">
+            <Show when={recs()} fallback={<p class="note studio-empty">Loading your recordings…</p>}>
+              {(list) => (
+                <Show
+                  when={list().length}
+                  fallback={<p class="note studio-empty">Record a video first. It shows here, ready to edit.</p>}
+                >
+                  <p class="note">Pick a recording. It stays as it is: Studio makes a new video from it.</p>
+                  <ul class="rec-list">
+                    <For each={list()}>
+                      {(r) => (
+                        <li>
+                          <button type="button" class="rec-pick" onClick={() => void openRec(r.path)}>
+                            <span class="rec-name">{r.name.replace(/\.(mp4|wmv)$/i, "")}</span>
+                            <small class="note">
+                              {formatDate(r.modified)}
+                              {r.duration_ms ? ` · ${formatTimecode(r.duration_ms).main}` : ""} · {formatBytes(r.size_bytes)}
+                            </small>
+                            <Show when={props.edits[r.path] && !("done" in props.edits[r.path])}>
+                              <small class="note">Making the video…</small>
+                            </Show>
+                          </button>
+                        </li>
+                      )}
+                    </For>
+                  </ul>
+                </Show>
+              )}
+            </Show>
+          </div>
+        }
+      >
+        {(path) => (
+          <div class="studio-edit">
+            <header class="studio-head">
+              <button type="button" class="icon-btn" title="All recordings" onClick={() => (setSel(null), void loadList())}>
+                <IconBack />
+              </button>
+              <h2 title={path()}>{fileName(path()).replace(/\.(mp4|wmv)$/i, "")}</h2>
+            </header>
+            <Show when={info()} fallback={<p class="note">{loading() ? "Opening…" : ""}</p>}>
+              {(i) => (
+                <>
+                  <div class="studio-preview">
+                    <Show when={picture()} fallback={<div class="studio-picture-empty" />}>
+                      <img src={picture()!} alt="The recording at this moment" />
+                    </Show>
+                    <input
+                      type="range"
+                      class="scrub"
+                      aria-label="Moment shown"
+                      min={0}
+                      max={Math.max(1, i().durationMs)}
+                      step={100}
+                      value={at()}
+                      onInput={(e) => setAt(Number(e.currentTarget.value))}
+                    />
+                    <div class="trim-bar" aria-hidden="true">
+                      <span
+                        style={{
+                          left: `${(trim()[0] * 100) / Math.max(1, i().durationMs)}%`,
+                          width: `${((Math.min(trim()[1], i().durationMs) - trim()[0]) * 100) / Math.max(1, i().durationMs)}%`,
+                        }}
+                      />
+                    </div>
+                    <div class="row-actions trim-actions">
+                      <small class="note">{formatTimecode(at()).main}</small>
+                      <button type="button" class="btn" title="The video starts here" disabled={at() >= trim()[1] - 1000} onClick={() => setTrim([at(), trim()[1]])}>
+                        Start here
+                      </button>
+                      <button type="button" class="btn" title="The video ends here" disabled={at() <= trim()[0] + 1000} onClick={() => setTrim([trim()[0], at()])}>
+                        End here
+                      </button>
+                      <Show when={trim()[0] > 0 || trim()[1] < i().durationMs}>
+                        <button type="button" class="text-btn" onClick={() => setTrim([0, i().durationMs])}>
+                          Keep it all
+                        </button>
+                      </Show>
+                    </div>
+                    <small class="note">
+                      Keeps {formatTimecode(trim()[0]).main} to {formatTimecode(Math.min(trim()[1], i().durationMs)).main}
+                      <Show when={cutWordsMs() > 0}> · {formatTimecode(cutWordsMs()).main} of words cut</Show> · about {formatTimecode(kept()).main} before the steps
+                    </small>
+                  </div>
+
+                  <Card title="Preset">
+                    <div class="preset-row" role="radiogroup" aria-label="Preset">
+                      <For each={PRESET_INFO}>
+                        {(pr) => (
+                          <button
+                            type="button"
+                            role="radio"
+                            class="preset"
+                            classList={{ on: preset() === pr.id }}
+                            aria-checked={preset() === pr.id}
+                            title={pr.about}
+                            onClick={() => {
+                              props.setMany(applyPreset(pr.id));
+                              if (needsWords({ ...p(), ...applyPreset(pr.id) })) props.needModel(true);
+                            }}
+                          >
+                            <b>{pr.label}</b>
+                            <small>{pr.about}</small>
+                          </button>
+                        )}
+                      </For>
+                    </div>
+                    <Show when={!preset()}>
+                      <small class="note">Custom: you changed the steps below.</small>
+                    </Show>
+                  </Card>
+
+                  <Card title="Steps">
+                    <div class="step-chips">
+                      <For each={QUICK}>
+                        {(q) => (
+                          <button
+                            type="button"
+                            class="step-chip"
+                            classList={{ on: !!stepOn(q.key) }}
+                            aria-pressed={!!stepOn(q.key)}
+                            title={q.title}
+                            disabled={(q.words && !props.model.supported) || (q.key !== "removeSilences" && q.key !== "autoZoom" && q.key !== "introOutro" && !i().audio)}
+                            onClick={() => toggleStep(q.key, !stepOn(q.key))}
+                          >
+                            <Dynamic component={q.icon} />
+                            {q.label}
+                          </button>
+                        )}
+                      </For>
+                    </div>
+                    <Show when={needsWords(p()) && props.modelNote && !props.model.ready}>
+                      <small class="note">{props.modelNote}</small>
+                    </Show>
+                    <Show when={!i().audio}>
+                      <small class="note">This recording has no sound, so the steps that use your words are off.</small>
+                    </Show>
+                    <div class="row-actions">
+                      <button type="button" class="text-btn" aria-expanded={more() === "steps"} onClick={() => setMore(more() === "steps" ? null : "steps")}>
+                        {more() === "steps" ? "Fewer settings" : "Step settings"}
+                      </button>
+                      <button type="button" class="text-btn" aria-expanded={more() === "intro"} onClick={() => setMore(more() === "intro" ? null : "intro")}>
+                        {more() === "intro" ? "Hide intro & outro" : "Intro & outro"}
+                      </button>
+                    </div>
+                  </Card>
+                  <Show when={more() === "steps"}>
+                    <Card>{props.stepsPanel()}</Card>
+                  </Show>
+                  <Show when={more() === "intro"}>{props.introPanel()}</Show>
+
+                  <Card title="Words">
+                    <Show
+                      when={words()}
+                      fallback={
+                        <div class="words-empty">
+                          <small class="note">
+                            {!i().audio
+                              ? "This recording has no sound."
+                              : hearing()
+                                ? `Listening… ${hearing()!.percent}%`
+                                : "See what you said and click words to cut them from the video."}
+                          </small>
+                          <Show when={i().audio && !hearing()}>
+                            <button type="button" class="btn" disabled={!props.model.supported || (props.model.downloading && !props.model.ready)} onClick={() => void hear()}>
+                              {props.model.ready ? "Show the words" : props.model.downloading ? "Getting the speech model…" : "Get the speech model"}
+                            </button>
+                          </Show>
+                        </div>
+                      }
+                    >
+                      {(w) => (
+                        <>
+                          <small class="note">Click a word to cut it, Shift+click to cut everything up to it, or click the time to cut a whole sentence. Click again to keep it.</small>
+                          <div class="transcript">
+                            <For each={w()}>
+                              {(sentence, si) => (
+                                <p class="sentence">
+                                  <button type="button" class="sentence-time" title="Cut or keep the whole sentence" onClick={() => strikeSentence(si())}>
+                                    {formatTimecode(sentence[0]?.[0] ?? 0).main}
+                                  </button>
+                                  <For each={sentence}>
+                                    {(word, wi) => (
+                                      <>
+                                        {" "}
+                                        <button
+                                          type="button"
+                                          class="word"
+                                          classList={{ struck: struck().has(`${si()}:${wi()}`) }}
+                                          onClick={(e) => {
+                                            strike(si(), wi(), e.shiftKey);
+                                            setAt(word[0]);
+                                          }}
+                                        >
+                                          {word[2]}
+                                        </button>
+                                      </>
+                                    )}
+                                  </For>
+                                </p>
+                              )}
+                            </For>
+                          </div>
+                          <Show when={struck().size}>
+                            <div class="row-actions">
+                              <small class="note">{struck().size} words cut</small>
+                              <button type="button" class="text-btn" onClick={() => setStruck(new Set<string>())}>
+                                Keep all words
+                              </button>
+                            </div>
+                          </Show>
+                        </>
+                      )}
+                    </Show>
+                  </Card>
+
+                  <Card title="Music">
+                    <Line icon={<IconMusic />} label="Background music" hint="Plays under the whole video and gets quieter while you speak.">
+                      <span class="row-actions">
+                        <button type="button" class="btn" title={p().studioMusic || undefined} onClick={() => void pickStudioMusic()}>
+                          {p().studioMusic ? fileName(p().studioMusic) : "Pick music"}
+                        </button>
+                        <Show when={p().studioMusic}>
+                          <button type="button" class="icon-btn" title="Remove the music" aria-label="Remove the music" onClick={() => props.save("studioMusic", "")}>
+                            <IconX />
+                          </button>
+                        </Show>
+                      </span>
+                    </Line>
+                    <Show when={p().studioMusic}>
+                      <Line label="Volume" stack>
+                        <input
+                          type="range"
+                          min={0}
+                          max={100}
+                          step={5}
+                          aria-label="Music volume"
+                          value={p().studioMusicVolume}
+                          onChange={(e) => props.save("studioMusicVolume", Number(e.currentTarget.value))}
+                        />
+                      </Line>
+                    </Show>
+                  </Card>
+
+                  <Card title="Thumbnail">
+                    <Line label="Title on it" stack>
+                      <input
+                        type="text"
+                        class="text-input"
+                        maxLength={80}
+                        placeholder="How to…"
+                        aria-label="Thumbnail title"
+                        value={thumbTitle()}
+                        onInput={(e) => setThumbTitle(e.currentTarget.value)}
+                      />
+                    </Line>
+                    <small class="note">Uses the picture at {formatTimecode(at()).main}. Move the slider above to pick another.</small>
+                    <Show when={thumb()}>
+                      <img class="thumb-preview" src={thumb()!} alt="Thumbnail preview" />
+                    </Show>
+                    <div class="row-actions">
+                      <button type="button" class="btn" disabled={thumbBusy()} onClick={() => void makeThumb(false)}>
+                        Preview
+                      </button>
+                      <button type="button" class="btn" disabled={thumbBusy()} onClick={() => void makeThumb(true)}>
+                        Save thumbnail
+                      </button>
+                    </div>
+                  </Card>
+
+                  <Card title="Export">
+                    <Choice label="Video to make" value={p().studioExport} options={EXPORT_CHOICES} onChange={(v) => props.save("studioExport", v)} />
+                    <ToggleRow
+                      label="Make it right after recording"
+                      note="Each new recording becomes a video with these steps as soon as you stop. The recording is kept as it is."
+                      checked={p().editAfterRecording}
+                      onChange={(v) => props.save("editAfterRecording", v)}
+                    />
+                  </Card>
+
+                  <div class="studio-make">
+                    <Show
+                      when={running()}
+                      fallback={
+                        <>
+                          <button type="button" class="btn primary make-btn" disabled={starting() || (waitsForModel() && !props.model.supported)} onClick={() => void make()}>
+                            <IconSparkle />
+                            Make the video
+                          </button>
+                          <Show when={waitsForModel()}>
+                            <small class="note">{props.model.downloading ? "Waiting for the speech model to download." : "The speech model downloads first."}</small>
+                          </Show>
+                        </>
+                      }
+                    >
+                      {(r) => (
+                        <div class="edit-progress" role="status">
+                          <div class="edit-line">
+                            <button type="button" class="edit-open" title="Show the steps" onClick={() => props.openEdit(path())}>
+                              <small class="note">
+                                {r().label}… {r().percent}%<Show when={timeLeft(r().secondsLeft)}> · {timeLeft(r().secondsLeft)}</Show>
+                              </small>
+                            </button>
+                            <button type="button" class="text-btn" onClick={() => props.stopEdit(path())}>
+                              Stop
+                            </button>
+                          </div>
+                          <div class="edit-bar">
+                            <span style={{ width: `${r().percent}%` }} />
+                          </div>
+                        </div>
+                      )}
+                    </Show>
+                    <Show when={edit()}>{(e) => ("done" in e() ? props.editResult(e() as { result: Edited | null; error: string | null }) : null)}</Show>
+                  </div>
+
+                  <Show when={i().made.length}>
+                    <Card title="Made from this recording">
+                      <ul class="made-list">
+                        <For each={i().made}>
+                          {(m) => (
+                            <li>
+                              <span class="made-name" title={m.name}>
+                                <b>{MADE_NAMES[m.kind]}</b>
+                                <small class="note">
+                                  {formatDate(m.modified)} · {formatBytes(m.sizeBytes)}
+                                </small>
+                              </span>
+                              <button type="button" class="icon-btn" title="Open" aria-label={`Open ${m.name}`} onClick={() => api.openPath(m.path).catch((e) => props.onError(e.message))}>
+                                <IconPlay />
+                              </button>
+                              <button type="button" class="icon-btn" title="Show in folder" aria-label={`Show ${m.name} in its folder`} onClick={() => api.revealPath(m.path).catch((e) => props.onError(e.message))}>
+                                <IconFolder />
+                              </button>
+                            </li>
+                          )}
+                        </For>
+                      </ul>
+                    </Card>
+                  </Show>
+                </>
+              )}
+            </Show>
+          </div>
+        )}
+      </Show>
+    </section>
+  );
+}
+
 /* ---------- app ---------- */
 
 export default function App() {
@@ -1078,7 +1637,16 @@ export default function App() {
     advise(before);
   };
 
-  const [view, setView] = createSignal<"main" | "settings" | "library">("main");
+  const setMany = (changes: Partial<Prefs>) => {
+    const before = { ...prefs };
+    setPrefs(changes);
+    store();
+    advise(before);
+  };
+
+  const [view, setView] = createSignal<"main" | "settings" | "library" | "studio">("main");
+  /** A recording to open in Studio. */
+  const [studioOpen, setStudioOpen] = createSignal<string | null>(null);
   const [info, setInfo] = createSignal<AppInfo | null>(null);
   const [sources, setSources] = createSignal<Sources>({ monitors: [], windows: [] });
   const [selected, setSelected] = createSignal<SourceSel | null>(null);
@@ -1496,10 +2064,7 @@ export default function App() {
   async function resetAll() {
     const ok = await ask({
       title: "Reset all settings?",
-      body:
-        prefs.experience === "normal"
-          ? "Every setting goes back to its recommended value, including shortcuts, formats and save folders. Your recordings are kept."
-          : `Every setting goes back to its recommended value for ${prefs.experience === "wizard" ? "Wizard" : "Artisan"} mode, with the useful helpers on, including shortcuts, formats and save folders. Your recordings are kept.`,
+      body: "Every setting goes back to its recommended value, including shortcuts, formats, save folders and the Studio steps. Your recordings are kept.",
       ok: "Reset",
       danger: true,
     });
@@ -1511,7 +2076,6 @@ export default function App() {
     setShortcutErr({});
     void applyShortcuts();
     void api.setExcludeFromCapture(prefs.hideSelf).catch(() => false);
-    needModel(inUse(prefs).subtitles || inUse(prefs).cutFillers || inUse(prefs).autoChapters || inUse(prefs).autoShorts || inUse(prefs).youtubeText || inUse(prefs).subtitleFiles);
   }
 
   /** Saves a new shortcut; returns why it can't be used, if so. */
@@ -1605,13 +2169,7 @@ export default function App() {
   });
 
   // Camera background blur is read by the camera thread.
-  createEffect(() => void api.setCameraBackground(inUse(prefs).cameraBackground).catch(() => {}));
-
-  /** Switches Normal / Artisan / Wizard; a tab the mode hides gives way to the first one. */
-  function pickExperience(e: Experience) {
-    save("experience", e);
-    if (!tabsFor(e).includes(settingsTab())) setSettingsTab(SETTINGS_TABS[0]);
-  }
+  createEffect(() => void api.setCameraBackground(prefs.cameraBackground).catch(() => {}));
 
   let pollTimer: number | undefined;
   function startPolling() {
@@ -1745,6 +2303,26 @@ export default function App() {
     }
   }
 
+  /** Studio makes the video of a recording that just stopped (Make it right after recording). */
+  async function makeAfterRecording(path: string) {
+    if (needsWords(prefs) && !model().ready) {
+      needModel(true);
+      setEdits(path, { done: true, result: null, error: "The speech model isn't ready yet, so the video wasn't made. Open it in Studio once the model is downloaded." });
+      return;
+    }
+    setEdits(path, { label: "Waiting to edit", percent: 0 });
+    try {
+      await api.studioMake(path, effectsOf(prefs), studioPlan(prefs, [0, 0], null, new Set()));
+    } catch (e) {
+      setEdits(path, { done: true, result: null, error: (e as Error).message });
+    }
+  }
+
+  function openStudio(path: string | null) {
+    setStudioOpen(path);
+    setView("studio");
+  }
+
   async function stopRecording(reason?: string | null) {
     if (phase() === "stopping") return;
     stopPolling();
@@ -1752,7 +2330,7 @@ export default function App() {
     try {
       const done = await api.stop();
       setLast({ kind: "take", take: done });
-      if (done.editing && !edits[done.path]) setEdits(done.path, { label: "Waiting to edit", percent: 0 });
+      if (editsAfterRecording(prefs) && done.width > 0 && done.parts.length <= 1) void makeAfterRecording(done.path);
       if (done.gpu_failed) save("gpuBad", true);
       const msg = reason ?? done.warning;
       if (msg) setNotice(msg);
@@ -1977,7 +2555,7 @@ export default function App() {
       const { path, result, error } = e.payload;
       setEdits(path, { done: true, result, error });
       const l = last();
-      if (l?.kind === "take" && l.take.path === path && result?.edited) {
+      if (l?.kind === "take" && l.take.path === path && result?.edited && result.path === path) {
         setLast({ kind: "take", take: { ...l.take, size_bytes: result.sizeBytes, duration_ms: result.durationMs } });
       }
     });
@@ -2097,8 +2675,507 @@ export default function App() {
     }
   };
 
+  /** What an editing made, with its buttons (copy the title, play the Shorts…). */
+  const editResultView = (done: { result: Edited | null; error: string | null }) => (
+                  <div class="edit-result" role="status">
+                    <Show when={done.error}>
+                      <small class="note bad">{done.error}</small>
+                    </Show>
+                    <Show when={done.result}>
+                      {(r) => (
+                        <>
+                          <small class="note">{editSummary(r())}</small>
+                          <For each={r().warnings}>{(w) => <small class="note bad">{w}</small>}</For>
+                          <div class="row-actions">
+                            <Show when={r().chapters}>
+                              <button type="button" class="btn" onClick={() => void copyChapters(r().chapters!)}>
+                                Copy chapters
+                              </button>
+                            </Show>
+                            <Show when={r().shortPath}>
+                              <button type="button" class="btn" onClick={() => api.openPath(r().shortPath!).catch((e) => setError(e.message))}>
+                                <IconPlay />
+                                Play the Short
+                              </button>
+                            </Show>
+                            <For each={r().shortPaths ?? []}>
+                              {(path, i) => (
+                                <button type="button" class="btn" onClick={() => api.openPath(path).catch((e) => setError(e.message))}>
+                                  <IconPlay />
+                                  {(r().shortPaths?.length ?? 0) > 1 ? `Short ${i() + 1}` : "Play the Short"}
+                                </button>
+                              )}
+                            </For>
+                            <Show when={r().youtube}>
+                              {(yt) => (
+                                <>
+                                  <button type="button" class="btn" onClick={() => void copyText(yt().title, "Title copied.", "the title")}>
+                                    Copy title
+                                  </button>
+                                  <button type="button" class="btn" onClick={() => void copyText(yt().description, "Description copied. The chapters are in it.", "the description")}>
+                                    Copy description
+                                  </button>
+                                  <Show when={yt().tags.length}>
+                                    <button type="button" class="btn" onClick={() => void copyText(yt().tags.join(", "), "Tags copied.", "the tags")}>
+                                      Copy tags
+                                    </button>
+                                  </Show>
+                                </>
+                              )}
+                            </Show>
+                          </div>
+                        </>
+                      )}
+                    </Show>
+                  </div>
+  );
+
+  /** The Studio steps, one switch each (with their own settings). */
+  const stepsPanel = () => (
+    <>
+              <ToggleRow
+                icon={<IconZoom />}
+                label="Auto zoom"
+                note="Zooms in when you type for a while or click several times in one place, only as much as keeps it all in view, and follows the mouse. Single clicks and quick navigation don't zoom, and zooms stay a few seconds apart."
+                checked={prefs.autoZoom}
+                onChange={(v) => save("autoZoom", v)}
+              />
+              <Show when={prefs.autoZoom}>
+                <Line label="Zoom level" stack>
+                  <ZoomSlider value={prefs.zoomLevel} onChange={(v) => save("zoomLevel", v)} />
+                </Line>
+                <Show when={prefs.zoomLevel >= ZOOM_MAX}>
+                  <p class="zoom-warn" role="note">
+                    3× shows a small part of the screen: the picture gets softer, the mouse leaves the view more often and viewers lose where they are. Keep it for tiny details, like small text on a 4K screen, a narrow form field or a few lines of code.
+                  </p>
+                </Show>
+              </Show>
+              <ToggleRow
+                icon={<IconScissors />}
+                label="Remove silences"
+                note="Cuts pauses of 1.5 seconds or more where you neither speak nor move the mouse, with a short fade at each cut."
+                checked={prefs.removeSilences}
+                onChange={(v) => save("removeSilences", v)}
+              />
+              <ToggleRow
+                icon={<IconCaptions />}
+                label="Subtitles"
+                note="Subtitles from your voice, written into the video."
+                status={modelNote()}
+                checked={prefs.subtitles}
+                disabled={!model().supported}
+                onChange={setSubtitles}
+              />
+              <Show when={prefs.subtitles && model().supported}>
+                <Line label="Language" stack>
+                  <label class="select">
+                    <select
+                      aria-label="Language you speak"
+                      value={prefs.subtitleLanguage}
+                      onChange={(e) => save("subtitleLanguage", e.currentTarget.value as SubtitleLanguage)}
+                    >
+                      <For each={[...SUBTITLE_LANGUAGES]}>{([code, name]) => <option value={code}>{name}</option>}</For>
+                    </select>
+                  </label>
+                </Line>
+                <Show when={true}>
+                  <Line label="Subtitles in" hint="Translated subtitles are written in English, from any language spoken. It takes a little longer." stack>
+                    <label class="select">
+                      <select
+                        aria-label="Language of the subtitles"
+                        value={prefs.subtitleTarget}
+                        onChange={(e) => save("subtitleTarget", e.currentTarget.value === "en" ? "en" : "")}
+                      >
+                        <option value="">The language spoken</option>
+                        <option value="en">English (translated)</option>
+                      </select>
+                    </label>
+                  </Line>
+                </Show>
+                <Line
+                  label="Custom words"
+                  hint={'Names and terms to spell right, one per line or separated by commas. To fix a word that keeps coming out wrong, write what you hear, "=", then the right spelling: "camera hosting = KmerHosting".'}
+                  stack
+                >
+                  <textarea
+                    class="text-input words-input"
+                    rows={3}
+                    maxLength={SUBTITLE_WORDS_MAX}
+                    placeholder={"KmerHosting, Supabase\ncamera hosting = KmerHosting"}
+                    aria-label="Custom words"
+                    spellcheck={false}
+                    value={prefs.subtitleWords}
+                    onChange={(e) => save("subtitleWords", e.currentTarget.value.slice(0, SUBTITLE_WORDS_MAX))}
+                  />
+                </Line>
+                <Show when={model().downloading || (!model().ready && model().error)}>
+                  <Show
+                    when={model().downloading}
+                    fallback={
+                      <button type="button" class="btn line-btn" onClick={() => void downloadModel()}>
+                        <IconDownload />
+                        Try again
+                      </button>
+                    }
+                  >
+                    <button type="button" class="btn line-btn" onClick={() => api.cancelModelDownload().catch(() => {})}>
+                      Stop download
+                    </button>
+                  </Show>
+                </Show>
+              </Show>
+              <Show when={true}>
+                <ToggleRow
+                  icon={<IconScissors />}
+                  label="Cut filler words"
+                  note={'Cuts the "um"s and "uh"s, and a word said twice in a row. Works best with the language you speak set under Subtitles.'}
+                  status={!prefs.subtitles && (prefs.cutFillers || prefs.autoChapters) ? modelNote() : null}
+                  checked={prefs.cutFillers}
+                  disabled={!model().supported}
+                  onChange={(v) => {
+                    save("cutFillers", v);
+                    needModel(v);
+                  }}
+                />
+                <ToggleRow
+                  icon={<IconFlag />}
+                  label="Chapters by themselves"
+                  note="A chapter list for YouTube, found where the subject changes and named by how each part starts. Your chapter marks, if any, set where they start."
+                  checked={prefs.autoChapters}
+                  disabled={!model().supported}
+                  onChange={(v) => {
+                    save("autoChapters", v);
+                    needModel(v);
+                  }}
+                />
+                <ToggleRow
+                  icon={<IconSparkle />}
+                  label="Best moments as Shorts"
+                  note="Picks the 2 or 3 best moments from what you said and saves each as a vertical Short: your camera on top, big subtitles, and your screen below, following what you do."
+                  status={!prefs.subtitles && prefs.autoShorts ? modelNote() : null}
+                  checked={prefs.autoShorts}
+                  disabled={!model().supported}
+                  onChange={(v) => {
+                    save("autoShorts", v);
+                    needModel(v);
+                  }}
+                />
+                <ToggleRow
+                  icon={<IconNotes />}
+                  label="YouTube title, description and tags"
+                  note="Written from what you said, saved in a text file next to the video, ready to copy. Done on this PC, nothing is sent anywhere."
+                  status={!prefs.subtitles && prefs.youtubeText ? modelNote() : null}
+                  checked={prefs.youtubeText}
+                  disabled={!model().supported}
+                  onChange={(v) => {
+                    save("youtubeText", v);
+                    needModel(v);
+                  }}
+                />
+                <ToggleRow
+                  icon={<IconCaptions />}
+                  label="Subtitle files"
+                  note="Saves .srt files next to the video, for YouTube or a player. Works with the subtitles in the video on or off."
+                  status={prefs.subtitleFiles && !prefs.subtitleFileSpoken && !prefs.subtitleFileEnglish ? "Pick at least one language." : !prefs.subtitles && prefs.subtitleFiles ? modelNote() : null}
+                  checked={prefs.subtitleFiles}
+                  disabled={!model().supported}
+                  onChange={(v) => {
+                    save("subtitleFiles", v);
+                    needModel(v);
+                  }}
+                />
+                <Show when={prefs.subtitleFiles}>
+                  <div class="line-extra">
+                    <label class="lang-check">
+                      <input type="checkbox" checked={prefs.subtitleFileSpoken} onChange={(e) => save("subtitleFileSpoken", e.currentTarget.checked)} />
+                      <span>{spokenName()}</span>
+                    </label>
+                    <label class="lang-check">
+                      <input type="checkbox" checked={prefs.subtitleFileEnglish} onChange={(e) => save("subtitleFileEnglish", e.currentTarget.checked)} />
+                      <span>English{prefs.subtitleLanguage === "en" ? "" : " (translated)"}</span>
+                    </label>
+                  </div>
+                </Show>
+              </Show>
+    </>
+  );
+
+  /** The intro and outro cards with their preview. */
+  const introPanel = () => (
+    <>
+            <div class="card-preview">
+              <Show when={cardPicture()} fallback={<div class="card-preview-empty">Add a title, a name or a logo to see the intro.</div>}>
+                <img src={cardPicture()!} alt={`Preview of the ${cardShown()}`} />
+              </Show>
+              <Choice
+                label="Card shown"
+                value={cardShown()}
+                options={[
+                  { value: "intro", label: "Intro" },
+                  { value: "outro", label: "Outro" },
+                ]}
+                onChange={setCardShown}
+              />
+            </div>
+            <Card title="Intro">
+              <ToggleRow
+                icon={<IconFilm />}
+                label="Intro"
+                note="A few seconds before the video with its title, your name and your logo."
+                status={prefs.intro && !prefs.introTitle.trim() && !prefs.introName.trim() && !prefs.introLogo ? "Add a title, a name or a logo." : null}
+                checked={prefs.intro}
+                onChange={(v) => {
+                  save("intro", v);
+                  setCardShown("intro");
+                }}
+              />
+              <Line label="Title" stack>
+                <input
+                  class="text-input"
+                  type="text"
+                  maxLength={80}
+                  placeholder="The video's title (optional)"
+                  aria-label="Title shown in the intro"
+                  value={prefs.introTitle}
+                  onInput={(e) => save("introTitle", e.currentTarget.value.slice(0, 80))}
+                  onFocus={() => setCardShown("intro")}
+                />
+              </Line>
+              <Line label="Length" status={`${(prefs.introMs / 1000).toFixed(1)} s`}>
+                <input
+                  type="range"
+                  aria-label="Intro length"
+                  min={INTRO_MS.min}
+                  max={INTRO_MS.max}
+                  step={500}
+                  value={prefs.introMs}
+                  onInput={(e) => save("introMs", Number(e.currentTarget.value))}
+                />
+              </Line>
+            </Card>
+            <Card title="Outro">
+              <ToggleRow
+                icon={<IconFilm />}
+                label="Outro"
+                note="A card after your last word, while the picture fades out."
+                checked={prefs.outro}
+                onChange={(v) => {
+                  save("outro", v);
+                  setCardShown("outro");
+                }}
+              />
+              <Line label="Text" stack>
+                <input
+                  class="text-input"
+                  type="text"
+                  maxLength={60}
+                  placeholder="Thanks for watching"
+                  aria-label="Text shown in the outro"
+                  value={prefs.outroText}
+                  onInput={(e) => save("outroText", e.currentTarget.value.slice(0, 60))}
+                  onFocus={() => setCardShown("outro")}
+                />
+              </Line>
+              <Line label="Length" status={prefs.endScreen ? `${END_SCREEN_MS / 1000} s for the end screen` : `${(prefs.outroMs / 1000).toFixed(1)} s`}>
+                <input
+                  type="range"
+                  aria-label="Outro length"
+                  min={OUTRO_MS.min}
+                  max={OUTRO_MS.max}
+                  step={500}
+                  disabled={prefs.endScreen}
+                  value={prefs.outroMs}
+                  onInput={(e) => save("outroMs", Number(e.currentTarget.value))}
+                />
+              </Line>
+              <ToggleRow
+                label="Subscribe button"
+                note="A red Subscribe button under the text."
+                checked={prefs.subscribe}
+                onChange={(v) => {
+                  save("subscribe", v);
+                  setCardShown("outro");
+                }}
+              />
+              <ToggleRow
+                label="Room for YouTube end screen"
+                note="Makes the outro 20 s and keeps the text on the left, so the videos and the Subscribe button you add in YouTube Studio fit on the right."
+                checked={prefs.endScreen}
+                onChange={(v) => {
+                  save("endScreen", v);
+                  setCardShown("outro");
+                }}
+              />
+            </Card>
+            <Card title="You">
+              <Line label="Name" stack>
+                <input
+                  class="text-input"
+                  type="text"
+                  maxLength={60}
+                  placeholder="Your name or channel"
+                  aria-label="Name shown on the cards"
+                  value={prefs.introName}
+                  onInput={(e) => save("introName", e.currentTarget.value.slice(0, 60))}
+                />
+              </Line>
+              <Line label="Logo">
+                <div class="row-actions">
+                  <button type="button" class="btn" title={prefs.introLogo || undefined} onClick={() => void pickLogo()}>
+                    {prefs.introLogo ? fileName(prefs.introLogo) : "Pick a logo"}
+                  </button>
+                  <Show when={prefs.introLogo}>
+                    <button type="button" class="icon-btn" title="Remove the logo" aria-label="Remove the logo" onClick={() => save("introLogo", "")}>
+                      <IconX />
+                    </button>
+                  </Show>
+                </div>
+              </Line>
+              <Show when={prefs.introLogo}>
+                <Line label="Logo size">
+                  <Choice
+                    label="Logo size"
+                    value={prefs.logoSize}
+                    options={[
+                      { value: "small", label: "Small" },
+                      { value: "medium", label: "Medium" },
+                      { value: "large", label: "Large" },
+                    ]}
+                    onChange={(v) => save("logoSize", v)}
+                  />
+                </Line>
+                <Line label="Logo place">
+                  <Choice
+                    label="Logo place"
+                    value={prefs.logoPlace}
+                    options={[
+                      { value: "above", label: "Above" },
+                      { value: "left", label: "Left" },
+                    ]}
+                    onChange={(v) => save("logoPlace", v)}
+                  />
+                </Line>
+              </Show>
+            </Card>
+            <Card title="Style">
+              <Line icon={<IconPalette />} label="Look" hint="Video blurs your first and last picture behind the text.">
+                <Choice
+                  label="Look"
+                  value={prefs.cardLook}
+                  options={CARD_LOOKS.map((l) => ({ value: l, label: LOOK_NAMES[l] }))}
+                  onChange={(v: CardLook) => save("cardLook", v)}
+                />
+              </Line>
+              <Line label="Text comes in">
+                <label class="select">
+                  <select aria-label="How the text comes in" value={prefs.cardMotion} onChange={(e) => save("cardMotion", e.currentTarget.value as CardMotion)}>
+                    <For each={CARD_MOTIONS}>{(m) => <option value={m}>{MOTION_NAMES[m]}</option>}</For>
+                  </select>
+                </label>
+              </Line>
+              <Show when={prefs.cardLook !== "video"}>
+                <Line label="Background">
+                  <input
+                    class="color-input"
+                    type="color"
+                    aria-label="Background colour"
+                    value={prefs.cardColor}
+                    onInput={(e) => save("cardColor", hexColor(e.currentTarget.value, prefs.cardColor))}
+                  />
+                </Line>
+              </Show>
+              <Line label="Accent" hint="The bar and the name in Bold, the far end of Gradient.">
+                <input
+                  class="color-input"
+                  type="color"
+                  aria-label="Accent colour"
+                  value={prefs.cardAccent}
+                  onInput={(e) => save("cardAccent", hexColor(e.currentTarget.value, prefs.cardAccent))}
+                />
+              </Line>
+            </Card>
+            <Card title="Music">
+              <Line icon={<IconMusic />} label="Music" hint="Plays under the intro and the outro, fading in and out. Your voice is never under it.">
+                <div class="row-actions">
+                  <button type="button" class="btn" title={prefs.cardMusic || undefined} onClick={() => void pickMusic()}>
+                    {prefs.cardMusic ? fileName(prefs.cardMusic) : "Pick music"}
+                  </button>
+                  <Show when={prefs.cardMusic}>
+                    <button type="button" class="icon-btn" title="Remove the music" aria-label="Remove the music" onClick={() => save("cardMusic", "")}>
+                      <IconX />
+                    </button>
+                  </Show>
+                </div>
+              </Line>
+              <Show when={prefs.cardMusic}>
+                <Line label="Volume" status={`${prefs.musicVolume} %`}>
+                  <input
+                    type="range"
+                    aria-label="Music volume"
+                    min={0}
+                    max={100}
+                    step={5}
+                    value={prefs.musicVolume}
+                    onInput={(e) => save("musicVolume", Number(e.currentTarget.value))}
+                  />
+                </Line>
+              </Show>
+            </Card>
+            <small class="note">Added after you stop, like the other edits. Only music you have the rights to use is safe on YouTube.</small>
+              </>
+  );
+
   return (
     <div class="app" classList={{ rec: recording(), counting: phase() === "counting", starting: phase() === "starting" || phase() === "restarting", paused: paused() && phase() === "recording" }}>
+      <Show when={view() === "main" || view() === "studio"}>
+        <nav class="spaces" role="tablist" aria-label="Space">
+          <button type="button" role="tab" aria-selected={view() === "main"} classList={{ on: view() === "main" }} onClick={() => setView("main")}>
+            <IconScreen />
+            Record
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={view() === "studio"}
+            classList={{ on: view() === "studio" }}
+            disabled={phase() !== "idle"}
+            title={phase() !== "idle" ? "Available once the recording is over" : "Edit your recordings"}
+            onClick={() => openStudio(null)}
+          >
+            <IconSparkle />
+            Studio
+          </button>
+        </nav>
+      </Show>
+      <Show when={view() === "studio"}>
+        <Show when={error()}>
+          <div class="banner error" role="alert">
+            <span>{error()}</span>
+            <button type="button" class="x" aria-label="Dismiss" onClick={() => setError(null)}>
+              <IconX />
+            </button>
+          </div>
+        </Show>
+        <StudioView
+          prefs={prefs}
+          save={save}
+          setMany={setMany}
+          edits={edits}
+          model={model()}
+          modelNote={modelNote()}
+          needModel={needModel}
+          stepsPanel={stepsPanel}
+          introPanel={introPanel}
+          editResult={editResultView}
+          onStarted={(path) => setEdits(path, { label: "Waiting to edit", percent: 0 })}
+          openEdit={(path) => setEditOpen(path)}
+          stopEdit={(path) => void stopEditing(path)}
+          onError={(m) => setError(m)}
+          flash={flash}
+          open={studioOpen()}
+          onOpened={() => setStudioOpen(null)}
+        />
+      </Show>
       <Show when={view() === "main"}>
         <main class="main">
           <Show when={unsupported() && !audioOnly()}>
@@ -2325,6 +3402,11 @@ export default function App() {
                     })()}
                   </small>
                 </div>
+                <Show when={l().kind === "take" && !/\.(m4a|mp3|wav|flac|wma)$/i.test(lastPath(l())) && !editingNow(l())}>
+                  <button type="button" class="icon-btn" title="Edit in Studio" onClick={() => openStudio(lastPath(l()))}>
+                    <IconSparkle />
+                  </button>
+                </Show>
                 <button type="button" class="icon-btn" title={l().kind === "shot" ? "Open" : "Play"} onClick={() => api.openPath(lastPath(l())).catch((e) => setError(e.message))}>
                   <IconPlay />
                 </button>
@@ -2380,57 +3462,7 @@ export default function App() {
               const st = ed();
               return "done" in st ? (
                 <Show when={st.error || st.result}>
-                  <div class="edit-result" role="status">
-                    <Show when={st.error}>
-                      <small class="note bad">{st.error}</small>
-                    </Show>
-                    <Show when={st.result}>
-                      {(r) => (
-                        <>
-                          <small class="note">{editSummary(r())}</small>
-                          <For each={r().warnings}>{(w) => <small class="note bad">{w}</small>}</For>
-                          <div class="row-actions">
-                            <Show when={r().chapters}>
-                              <button type="button" class="btn" onClick={() => void copyChapters(r().chapters!)}>
-                                Copy chapters
-                              </button>
-                            </Show>
-                            <Show when={r().shortPath}>
-                              <button type="button" class="btn" onClick={() => api.openPath(r().shortPath!).catch((e) => setError(e.message))}>
-                                <IconPlay />
-                                Play the Short
-                              </button>
-                            </Show>
-                            <For each={r().shortPaths ?? []}>
-                              {(path, i) => (
-                                <button type="button" class="btn" onClick={() => api.openPath(path).catch((e) => setError(e.message))}>
-                                  <IconPlay />
-                                  {(r().shortPaths?.length ?? 0) > 1 ? `Short ${i() + 1}` : "Play the Short"}
-                                </button>
-                              )}
-                            </For>
-                            <Show when={r().youtube}>
-                              {(yt) => (
-                                <>
-                                  <button type="button" class="btn" onClick={() => void copyText(yt().title, "Title copied.", "the title")}>
-                                    Copy title
-                                  </button>
-                                  <button type="button" class="btn" onClick={() => void copyText(yt().description, "Description copied. The chapters are in it.", "the description")}>
-                                    Copy description
-                                  </button>
-                                  <Show when={yt().tags.length}>
-                                    <button type="button" class="btn" onClick={() => void copyText(yt().tags.join(", "), "Tags copied.", "the tags")}>
-                                      Copy tags
-                                    </button>
-                                  </Show>
-                                </>
-                              )}
-                            </Show>
-                          </div>
-                        </>
-                      )}
-                    </Show>
-                  </div>
+                  {editResultView(st)}
                 </Show>
               ) : null;
             }}
@@ -2618,7 +3650,6 @@ export default function App() {
               <IconBack />
             </button>
             <h1>Settings</h1>
-            <ModeMenu value={prefs.experience} kept={usesArtisan(prefs)} onChange={pickExperience} />
             <button
               type="button"
               class="icon-btn"
@@ -2630,7 +3661,7 @@ export default function App() {
               <IconRestart />
             </button>
           </header>
-          <SettingsTabs tabs={tabsFor(prefs.experience)} />
+          <SettingsTabs tabs={SETTINGS_TABS} />
 
           <Section title="Recording">
             <Card>
@@ -2822,7 +3853,7 @@ export default function App() {
                 />
               </Line>
             </Card>
-            <Show when={prefs.experience !== "normal"}>
+            <Show when={true}>
               <Card>
                 <Line
                   icon={<IconPerson />}
@@ -2847,7 +3878,7 @@ export default function App() {
 
           <Section title="Shortcuts">
             <Card>
-              <For each={SHORTCUT_KEYS.filter((k) => prefs.experience !== "normal" || !ARTISAN_SHORTCUTS.includes(k))}>
+              <For each={SHORTCUT_KEYS}>
                 {(key) => {
                   const action = ACTION_OF[key];
                   const off = () => activeShortcuts(prefs)[action] === null;
@@ -2974,405 +4005,6 @@ export default function App() {
                 </button>
               </Show>
             </Card>
-          </Section>
-
-          <Section title="Editing">
-            <Card title="After recording">
-              <ToggleRow
-                icon={<IconZoom />}
-                label="Auto zoom"
-                note="Zooms in when you type for a while or click several times in one place, only as much as keeps it all in view, and follows the mouse. Single clicks and quick navigation don't zoom, and zooms stay a few seconds apart."
-                checked={prefs.autoZoom}
-                onChange={(v) => save("autoZoom", v)}
-              />
-              <Show when={prefs.autoZoom}>
-                <Line label="Zoom level" stack>
-                  <ZoomSlider value={prefs.zoomLevel} onChange={(v) => save("zoomLevel", v)} />
-                </Line>
-                <Show when={prefs.zoomLevel >= ZOOM_MAX}>
-                  <p class="zoom-warn" role="note">
-                    3× shows a small part of the screen: the picture gets softer, the mouse leaves the view more often and viewers lose where they are. Keep it for tiny details, like small text on a 4K screen, a narrow form field or a few lines of code.
-                  </p>
-                </Show>
-              </Show>
-              <ToggleRow
-                icon={<IconScissors />}
-                label="Remove silences"
-                note="Cuts pauses of 1.5 seconds or more where you neither speak nor move the mouse, with a short fade at each cut."
-                checked={prefs.removeSilences}
-                onChange={(v) => save("removeSilences", v)}
-              />
-              <ToggleRow
-                icon={<IconCaptions />}
-                label="Subtitles"
-                note="Subtitles from your voice, written into the video."
-                status={modelNote()}
-                checked={prefs.subtitles}
-                disabled={!model().supported}
-                onChange={setSubtitles}
-              />
-              <Show when={prefs.subtitles && model().supported}>
-                <Line label="Language" stack>
-                  <label class="select">
-                    <select
-                      aria-label="Language you speak"
-                      value={prefs.subtitleLanguage}
-                      onChange={(e) => save("subtitleLanguage", e.currentTarget.value as SubtitleLanguage)}
-                    >
-                      <For each={[...SUBTITLE_LANGUAGES]}>{([code, name]) => <option value={code}>{name}</option>}</For>
-                    </select>
-                  </label>
-                </Line>
-                <Show when={prefs.experience === "wizard"}>
-                  <Line label="Subtitles in" hint="Translated subtitles are written in English, from any language spoken. It takes a little longer." stack>
-                    <label class="select">
-                      <select
-                        aria-label="Language of the subtitles"
-                        value={prefs.subtitleTarget}
-                        onChange={(e) => save("subtitleTarget", e.currentTarget.value === "en" ? "en" : "")}
-                      >
-                        <option value="">The language spoken</option>
-                        <option value="en">English (translated)</option>
-                      </select>
-                    </label>
-                  </Line>
-                </Show>
-                <Line
-                  label="Custom words"
-                  hint={'Names and terms to spell right, one per line or separated by commas. To fix a word that keeps coming out wrong, write what you hear, "=", then the right spelling: "camera hosting = KmerHosting".'}
-                  stack
-                >
-                  <textarea
-                    class="text-input words-input"
-                    rows={3}
-                    maxLength={SUBTITLE_WORDS_MAX}
-                    placeholder={"KmerHosting, Supabase\ncamera hosting = KmerHosting"}
-                    aria-label="Custom words"
-                    spellcheck={false}
-                    value={prefs.subtitleWords}
-                    onChange={(e) => save("subtitleWords", e.currentTarget.value.slice(0, SUBTITLE_WORDS_MAX))}
-                  />
-                </Line>
-                <Show when={model().downloading || (!model().ready && model().error)}>
-                  <Show
-                    when={model().downloading}
-                    fallback={
-                      <button type="button" class="btn line-btn" onClick={() => void downloadModel()}>
-                        <IconDownload />
-                        Try again
-                      </button>
-                    }
-                  >
-                    <button type="button" class="btn line-btn" onClick={() => api.cancelModelDownload().catch(() => {})}>
-                      Stop download
-                    </button>
-                  </Show>
-                </Show>
-              </Show>
-              <Show when={prefs.experience === "wizard"}>
-                <ToggleRow
-                  icon={<IconScissors />}
-                  label="Cut filler words"
-                  note={'Cuts the "um"s and "uh"s, and a word said twice in a row. Works best with the language you speak set under Subtitles.'}
-                  status={!prefs.subtitles && (prefs.cutFillers || prefs.autoChapters) ? modelNote() : null}
-                  checked={prefs.cutFillers}
-                  disabled={!model().supported}
-                  onChange={(v) => {
-                    save("cutFillers", v);
-                    needModel(v);
-                  }}
-                />
-                <ToggleRow
-                  icon={<IconFlag />}
-                  label="Chapters by themselves"
-                  note="A chapter list for YouTube, found where the subject changes and named by how each part starts. Your chapter marks, if any, set where they start."
-                  checked={prefs.autoChapters}
-                  disabled={!model().supported}
-                  onChange={(v) => {
-                    save("autoChapters", v);
-                    needModel(v);
-                  }}
-                />
-                <ToggleRow
-                  icon={<IconSparkle />}
-                  label="Best moments as Shorts"
-                  note="Picks the 2 or 3 best moments from what you said and saves each as a vertical Short: your camera on top, big subtitles, and your screen below, following what you do."
-                  status={!prefs.subtitles && prefs.autoShorts ? modelNote() : null}
-                  checked={prefs.autoShorts}
-                  disabled={!model().supported}
-                  onChange={(v) => {
-                    save("autoShorts", v);
-                    needModel(v);
-                  }}
-                />
-                <ToggleRow
-                  icon={<IconNotes />}
-                  label="YouTube title, description and tags"
-                  note="Written from what you said, saved in a text file next to the video, ready to copy. Done on this PC, nothing is sent anywhere."
-                  status={!prefs.subtitles && prefs.youtubeText ? modelNote() : null}
-                  checked={prefs.youtubeText}
-                  disabled={!model().supported}
-                  onChange={(v) => {
-                    save("youtubeText", v);
-                    needModel(v);
-                  }}
-                />
-                <ToggleRow
-                  icon={<IconCaptions />}
-                  label="Subtitle files"
-                  note="Saves .srt files next to the video, for YouTube or a player. Works with the subtitles in the video on or off."
-                  status={prefs.subtitleFiles && !prefs.subtitleFileSpoken && !prefs.subtitleFileEnglish ? "Pick at least one language." : !prefs.subtitles && prefs.subtitleFiles ? modelNote() : null}
-                  checked={prefs.subtitleFiles}
-                  disabled={!model().supported}
-                  onChange={(v) => {
-                    save("subtitleFiles", v);
-                    needModel(v);
-                  }}
-                />
-                <Show when={prefs.subtitleFiles}>
-                  <div class="line-extra">
-                    <label class="lang-check">
-                      <input type="checkbox" checked={prefs.subtitleFileSpoken} onChange={(e) => save("subtitleFileSpoken", e.currentTarget.checked)} />
-                      <span>{spokenName()}</span>
-                    </label>
-                    <label class="lang-check">
-                      <input type="checkbox" checked={prefs.subtitleFileEnglish} onChange={(e) => save("subtitleFileEnglish", e.currentTarget.checked)} />
-                      <span>English{prefs.subtitleLanguage === "en" ? "" : " (translated)"}</span>
-                    </label>
-                  </div>
-                </Show>
-              </Show>
-              <ToggleRow
-                icon={<IconPhone />}
-                label="Shorts copy"
-                note="Also saves a vertical 9:16 video for Shorts, Reels and TikTok that follows your mouse."
-                checked={prefs.shortExport}
-                onChange={(v) => save("shortExport", v)}
-              />
-            </Card>
-            <small class="note">Done after you stop. The original stays if anything fails.</small>
-          </Section>
-
-          <Section title="Intro & outro">
-            <div class="card-preview">
-              <Show when={cardPicture()} fallback={<div class="card-preview-empty">Add a title, a name or a logo to see the intro.</div>}>
-                <img src={cardPicture()!} alt={`Preview of the ${cardShown()}`} />
-              </Show>
-              <Choice
-                label="Card shown"
-                value={cardShown()}
-                options={[
-                  { value: "intro", label: "Intro" },
-                  { value: "outro", label: "Outro" },
-                ]}
-                onChange={setCardShown}
-              />
-            </div>
-            <Card title="Intro">
-              <ToggleRow
-                icon={<IconFilm />}
-                label="Intro"
-                note="A few seconds before the video with its title, your name and your logo."
-                status={prefs.intro && !prefs.introTitle.trim() && !prefs.introName.trim() && !prefs.introLogo ? "Add a title, a name or a logo." : null}
-                checked={prefs.intro}
-                onChange={(v) => {
-                  save("intro", v);
-                  setCardShown("intro");
-                }}
-              />
-              <Line label="Title" stack>
-                <input
-                  class="text-input"
-                  type="text"
-                  maxLength={80}
-                  placeholder="The video's title (optional)"
-                  aria-label="Title shown in the intro"
-                  value={prefs.introTitle}
-                  onInput={(e) => save("introTitle", e.currentTarget.value.slice(0, 80))}
-                  onFocus={() => setCardShown("intro")}
-                />
-              </Line>
-              <Line label="Length" status={`${(prefs.introMs / 1000).toFixed(1)} s`}>
-                <input
-                  type="range"
-                  aria-label="Intro length"
-                  min={INTRO_MS.min}
-                  max={INTRO_MS.max}
-                  step={500}
-                  value={prefs.introMs}
-                  onInput={(e) => save("introMs", Number(e.currentTarget.value))}
-                />
-              </Line>
-            </Card>
-            <Card title="Outro">
-              <ToggleRow
-                icon={<IconFilm />}
-                label="Outro"
-                note="A card after your last word, while the picture fades out."
-                checked={prefs.outro}
-                onChange={(v) => {
-                  save("outro", v);
-                  setCardShown("outro");
-                }}
-              />
-              <Line label="Text" stack>
-                <input
-                  class="text-input"
-                  type="text"
-                  maxLength={60}
-                  placeholder="Thanks for watching"
-                  aria-label="Text shown in the outro"
-                  value={prefs.outroText}
-                  onInput={(e) => save("outroText", e.currentTarget.value.slice(0, 60))}
-                  onFocus={() => setCardShown("outro")}
-                />
-              </Line>
-              <Line label="Length" status={prefs.endScreen ? `${END_SCREEN_MS / 1000} s for the end screen` : `${(prefs.outroMs / 1000).toFixed(1)} s`}>
-                <input
-                  type="range"
-                  aria-label="Outro length"
-                  min={OUTRO_MS.min}
-                  max={OUTRO_MS.max}
-                  step={500}
-                  disabled={prefs.endScreen}
-                  value={prefs.outroMs}
-                  onInput={(e) => save("outroMs", Number(e.currentTarget.value))}
-                />
-              </Line>
-              <ToggleRow
-                label="Subscribe button"
-                note="A red Subscribe button under the text."
-                checked={prefs.subscribe}
-                onChange={(v) => {
-                  save("subscribe", v);
-                  setCardShown("outro");
-                }}
-              />
-              <ToggleRow
-                label="Room for YouTube end screen"
-                note="Makes the outro 20 s and keeps the text on the left, so the videos and the Subscribe button you add in YouTube Studio fit on the right."
-                checked={prefs.endScreen}
-                onChange={(v) => {
-                  save("endScreen", v);
-                  setCardShown("outro");
-                }}
-              />
-            </Card>
-            <Card title="You">
-              <Line label="Name" stack>
-                <input
-                  class="text-input"
-                  type="text"
-                  maxLength={60}
-                  placeholder="Your name or channel"
-                  aria-label="Name shown on the cards"
-                  value={prefs.introName}
-                  onInput={(e) => save("introName", e.currentTarget.value.slice(0, 60))}
-                />
-              </Line>
-              <Line label="Logo">
-                <div class="row-actions">
-                  <button type="button" class="btn" title={prefs.introLogo || undefined} onClick={() => void pickLogo()}>
-                    {prefs.introLogo ? fileName(prefs.introLogo) : "Pick a logo"}
-                  </button>
-                  <Show when={prefs.introLogo}>
-                    <button type="button" class="icon-btn" title="Remove the logo" aria-label="Remove the logo" onClick={() => save("introLogo", "")}>
-                      <IconX />
-                    </button>
-                  </Show>
-                </div>
-              </Line>
-              <Show when={prefs.introLogo}>
-                <Line label="Logo size">
-                  <Choice
-                    label="Logo size"
-                    value={prefs.logoSize}
-                    options={[
-                      { value: "small", label: "Small" },
-                      { value: "medium", label: "Medium" },
-                      { value: "large", label: "Large" },
-                    ]}
-                    onChange={(v) => save("logoSize", v)}
-                  />
-                </Line>
-                <Line label="Logo place">
-                  <Choice
-                    label="Logo place"
-                    value={prefs.logoPlace}
-                    options={[
-                      { value: "above", label: "Above" },
-                      { value: "left", label: "Left" },
-                    ]}
-                    onChange={(v) => save("logoPlace", v)}
-                  />
-                </Line>
-              </Show>
-            </Card>
-            <Card title="Style">
-              <Line icon={<IconPalette />} label="Look" hint="Video blurs your first and last picture behind the text.">
-                <Choice
-                  label="Look"
-                  value={prefs.cardLook}
-                  options={CARD_LOOKS.map((l) => ({ value: l, label: LOOK_NAMES[l] }))}
-                  onChange={(v: CardLook) => save("cardLook", v)}
-                />
-              </Line>
-              <Line label="Text comes in">
-                <label class="select">
-                  <select aria-label="How the text comes in" value={prefs.cardMotion} onChange={(e) => save("cardMotion", e.currentTarget.value as CardMotion)}>
-                    <For each={CARD_MOTIONS}>{(m) => <option value={m}>{MOTION_NAMES[m]}</option>}</For>
-                  </select>
-                </label>
-              </Line>
-              <Show when={prefs.cardLook !== "video"}>
-                <Line label="Background">
-                  <input
-                    class="color-input"
-                    type="color"
-                    aria-label="Background colour"
-                    value={prefs.cardColor}
-                    onInput={(e) => save("cardColor", hexColor(e.currentTarget.value, prefs.cardColor))}
-                  />
-                </Line>
-              </Show>
-              <Line label="Accent" hint="The bar and the name in Bold, the far end of Gradient.">
-                <input
-                  class="color-input"
-                  type="color"
-                  aria-label="Accent colour"
-                  value={prefs.cardAccent}
-                  onInput={(e) => save("cardAccent", hexColor(e.currentTarget.value, prefs.cardAccent))}
-                />
-              </Line>
-            </Card>
-            <Card title="Music">
-              <Line icon={<IconMusic />} label="Music" hint="Plays under the intro and the outro, fading in and out. Your voice is never under it.">
-                <div class="row-actions">
-                  <button type="button" class="btn" title={prefs.cardMusic || undefined} onClick={() => void pickMusic()}>
-                    {prefs.cardMusic ? fileName(prefs.cardMusic) : "Pick music"}
-                  </button>
-                  <Show when={prefs.cardMusic}>
-                    <button type="button" class="icon-btn" title="Remove the music" aria-label="Remove the music" onClick={() => save("cardMusic", "")}>
-                      <IconX />
-                    </button>
-                  </Show>
-                </div>
-              </Line>
-              <Show when={prefs.cardMusic}>
-                <Line label="Volume" status={`${prefs.musicVolume} %`}>
-                  <input
-                    type="range"
-                    aria-label="Music volume"
-                    min={0}
-                    max={100}
-                    step={5}
-                    value={prefs.musicVolume}
-                    onInput={(e) => save("musicVolume", Number(e.currentTarget.value))}
-                  />
-                </Line>
-              </Show>
-            </Card>
-            <small class="note">Added after you stop, like the other edits. Only music you have the rights to use is safe on YouTube.</small>
           </Section>
 
           <Section title="Save to">
