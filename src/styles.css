@@ -1719,17 +1719,58 @@ html[data-keyboard] .source:has(select:focus) {
   font-weight: 500;
 }
 
-/* settings mode: Normal, Artisan, Wizard (soon) */
-.modes {
-  flex: none;
-  display: grid;
-  gap: 6px;
+/* settings mode: a small button next to Reset that opens Normal, Artisan, Wizard (soon) */
+.mode-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 28px;
+  padding: 0 4px 0 10px;
+  border-radius: 8px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ink-2);
+  background: var(--surface);
 }
-.modes .choice button:disabled {
+.mode-btn svg {
+  width: 16px;
+  height: 16px;
+}
+.mode-btn:hover,
+.mode-btn.open {
+  color: var(--ink);
+  background: var(--surface-2);
+}
+.mode-menu {
+  min-width: 236px;
+}
+.mode-menu .menu-title {
+  padding: 4px 10px 2px;
+  font-size: 11px;
   color: var(--ink-3);
-  cursor: default;
+}
+.mode-menu button {
+  height: auto;
+  padding: 7px 10px;
+}
+.mode-item {
+  display: grid;
+  gap: 1px;
+}
+.mode-item b {
+  font-weight: 600;
+  color: var(--ink);
+}
+.mode-item small {
+  font-size: 11.5px;
+  font-weight: 400;
+  color: var(--ink-3);
+}
+.mode-menu button:disabled .mode-item b {
+  color: var(--ink-3);
 }
 .soon {
+  margin-left: 4px;
   font-size: 10px;
   font-weight: 600;
   padding: 1px 5px;

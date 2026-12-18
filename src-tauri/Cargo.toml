@@ -1,6 +1,6 @@
 [package]
 name = "rekko"
-version = "0.14.0"
+version = "0.14.1"
 description = "Screen recorder for Windows 10/11"
 license = "AGPL-3.0-or-later"
 repository = "https://github.com/toscani-tenekeu/rekko"
