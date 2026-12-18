@@ -336,7 +336,7 @@ impl Live {
                 if !g.inside(p) {
                     return;
                 }
-                if self.effects.cursor_highlight {
+                if self.effects.click_ripples() {
                     s.ripples.push((at, p.0, p.1, right));
                     if s.ripples.len() > 16 {
                         s.ripples.remove(0);
@@ -399,7 +399,7 @@ impl Live {
         let now = Instant::now();
         let drawing = self.effects.drawing && !ink::INK.lock().strokes.is_empty();
         if self.effects.cursor_highlight && !ink::INK.lock().active {
-            if let Some(c) = s.cursor {
+            if let Some(c) = s.cursor.filter(|_| self.effects.cursor_circle()) {
                 out.cursor = place(c.0, c.1).map(|(x, y, k)| (x, y, unit * k.max(0.4)));
             }
             for r in &s.ripples {
@@ -470,11 +470,12 @@ impl Live {
                 canvas.mask(k.x, k.y, &k.data, k.w, k.h, red, 1.0);
             }
         }
+        let color = self.effects.cursor_rgb();
         for &(x, y, age, size, right) in &extras.ripples {
-            compose::draw_ripple(&mut canvas, x, y, age, size, right, m);
+            compose::draw_ripple(&mut canvas, x, y, age, size, right, color, m);
         }
         if let Some((x, y, size)) = extras.cursor {
-            compose::draw_halo(&mut canvas, x, y, size, m);
+            compose::draw_halo(&mut canvas, x, y, size, color, m);
         }
     }
 

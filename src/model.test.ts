@@ -579,3 +579,17 @@ test("time left reads plainly", () => {
   assert.equal(timeLeft(150), "about 3 min left");
   assert.equal(timeLeft(3 * 3600 + 25 * 60), "about 3 h 25 min left");
 });
+
+test("the cursor highlight keeps its style and colour", () => {
+  assert.equal(DEFAULT_PREFS.cursorStyle, "both");
+  assert.equal(DEFAULT_PREFS.cursorColor, "#ffd60a");
+  const p = normalizePrefs({ cursorHighlight: true, cursorStyle: "clicks", cursorColor: "#FF0080" });
+  assert.equal(p.cursorStyle, "clicks");
+  assert.equal(p.cursorColor, "#ff0080");
+  const bad = normalizePrefs({ cursorStyle: "spin", cursorColor: "red" });
+  assert.equal(bad.cursorStyle, "both");
+  assert.equal(bad.cursorColor, "#ffd60a");
+  const e = effectsOf(p);
+  assert.equal(e.cursorStyle, "clicks");
+  assert.equal(e.cursorColor, "#ff0080");
+});

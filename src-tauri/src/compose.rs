@@ -149,29 +149,44 @@ pub fn map_point(
     inside.then_some((fx, fy, s))
 }
 
-/// Halo colour of the highlighted cursor.
-const HALO: (u8, u8, u8) = (255, 214, 10);
+/// The usual halo colour of the highlighted cursor.
+pub const HALO: (u8, u8, u8) = (255, 214, 10);
+/// Right-click ripples, unless the chosen colour is close to it.
+const RIGHT_CLICK: (u8, u8, u8) = (90, 170, 255);
 /// How long a click ripple lasts.
 pub const RIPPLE_MS: u64 = 450;
 
-/// A soft yellow circle around the cursor at `x, y` (frame pixels); `size`
-/// is `unit` times any zoom.
-pub fn draw_halo(canvas: &mut Canvas, x: f32, y: f32, size: f32, m: Matrix) {
+/// A soft circle of `color` around the cursor at `x, y` (frame pixels);
+/// `size` is `unit` times any zoom.
+pub fn draw_halo(canvas: &mut Canvas, x: f32, y: f32, size: f32, color: (u8, u8, u8), m: Matrix) {
     let r = 26.0 * size;
-    let c = rgb(m, HALO);
+    let c = rgb(m, color);
     canvas.disc(x, y, r, c, 0.28);
     canvas.ring(x, y, r, (2.0 * size).max(1.0), c, 0.55);
 }
 
+/// The colour of a right-click ripple: blue, or yellow when `color` is
+/// already bluish, so the two clicks stay apart.
+pub fn right_click_color(color: (u8, u8, u8)) -> (u8, u8, u8) {
+    let d = |a: u8, b: u8| (a as i32 - b as i32).abs();
+    let near = d(color.0, RIGHT_CLICK.0) + d(color.1, RIGHT_CLICK.1) + d(color.2, RIGHT_CLICK.2) < 150;
+    if near {
+        HALO
+    } else {
+        RIGHT_CLICK
+    }
+}
+
 /// A ring that grows and fades where a click happened `age_ms` ago.
-pub fn draw_ripple(canvas: &mut Canvas, x: f32, y: f32, age_ms: u64, size: f32, right: bool, m: Matrix) {
+#[allow(clippy::too_many_arguments)]
+pub fn draw_ripple(canvas: &mut Canvas, x: f32, y: f32, age_ms: u64, size: f32, right: bool, color: (u8, u8, u8), m: Matrix) {
     if age_ms >= RIPPLE_MS {
         return;
     }
     let p = age_ms as f32 / RIPPLE_MS as f32;
     let grow = 1.0 - (1.0 - p) * (1.0 - p);
     let r = (10.0 + 34.0 * grow) * size;
-    let c = if right { rgb(m, (90, 170, 255)) } else { rgb(m, HALO) };
+    let c = rgb(m, if right { right_click_color(color) } else { color });
     canvas.ring(x, y, r, (3.5 * size).max(1.5), c, 0.9 * (1.0 - p));
 }
 
@@ -558,19 +573,26 @@ mod tests {
         let (w, h) = (200, 200);
         let mut out = frame(w, h, 16);
         let mut c = Canvas::new(&mut out, w, h).unwrap();
-        draw_halo(&mut c, 100.0, 100.0, 1.0, M);
+        draw_halo(&mut c, 100.0, 100.0, 1.0, HALO, M);
         assert!(out[100 * w + 100] > 16);
         assert_eq!(out[10 * w + 10], 16);
         let mut out = frame(w, h, 16);
         let mut c = Canvas::new(&mut out, w, h).unwrap();
-        draw_ripple(&mut c, 100.0, 100.0, 200, 1.0, false, M);
+        draw_ripple(&mut c, 100.0, 100.0, 200, 1.0, false, HALO, M);
         // The middle is untouched: it's a ring.
         assert_eq!(out[100 * w + 100], 16);
         assert!(out[..w * h].iter().any(|&v| v > 16));
         let mut out2 = frame(w, h, 16);
         let mut c = Canvas::new(&mut out2, w, h).unwrap();
-        draw_ripple(&mut c, 100.0, 100.0, RIPPLE_MS, 1.0, false, M);
+        draw_ripple(&mut c, 100.0, 100.0, RIPPLE_MS, 1.0, false, HALO, M);
         assert!(out2[..w * h].iter().all(|&v| v == 16));
+    }
+
+    #[test]
+    fn right_clicks_stay_apart_from_the_chosen_colour() {
+        assert_eq!(right_click_color(HALO), RIGHT_CLICK);
+        assert_eq!(right_click_color((255, 0, 128)), RIGHT_CLICK);
+        assert_eq!(right_click_color((80, 160, 240)), HALO);
     }
 
     #[test]
