@@ -4,6 +4,28 @@ All notable changes to Rekko are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [0.20.0] - 2026-12-18
+
+Download `Rekko_0.20.0_x64_Setup.exe` (installer) or `Rekko_0.20.0_x64_portable.zip` (unzip and
+run `Rekko.exe`, no installation). Windows 10 1903+ or Windows 11 (64-bit) with WebView2.
+
+### Changed
+- Studio is laid out like a video editor: your recordings on the left, the player in the
+  middle at a sensible size, the editing tabs on the right (Steps, Words, Music, Thumbnail,
+  Files) and a timeline along the bottom. No more long page to scroll.
+- "Make the video" and the export choice are always at the top right, with the progress and
+  Stop there while it works. When it's done, the Files tab opens with what was made.
+
+### Added
+- The player plays the recording in Studio, skipping the parts you cut, so you hear the new
+  video before you make it. Click a cut word to hear it again.
+- Timeline with pictures of the video, your sentences, the music and the parts cut. Click or
+  drag on it to move the playhead, drag the yellow handles to set the start and the end, and
+  zoom in with + and -.
+- Keys like other editors: Space plays and pauses, I sets the start, O sets the end, the
+  arrows move 1 second (5 with Shift), Home and End go to the start and the end.
+- The word being said is highlighted in the Words tab while it plays.
+
 ## [0.19.0] - 2026-12-18
 
 Download `Rekko_0.19.0_x64_Setup.exe` (installer) or `Rekko_0.19.0_x64_portable.zip` (unzip and

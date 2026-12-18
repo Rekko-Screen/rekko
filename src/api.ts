@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 
 export type MonitorInfo = {
   id: string;
@@ -361,6 +361,11 @@ export const api = {
   studioTranscript: (path: string, effects: Effects) => call<[number, number, string][][]>("studio_transcript", { path, effects }),
   /** A picture of the recording at `atMs`, `width` wide (JPEG data URL). */
   studioFrame: (path: string, atMs: number, width: number) => call<string>("studio_frame", { path, atMs: Math.max(0, Math.round(atMs)), width }),
+  /** The address Studio's player plays a recording from (MP4 only), or an error. */
+  studioPlayUrl: async (path: string) => {
+    await call<void>("studio_allow_play", { path });
+    return convertFileSrc(path);
+  },
   /** A 1280 × 720 thumbnail from the picture at `atMs`; saved next to the recording when `save`. */
   studioThumbnail: (path: string, atMs: number, title: string, accent: string, save: boolean) =>
     call<{ path: string; preview: string }>("studio_thumbnail", { path, atMs: Math.max(0, Math.round(atMs)), title, accent, save }),
