@@ -42,9 +42,10 @@ fn is_greeting(s: &Sentence) -> bool {
 }
 
 /// The copy for a video. `said` in output time, `chapters` its chapter
-/// list (output ms, name), `shorts` the sentences of each Short, `custom`
-/// the person's own words. None when nothing useful was said.
-pub fn write(said: &[Sentence], chapters: &[(u64, String)], shorts: &[Vec<Sentence>], custom: &[String]) -> Option<Copy> {
+/// list as YouTube reads it ("0:00 Intro" lines), `shorts` the sentences
+/// of each Short, `custom` the person's own words. None when nothing useful
+/// was said.
+pub fn write(said: &[Sentence], chapters: Option<&str>, shorts: &[Vec<Sentence>], custom: &[String]) -> Option<Copy> {
     let ss: Vec<Sentence> = said.iter().filter(|s| !s.words.is_empty()).cloned().collect();
     let words: usize = ss.iter().map(|s| s.words.len()).sum();
     if words < 8 {
@@ -64,7 +65,7 @@ pub fn write(said: &[Sentence], chapters: &[(u64, String)], shorts: &[Vec<Senten
     let title = match &announce {
         Some((_, (Kind::How, clause))) => fit(&format!("{how} {clause}"), TITLE_MAX),
         Some((_, (_, clause))) => fit(&capital(clause), TITLE_MAX),
-        None => name(&ss, custom, None, &language, TITLE_MAX)?,
+        None => name(&ss, custom, None, language, TITLE_MAX)?,
     };
 
     // The description: the announcing sentence, then the early sentences
@@ -121,9 +122,10 @@ pub fn write(said: &[Sentence], chapters: &[(u64, String)], shorts: &[Vec<Senten
     }
 
     let mut description = summary;
-    if chapters.len() >= 3 {
+    if let Some(list) = chapters.filter(|c| !c.trim().is_empty()) {
         description.push_str("\n\n");
-        description.push_str(&crate::smart_edit::chapter_text(chapters).unwrap_or_default());
+        description.push_str(list.trim_end());
+        description.push('\n');
     }
     let hashtags: Vec<String> = tags
         .iter()
@@ -138,7 +140,7 @@ pub fn write(said: &[Sentence], chapters: &[(u64, String)], shorts: &[Vec<Senten
     let shorts = shorts
         .iter()
         .enumerate()
-        .map(|(i, part)| name(part, custom, Some(&ss), &language, SHORT_TITLE_MAX).unwrap_or_else(|| format!("{title} ({})", i + 1)))
+        .map(|(i, part)| name(part, custom, Some(&ss), language, SHORT_TITLE_MAX).unwrap_or_else(|| format!("{title} ({})", i + 1)))
         .collect();
     Some(Copy { title, description, tags, shorts })
 }
@@ -160,7 +162,7 @@ mod tests {
 
     #[test]
     fn the_title_comes_from_what_is_announced() {
-        let c = write(&said(TALK), &[], &[], &[]).unwrap();
+        let c = write(&said(TALK), None, &[], &[]).unwrap();
         assert_eq!(c.title, "Comment installer WordPress sur un VPS");
         assert!(c.description.starts_with("Aujourd'hui je vais vous montrer comment installer WordPress sur un VPS."), "{}", c.description);
         assert!(!c.description.contains("Salut") && !c.description.contains("Merci"), "{}", c.description);
@@ -169,7 +171,7 @@ mod tests {
 
     #[test]
     fn tags_are_the_words_that_come_back_with_the_persons_own_first() {
-        let c = write(&said(TALK), &[], &[], &["KmerHosting".into()]).unwrap();
+        let c = write(&said(TALK), None, &[], &["KmerHosting".into()]).unwrap();
         assert_eq!(c.tags[0], "KmerHosting");
         assert!(c.tags.iter().any(|t| t.contains("WordPress")), "{:?}", c.tags);
         assert!(c.tags.iter().any(|t| t.contains("VPS")), "{:?}", c.tags);
@@ -181,9 +183,9 @@ mod tests {
     #[test]
     fn chapters_go_in_the_description_and_shorts_get_titles() {
         let ss = said(TALK);
-        let chapters = vec![(0, "Intro".to_string()), (65_000, "Installer Nginx".to_string()), (130_000, "La base MySQL".to_string())];
+        let list = crate::smart_edit::chapter_text(&[(0, "Intro".to_string()), (65_000, "Installer Nginx".to_string()), (130_000, "La base MySQL".to_string())]);
         let shorts = vec![ss[3..5].to_vec()];
-        let c = write(&ss, &chapters, &shorts, &[]).unwrap();
+        let c = write(&ss, list.as_deref(), &shorts, &[]).unwrap();
         assert!(c.description.contains("\n0:00 Intro\n1:05 Installer Nginx\n2:10 La base MySQL\n"), "{}", c.description);
         assert_eq!(c.shorts.len(), 1);
         assert!(!c.shorts[0].is_empty());
@@ -194,9 +196,9 @@ mod tests {
 
     #[test]
     fn english_and_no_announcement() {
-        let c = write(&said("We open the Docker dashboard. Docker shows every container. The Docker logs tell what failed."), &[], &[], &[]).unwrap();
+        let c = write(&said("We open the Docker dashboard. Docker shows every container. The Docker logs tell what failed."), None, &[], &[]).unwrap();
         assert!(c.title.contains("Docker"), "{}", c.title);
-        let none = write(&said("Okay. Yes."), &[], &[], &[]);
+        let none = write(&said("Okay. Yes."), None, &[], &[]);
         assert_eq!(none, None);
     }
 }

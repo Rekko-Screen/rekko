@@ -114,6 +114,93 @@ pub fn pick(said: &[Sentence], activity: &[u64], from: u64, to: u64, custom: &[S
         .collect()
 }
 
+/// How a moment's Short is laid out, in pixels of the Short (`sw × sh`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Stack {
+    /// Height of the band on top that holds the camera (0 without one).
+    pub band: usize,
+    /// The camera in the band: x, y, side.
+    pub camera: Option<(usize, usize, usize)>,
+    /// Where the screen goes: x, y, width, height.
+    pub screen: (usize, usize, usize, usize),
+    /// Size of the part of the recording shown there, width and height in
+    /// recording pixels (it follows what happens); the whole frame when still.
+    pub crop: (f32, f32),
+    /// The bottom edge of the subtitles and their size.
+    pub subtitle_bottom: f32,
+    pub subtitle_px: f32,
+    /// The whole screen, fitted to the width, on a blurred copy of itself.
+    pub still: bool,
+}
+
+const fn even(v: usize) -> usize {
+    v & !1
+}
+
+/// The layout of a Short of `sw × sh` made from a `w × h` recording of the
+/// screen. With a camera: the camera on top, big subtitles under it, the
+/// screen below. `still` when little happens on screen: then the whole
+/// screen shows, fitted to the width, instead of a part that follows the
+/// mouse. `px` the usual subtitle size of the Short.
+pub fn stack(w: usize, h: usize, sw: usize, sh: usize, camera: bool, still: bool, px: f32) -> Stack {
+    let px = px * 1.3;
+    let band = if camera { even(sh * 38 / 100) } else { 0 };
+    let cam = camera.then(|| {
+        let d = even(((band as f32 * 0.62) as usize).min(sw * 7 / 10)).max(2);
+        (even((sw - d) / 2), even(band * 6 / 100), d)
+    });
+    let area = (0, band, sw, sh - band);
+    if still {
+        let dh = even((sw * h / w.max(1)).min(area.3)).max(2);
+        let y = even(band + (area.3 - dh) * if camera { 1 } else { 9 } / if camera { 2 } else { 20 });
+        let bottom = if camera { band as f32 - sh as f32 * 0.03 } else { (y + dh) as f32 + px * 3.4 };
+        return Stack {
+            band,
+            camera: cam,
+            screen: (0, y, sw, dh),
+            crop: (w as f32, h as f32),
+            subtitle_bottom: bottom.min(sh as f32 * 0.9),
+            subtitle_px: px,
+            still: true,
+        };
+    }
+    // About one recording pixel for each pixel of the Short, so text stays
+    // as sharp as on screen.
+    let cw = (sw as f32 * h as f32 / sh as f32).min(w as f32);
+    let ch = (cw * area.3 as f32 / sw as f32).min(h as f32);
+    let cw = ch * sw as f32 / area.3 as f32;
+    let bottom = if camera { band as f32 - sh as f32 * 0.03 } else { sh as f32 * 0.8 };
+    Stack { band, camera: cam, screen: area, crop: (cw, ch), subtitle_bottom: bottom, subtitle_px: px, still: false }
+}
+
+/// Whether little happens on screen between `start` and `end`: few clicks
+/// or keys and a mouse that stays in one area. `moves` and `done` in output
+/// time; positions as shares of the frame.
+pub fn is_still(moves: &[(u64, f32, f32)], done: &[u64], start: u64, end: u64) -> bool {
+    let acts = done.iter().filter(|t| **t >= start && **t <= end).count();
+    if acts >= 3 {
+        return false;
+    }
+    let inside: Vec<_> = moves.iter().filter(|m| m.0 >= start && m.0 <= end).collect();
+    let spread = |f: fn(&&(u64, f32, f32)) -> f32| {
+        let (lo, hi) = inside.iter().map(f).fold((f32::MAX, f32::MIN), |(a, b), v| (a.min(v), b.max(v)));
+        if inside.is_empty() { 0.0 } else { hi - lo }
+    };
+    spread(|m| m.1) < 0.3 && spread(|m| m.2) < 0.3
+}
+
+/// Loudness of the sound at `at` samples into a Short of `total` samples:
+/// a quick fade in and a slightly longer fade out, so it starts and stops
+/// cleanly.
+pub fn sound_gain(at: u64, total: u64, rate: u64) -> f32 {
+    let fade_in = rate * 15 / 100;
+    let fade_out = rate * 35 / 100;
+    let a = if at < fade_in { at as f32 / fade_in as f32 } else { 1.0 };
+    let left = total.saturating_sub(at);
+    let b = if left < fade_out { left as f32 / fade_out as f32 } else { 1.0 };
+    a.min(b).clamp(0.0, 1.0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -163,6 +250,48 @@ mod tests {
         for p in m.windows(2) {
             assert!(p[0].end + 3000 <= p[1].start, "{m:?}");
         }
+    }
+
+    #[test]
+    fn the_short_stacks_camera_subtitles_and_screen() {
+        let (sw, sh) = (606, 1080);
+        let st = stack(1920, 1080, sw, sh, true, false, 24.0);
+        assert_eq!(st.band, 410);
+        let (cx, cy, d) = st.camera.unwrap();
+        assert!(d % 2 == 0 && cx + d <= sw && cy + d < st.band - 100, "{st:?}");
+        assert_eq!(st.screen, (0, 410, 606, 670));
+        // One recording pixel per Short pixel, the shape of the screen area.
+        assert!((st.crop.0 - 606.0).abs() < 1.0 && (st.crop.1 - 670.0).abs() < 1.0, "{st:?}");
+        assert!(st.subtitle_bottom < st.band as f32 && st.subtitle_bottom > (cy + d) as f32 + 60.0, "{st:?}");
+        // No camera: the screen takes the whole height.
+        let solo = stack(1920, 1080, sw, sh, false, false, 24.0);
+        assert_eq!((solo.band, solo.camera, solo.screen), (0, None, (0, 0, 606, 1080)));
+        assert!((solo.crop.1 - 1080.0).abs() < 1.0);
+        // Still: the whole screen fitted to the width, under the camera.
+        let still = stack(1920, 1080, sw, sh, true, true, 24.0);
+        assert_eq!(still.screen.2, 606);
+        assert_eq!(still.screen.3, 340);
+        assert!(still.screen.1 >= 410 && still.screen.1 + still.screen.3 <= sh);
+        assert_eq!(still.crop, (1920.0, 1080.0));
+        // A recording narrower than the Short's shape still fits.
+        let narrow = stack(800, 1080, sw, sh, false, false, 24.0);
+        assert!(narrow.crop.0 <= 800.0 && narrow.crop.1 <= 1080.0, "{narrow:?}");
+    }
+
+    #[test]
+    fn still_means_little_happens() {
+        let calm = [(1000, 0.4, 0.5), (5000, 0.45, 0.55)];
+        assert!(is_still(&calm, &[2000], 0, 10_000));
+        assert!(!is_still(&calm, &[1000, 2000, 3000], 0, 10_000));
+        assert!(!is_still(&[(1000, 0.1, 0.5), (2000, 0.9, 0.5)], &[], 0, 10_000));
+    }
+
+    #[test]
+    fn sound_fades_at_both_ends() {
+        let r = 48_000;
+        assert_eq!(sound_gain(0, r * 30, r), 0.0);
+        assert_eq!(sound_gain(r, r * 30, r), 1.0);
+        assert!(sound_gain(r * 30 - 100, r * 30, r) < 0.01);
     }
 
     #[test]

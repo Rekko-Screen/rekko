@@ -89,6 +89,10 @@ pub struct Effects {
     pub music_volume: u32,
     /// A vertical 9:16 copy for Shorts, Reels and TikTok.
     pub short_export: bool,
+    /// The best two or three moments as vertical Shorts (Wizard mode).
+    pub auto_shorts: bool,
+    /// A YouTube title, description and tags from what was said (Wizard).
+    pub youtube_text: bool,
 }
 
 impl Effects {
@@ -175,7 +179,7 @@ impl Effects {
 
     /// Mouse, clicks and keys must be watched during the recording.
     pub fn watches_input(&self) -> bool {
-        self.cursor_highlight || self.keystrokes || self.auto_zoom || self.short_export || self.remove_silences
+        self.cursor_highlight || self.keystrokes || self.auto_zoom || self.short_export || self.auto_shorts || self.remove_silences
     }
 
     /// Anything live drawn on the frames, so a still screen must still be
@@ -192,13 +196,18 @@ impl Effects {
             || self.cut_fillers
             || self.has_cards()
             || self.short_export
+            || self.auto_shorts
             || self.keys_in_edit()
             || (self.redo && !log.redos.is_empty())
     }
 
     /// Something to do after the recording, even if only a chapter list.
     pub fn needs_post(&self, log: &EventLog) -> bool {
-        self.needs_edit(log) || (self.chapters && !log.chapters.is_empty()) || self.auto_chapters || self.writes_subtitle_files()
+        self.needs_edit(log)
+            || (self.chapters && !log.chapters.is_empty())
+            || self.auto_chapters
+            || self.writes_subtitle_files()
+            || self.youtube_text
     }
 
     /// A subtitle file in the language spoken is saved.
@@ -223,7 +232,7 @@ impl Effects {
     /// What was said is needed before the cuts are final: the "um"s and
     /// the chapters come from it.
     pub fn listens_first(&self) -> bool {
-        self.cut_fillers || self.auto_chapters
+        self.cut_fillers || self.auto_chapters || self.auto_shorts || self.youtube_text
     }
 
     /// The subtitles are translated into English.
@@ -292,6 +301,10 @@ mod tests {
         assert!(w.needs_post(&EventLog::default()) && !w.needs_edit(&EventLog::default()) && w.listens_first());
         let w = Effects { cut_fillers: true, ..Default::default() };
         assert!(w.needs_edit(&EventLog::default()) && w.listens_first());
+        let w = Effects { youtube_text: true, ..Default::default() };
+        assert!(w.needs_post(&EventLog::default()) && !w.needs_edit(&EventLog::default()) && w.listens_first());
+        let w = Effects { auto_shorts: true, ..Default::default() };
+        assert!(w.needs_edit(&EventLog::default()) && w.listens_first() && w.watches_input());
     }
 
     #[test]

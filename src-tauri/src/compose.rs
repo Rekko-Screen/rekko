@@ -320,6 +320,26 @@ pub fn draw_subtitle(canvas: &mut Canvas, fonts: &Fonts, text: &str, said: Optio
     draw_caption_marked(canvas, fonts, &lines, px, w as f32 / 2.0, bottom, 1.0, said, m)
 }
 
+/// A subtitle of size `px` (shrunk to two lines at most) with its bottom
+/// edge at `bottom`, for layouts that place it themselves (the Shorts).
+#[allow(clippy::too_many_arguments)]
+pub fn draw_subtitle_at(canvas: &mut Canvas, fonts: &Fonts, text: &str, said: Option<usize>, px: f32, bottom: f32, m: Matrix) -> f32 {
+    if text.trim().is_empty() {
+        return bottom;
+    }
+    let max_w = canvas.w as f32 * 0.9;
+    let mut px = px;
+    let mut lines = fonts.wrap(text, px, max_w);
+    for _ in 0..5 {
+        if lines.len() <= 2 {
+            break;
+        }
+        px *= 0.85;
+        lines = fonts.wrap(text, px, max_w);
+    }
+    draw_caption_marked(canvas, fonts, &lines, px, canvas.w as f32 / 2.0, bottom, 1.0, said, m)
+}
+
 /// Bottom edge of the shortcut caption. With subtitles on, it stays above
 /// the room two subtitle lines take, so the two never cover each other.
 pub fn key_bottom(w: usize, h: usize, subtitles: bool) -> f32 {
