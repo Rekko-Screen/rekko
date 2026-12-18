@@ -125,6 +125,64 @@ impl Music {
     }
 }
 
+/// Music under the whole video (Studio), looped, lowered while someone
+/// speaks.
+pub struct Bed {
+    /// 48 kHz stereo.
+    pub pcm: Vec<i16>,
+    /// 0 to 1.
+    pub gain: f32,
+}
+
+/// Follows the voice and says how loud the music under it may be: lowered
+/// quickly when someone speaks, back up slowly once they have stopped.
+#[derive(Clone, Copy, Debug)]
+pub struct Duck {
+    env: f32,
+    gain: f32,
+    /// Frames left before the music may come back up.
+    hold: u32,
+}
+
+impl Default for Duck {
+    fn default() -> Self {
+        Duck { env: 0.0, gain: 1.0, hold: 0 }
+    }
+}
+
+impl Duck {
+    /// The music's level while someone speaks.
+    pub const LOW: f32 = 0.22;
+    /// A voice louder than this (0 to 1) counts as speaking (about -34 dB).
+    const SPEAKING: f32 = 0.02;
+    /// Envelope: up in 5 ms, down in 250 ms.
+    const ENV_UP: f32 = 1.0 / (0.005 * RATE as f32);
+    const ENV_DOWN: f32 = 1.0 / (0.25 * RATE as f32);
+    /// Music: down in 80 ms, up in 700 ms after a 350 ms wait.
+    const DOWN: f32 = 1.0 / (0.08 * RATE as f32);
+    const UP: f32 = 1.0 / (0.7 * RATE as f32);
+    const HOLD: u32 = (0.35 * RATE as f32) as u32;
+
+    /// One frame with the voice at `level` (0 to 1): the music's level.
+    pub fn step(&mut self, level: f32) -> f32 {
+        let k = if level > self.env { Self::ENV_UP } else { Self::ENV_DOWN };
+        self.env += (level - self.env) * k.min(1.0);
+        if self.env > Self::SPEAKING {
+            self.hold = Self::HOLD;
+        } else {
+            self.hold = self.hold.saturating_sub(1);
+        }
+        let (target, k) = if self.hold > 0 { (Self::LOW, Self::DOWN) } else { (1.0, Self::UP) };
+        self.gain += (target - self.gain) * k;
+        self.gain
+    }
+}
+
+/// How long the music under the video fades in at the start and out at
+/// the end, in ms.
+const BED_IN_MS: f64 = 1500.0;
+const BED_OUT_MS: f64 = 3000.0;
+
 /// Writes the edited sound in order.
 pub struct AudioOut<'a, P> {
     timeline: &'a Timeline,
@@ -133,11 +191,60 @@ pub struct AudioOut<'a, P> {
     pos: u64,
     piece: Vec<i16>,
     music: Option<Music>,
+    bed: Option<Bed>,
+    duck: Duck,
+    /// The music under the video, made way for the cards' music (0 to 1).
+    bed_cards: f32,
 }
 
 impl<'a, P: Pieces> AudioOut<'a, P> {
     pub fn new(timeline: &'a Timeline, cursor: AudioCursor<P>) -> Self {
-        AudioOut { timeline, cursor, pos: 0, piece: Vec::new(), music: None }
+        AudioOut { timeline, cursor, pos: 0, piece: Vec::new(), music: None, bed: None, duck: Duck::default(), bed_cards: 1.0 }
+    }
+
+    /// Plays `bed` under the whole video, lowered under the voice.
+    pub fn with_bed(mut self, bed: Option<Bed>) -> Self {
+        self.bed = bed.filter(|b| b.pcm.len() >= CH && b.gain > 0.0);
+        self
+    }
+
+    /// Mixes the music under the video into output frames `from..` held in
+    /// `out` (16-bit little-endian stereo).
+    fn mix_bed(&mut self, from: u64, out: &mut [u8]) {
+        let Some(bed) = self.bed.as_ref() else { return };
+        let t = self.timeline;
+        let total_ms = t.output_ms() as f64;
+        let frames = (bed.pcm.len() / CH) as u64;
+        let intro_end = t.intro_ms * PER_MS;
+        let outro_start = (t.output_ms() - t.outro_ms) * PER_MS;
+        let cards_music = self.music.is_some();
+        // Making way for the cards' music, over about 300 ms.
+        let way = 1.0 / (0.3 * RATE as f32);
+        for (j, f) in out.chunks_exact_mut(CH * 2).enumerate() {
+            let frame = from + j as u64;
+            let mut level = 0f32;
+            for c in 0..CH {
+                let v = i16::from_le_bytes([f[c * 2], f[c * 2 + 1]]);
+                level = level.max((v as f32 / 32768.0).abs());
+            }
+            let on_card = frame < intro_end || (t.outro_ms > 0 && frame >= outro_start);
+            let to = if cards_music && on_card { 0.0 } else { 1.0 };
+            self.bed_cards += (to - self.bed_cards) * way;
+            let duck = self.duck.step(level);
+            let ms = frame as f64 / PER_MS as f64;
+            let edge = (ms / BED_IN_MS).min((total_ms - ms) / BED_OUT_MS).clamp(0.0, 1.0) as f32;
+            let g = bed.gain * duck * edge * edge * self.bed_cards * (1.0 - t.dim_at(ms));
+            if g <= 0.0005 {
+                continue;
+            }
+            let at = (frame % frames) as usize * CH;
+            for c in 0..CH {
+                let v = i16::from_le_bytes([f[c * 2], f[c * 2 + 1]]) as f32;
+                let m = bed.pcm[at + c] as f32 * g;
+                let mixed = (v + m).round().clamp(-32768.0, 32767.0) as i16;
+                f[c * 2..c * 2 + 2].copy_from_slice(&mixed.to_le_bytes());
+            }
+        }
     }
 
     /// Plays `music` under the intro and the outro.
@@ -186,6 +293,13 @@ impl<'a, P: Pieces> AudioOut<'a, P> {
     /// bytes in `out`.
     pub fn until(&mut self, until: u64, out: &mut Vec<u8>) -> Result<(), String> {
         out.clear();
+        let from = self.pos;
+        self.voice_until(until, out)?;
+        self.mix_bed(from, out);
+        Ok(())
+    }
+
+    fn voice_until(&mut self, until: u64, out: &mut Vec<u8>) -> Result<(), String> {
         let until = until.min(self.total());
         let source_ms = self.timeline.source_ms;
         let keeps = &self.timeline.keeps;
@@ -366,5 +480,76 @@ mod tests {
         let mut out = AudioOut::new(&t, AudioCursor::new(Some(ramp(4))));
         out.until(out.total(), &mut bytes).unwrap();
         assert!(bytes[..(1000 * PER_MS) as usize * 4].iter().all(|&b| b == 0));
+    }
+
+    #[test]
+    fn the_music_goes_down_while_someone_speaks() {
+        let mut d = Duck::default();
+        // Silence: full level.
+        for _ in 0..RATE {
+            d.step(0.0);
+        }
+        assert!((d.step(0.0) - 1.0).abs() < 0.01);
+        // Half a second of voice: quickly down to the low level.
+        let mut g = 1.0;
+        for i in 0..RATE / 2 {
+            g = d.step(if i % 2 == 0 { 0.3 } else { -0.0 });
+        }
+        assert!((g - Duck::LOW).abs() < 0.02, "{g}");
+        // Just after the voice it waits, then comes back up slowly.
+        for _ in 0..(RATE / 10) {
+            g = d.step(0.0);
+        }
+        assert!(g < 0.3, "still low just after: {g}");
+        for _ in 0..(RATE * 3) {
+            g = d.step(0.0);
+        }
+        assert!(g > 0.95, "back up: {g}");
+    }
+
+    #[test]
+    fn music_under_the_video_loops_and_steps_aside() {
+        // 6 s of silence with a voice from 2 s to 4 s; one second of music.
+        struct Voice;
+        impl Pieces for Voice {
+            fn next_piece(&mut self) -> Result<Option<(i64, Vec<i16>)>, String> {
+                Ok(None)
+            }
+        }
+        let t = Timeline::new(6000, &[], 0, 0);
+        let bed = Bed { pcm: vec![8_000i16; RATE as usize * CH], gain: 0.5 };
+        let mut out = AudioOut::new(&t, AudioCursor::<Voice>::new(None)).with_bed(Some(bed));
+        let mut bytes = Vec::new();
+        out.until(out.total(), &mut bytes).unwrap();
+        let left: Vec<i16> = bytes.chunks_exact(4).map(|b| i16::from_le_bytes([b[0], b[1]])).collect();
+        let at = |ms: u64| left[(ms * PER_MS) as usize];
+        assert!(at(100) < at(2000), "fades in: {} {}", at(100), at(2000));
+        assert_eq!(at(2000), 4000, "plays (looped) at its level");
+        assert!(at(5900) < 500, "fades out at the end: {}", at(5900));
+
+        // With a voice, the music goes down under it.
+        let t = Timeline::new(12_000, &[], 0, 0);
+        let mut bytes = vec![0u8; (12_000 * PER_MS) as usize * 4];
+        for (i, f) in bytes.chunks_exact_mut(4).enumerate() {
+            let ms = i as u64 / PER_MS;
+            if (2000..4000).contains(&ms) {
+                let v: i16 = if i % 2 == 0 { 9_000 } else { -9_000 };
+                f[..2].copy_from_slice(&v.to_le_bytes());
+                f[2..].copy_from_slice(&v.to_le_bytes());
+            }
+        }
+        let bed = Bed { pcm: vec![8_000i16; RATE as usize * CH], gain: 0.5 };
+        let mut out = AudioOut::new(&t, AudioCursor::<Voice>::new(None)).with_bed(Some(bed));
+        out.mix_bed(0, &mut bytes);
+        let left: Vec<i16> = bytes.chunks_exact(4).map(|b| i16::from_le_bytes([b[0], b[1]])).collect();
+        let music_at = |ms: u64| {
+            let i = (ms * PER_MS) as usize;
+            // The voice alternates sign; the music adds to both.
+            (left[i] as i32 + left[i + 1] as i32) / 2
+        };
+        assert!((music_at(1900) - 4000).abs() < 50, "before the voice: {}", music_at(1900));
+        let under = music_at(3000);
+        assert!(under < 1200 && under > 400, "under the voice: {under}");
+        assert!(music_at(7000) > 3500, "back after the voice: {}", music_at(7000));
     }
 }

@@ -21,10 +21,16 @@ import {
   formatProblem,
   libraryFolders,
   launchPrefs,
-  inUse,
   normalizePrefs,
   recordOptions,
   resetPrefs,
+  applyPreset,
+  presetOf,
+  needsWords,
+  studioPlan,
+  keptMs,
+  studioRecordings,
+  PRESET_STEPS,
   resolutionLabel,
   zoomName,
   screenshotSource,
@@ -38,8 +44,8 @@ import { readFileSync } from "node:fs";
 
 const env: Env = { busy: false, shooting: false, cameras: 1, captureSupported: true, hasSource: true };
 const prefs = (p: Partial<Prefs> = {}): Prefs => ({ ...DEFAULT_PREFS, videoDir: "V", audioDir: "A", screenshotDir: "S", ...p });
-/** Settings in Artisan mode, where the helpers apply. */
-const artisan = (p: Partial<Prefs> = {}): Prefs => prefs({ experience: "artisan", ...p });
+/** Settings with no Studio step on. */
+const plain = (p: Partial<Prefs> = {}): Prefs => prefs({ ...PRESET_STEPS.raw, ...p });
 const screen = { kind: "monitor", id: "1" } as const;
 const area: AreaSel = { kind: "area", monitor: "2", x: 100, y: 50, width: 1280, height: 720 };
 const sources: Sources = {
@@ -264,25 +270,20 @@ test("reset all settings keeps the default folders and the GPU finding", () => {
   assert.equal(kept.fps, DEFAULT_PREFS.fps);
 });
 
-test("reset puts each mode on its recommended settings", () => {
-  const normal = resetPrefs(prefs({ autoZoom: true, zoomLevel: 3, removeSilences: true }), null);
-  assert.equal(normal.experience, "normal");
-  assert.equal(normal.autoZoom, false);
-  assert.equal(normal.zoomLevel, 2);
-  for (const mode of ["artisan", "wizard"] as const) {
-    const r = resetPrefs(prefs({ experience: mode, zoomLevel: 3, drawing: true, subtitleWords: "Rekko", mic: true, camera: true }), null);
-    assert.equal(r.experience, mode, "the mode stays");
-    assert.equal(r.autoZoom && r.removeSilences && r.subtitles && r.cursorHighlight, true, mode);
-    assert.equal(r.zoomLevel, 2, "Medium");
-    assert.equal(r.drawing, false);
-    assert.equal(r.subtitleWords, "");
-    assert.equal(r.mic || r.system || r.camera, false, "sound and camera off");
-    assert.equal(r.resolution, "1080");
-    assert.equal(r.recordCountdown, 3);
-    assert.equal(r.cutFillers && r.autoChapters && r.youtubeText, mode === "wizard");
-    assert.equal(r.autoShorts, false, "Shorts take longer, so they stay off");
-    assert.equal(r.subtitleTarget, "", "no translation unless picked");
-  }
+test("reset puts Studio back on the YouTube preset", () => {
+  const r = resetPrefs(prefs({ ...PRESET_STEPS.raw, zoomLevel: 3, drawing: true, subtitleWords: "Rekko", mic: true, camera: true, editAfterRecording: true, studioPreset: "raw" }), null);
+  assert.equal(r.studioPreset, "youtube");
+  assert.equal(presetOf(r), "youtube");
+  assert.equal(r.autoZoom && r.removeSilences && r.subtitles && r.cutFillers && r.autoChapters && r.youtubeText, true);
+  assert.equal(r.autoShorts, false, "Shorts take longer, so they stay off");
+  assert.equal(r.editAfterRecording, false, "Studio makes the video only when asked");
+  assert.equal(r.zoomLevel, 2, "Medium");
+  assert.equal(r.drawing, false);
+  assert.equal(r.subtitleWords, "");
+  assert.equal(r.mic || r.system || r.camera, false, "sound and camera off");
+  assert.equal(r.resolution, "1080");
+  assert.equal(r.recordCountdown, 3);
+  assert.equal(r.subtitleTarget, "", "no translation unless picked");
 });
 
 test("isNewer compares a release tag with the app version", () => {
@@ -340,12 +341,8 @@ const FEATURES = [
   "chapters",
   "redo",
   "notes",
-  "autoZoom",
-  "removeSilences",
-  "subtitles",
   "intro",
   "outro",
-  "shortExport",
 ] as const;
 
 test("every new feature is off by default and keeps its own saved switch", () => {
@@ -358,6 +355,14 @@ test("every new feature is off by default and keeps its own saved switch", () =>
       if (g !== f && !(f === "intro" && g === "outro")) assert.equal(on[g], false, `${f} turned ${g} on`);
     }
     assert.equal(normalizePrefs({ [f]: "yes" })[f], false, `${f} ignores a bad value`);
+  }
+  assert.equal(normalizePrefs({ shortExport: true }).shortExport, false, "Studio's export replaces the Shorts copy");
+  // The Studio steps start on the YouTube preset; a step saved on stays on.
+  for (const f of ["autoZoom", "removeSilences", "subtitles"] as const) {
+    assert.equal(DEFAULT_PREFS[f], true, f);
+    assert.equal(normalizePrefs({ [f]: true, studioPreset: "youtube" })[f], true, f);
+    assert.equal(normalizePrefs({ [f]: false, studioPreset: "raw" })[f], false, f);
+    assert.equal(normalizePrefs({ [f]: "yes", studioPreset: "youtube" })[f], true, `${f} ignores a bad value`);
   }
   assert.equal(DEFAULT_PREFS.appTheme, "system");
   assert.equal(normalizePrefs({ appTheme: "light" }).appTheme, "light");
@@ -424,7 +429,7 @@ test("effects sent with a recording match the backend's fields", () => {
 });
 
 test("record options carry the effects of screen recordings only", () => {
-  const p = artisan({ drawing: true, subtitles: true, subtitleLanguage: "fr", introName: "  Toscani  ", zoomLevel: 1.5 });
+  const p = plain({ drawing: true, subtitles: true, subtitleLanguage: "fr", introName: "  Toscani  ", zoomLevel: 1.5 });
   const v = recordOptions(p, screen, 1);
   assert.equal(v.effects?.drawing, true);
   assert.equal(v.effects?.subtitles, true);
@@ -436,17 +441,17 @@ test("record options carry the effects of screen recordings only", () => {
 });
 
 test("a shortcut is registered only while its feature is on", () => {
-  const off = activeShortcuts(artisan());
+  const off = activeShortcuts(plain());
   assert.equal(off.record, DEFAULT_PREFS.recordShortcut);
   assert.equal(off.screenshot, DEFAULT_PREFS.screenshotShortcut);
   for (const a of ["draw", "layout", "chapter", "redo", "notes"] as const) assert.equal(off[a], null, a);
-  const on = activeShortcuts(artisan({ drawing: true, layouts: true, chapters: true, redo: true, notes: true }));
+  const on = activeShortcuts(plain({ drawing: true, layouts: true, chapters: true, redo: true, notes: true }));
   assert.equal(on.draw, DEFAULT_PREFS.drawShortcut);
   assert.equal(on.layout, DEFAULT_PREFS.layoutShortcut);
   assert.equal(on.chapter, DEFAULT_PREFS.chapterShortcut);
   assert.equal(on.redo, DEFAULT_PREFS.redoShortcut);
   assert.equal(on.notes, DEFAULT_PREFS.notesShortcut);
-  assert.equal(activeShortcuts(artisan({ layouts: true, mode: "audio" })).layout, null);
+  assert.equal(activeShortcuts(plain({ layouts: true, mode: "audio" })).layout, null);
 });
 
 test("two actions can't share a shortcut", () => {
@@ -461,59 +466,81 @@ test("two actions can't share a shortcut", () => {
   assert.equal(loaded.drawShortcut, DEFAULT_PREFS.drawShortcut);
 });
 
-test("editing after recording only when an editing feature is on", () => {
-  assert.equal(editsAfterRecording(artisan()), false);
-  assert.equal(editsAfterRecording(artisan({ cursorHighlight: true, drawing: true, layouts: true })), false, "live effects need no editing");
-  for (const f of ["autoZoom", "removeSilences", "subtitles", "intro", "outro", "shortExport", "redo", "chapters"] as const) {
-    assert.equal(editsAfterRecording(artisan({ [f]: true })), true, f);
+test("Studio makes the video after recording only when that is on", () => {
+  assert.equal(editsAfterRecording(prefs()), false, "off by default");
+  assert.equal(editsAfterRecording(prefs({ editAfterRecording: true })), true);
+  assert.equal(editsAfterRecording(prefs({ editAfterRecording: true, mode: "audio" })), false);
+});
+
+test("settings from before Studio keep what each mode did", () => {
+  assert.equal(normalizePrefs({}).studioPreset, "youtube", "a first launch gets the defaults");
+  assert.equal(normalizePrefs({}).editAfterRecording, false);
+  // Normal paused every helper: nothing ran after recording, Studio starts on YouTube.
+  const normal = normalizePrefs({ mode: "screen", experience: "normal", autoZoom: true, drawing: true, cameraBackground: "blur" });
+  assert.equal(normal.editAfterRecording, false);
+  assert.equal(normal.drawing, false);
+  assert.equal(normal.cameraBackground, "off");
+  assert.equal(presetOf(normal), "youtube");
+  // Artisan kept its helpers and edited after each recording; Wizard steps stay off.
+  const artisan = normalizePrefs({ mode: "screen", experience: "artisan", autoZoom: true, cutFillers: true, shortExport: true });
+  assert.equal(artisan.editAfterRecording, true);
+  assert.equal(artisan.autoZoom, true);
+  assert.equal(artisan.cutFillers, false);
+  assert.equal(artisan.shortExport, false, "the Shorts copy is gone");
+  assert.equal(presetOf(artisan), null, "steps picked one by one");
+  // Wizard kept everything.
+  const wizard = normalizePrefs({ mode: "screen", experience: "wizard", subtitles: true, autoChapters: true, subtitleTarget: "en" });
+  assert.equal(wizard.editAfterRecording, true);
+  assert.equal(wizard.autoChapters && wizard.subtitles, true);
+  assert.equal(wizard.subtitleTarget, "en");
+  // No mode saved: a helper on meant Artisan.
+  assert.equal(normalizePrefs({ mode: "screen", autoZoom: true }).editAfterRecording, true);
+  assert.equal(normalizePrefs({ mode: "screen", fps: 60 }).editAfterRecording, false);
+  assert.equal(normalizePrefs({ mode: "screen", fps: 60 }).autoZoom, true, "Studio starts on YouTube");
+  // Saved with Studio: read as is.
+  const saved = normalizePrefs({ studioPreset: "raw", ...PRESET_STEPS.raw, studioExport: "original" });
+  assert.equal(saved.studioPreset, "raw");
+  assert.equal(saved.autoZoom, false);
+});
+
+test("presets set the steps and the export", () => {
+  for (const k of ["youtube", "short", "raw"] as const) {
+    const p = prefs(applyPreset(k));
+    assert.equal(p.studioPreset, k);
+    assert.equal(presetOf(p), k);
   }
-  assert.equal(editsAfterRecording(artisan({ autoZoom: true, mode: "audio" })), false);
+  assert.equal(prefs(applyPreset("short")).studioExport, "vertical");
+  assert.equal(prefs(applyPreset("raw")).autoZoom, false);
+  assert.equal(presetOf(prefs({ ...applyPreset("youtube"), autoShorts: true })), null);
+  assert.equal(needsWords(prefs(applyPreset("raw"))), false);
+  assert.equal(needsWords(prefs(applyPreset("short"))), true);
+  assert.equal(needsWords(prefs({ ...applyPreset("raw"), autoZoom: true })), false, "zoom needs no words");
 });
 
-test("Normal mode pauses the Artisan helpers and keeps their settings", () => {
-  const p = prefs({ autoZoom: true, drawing: true, cameraBackground: "blur", subtitles: true });
-  assert.equal(p.experience, "normal");
-  assert.equal(recordOptions(p, screen, 1).effects?.autoZoom, false);
-  assert.equal(recordOptions(p, screen, 1).effects?.subtitles, false);
-  assert.equal(activeShortcuts(p).draw, null);
-  assert.equal(editsAfterRecording(p), false);
-  assert.equal(inUse(p).cameraBackground, "off");
-  assert.equal(p.autoZoom, true, "the setting itself is kept");
-  const a = { ...p, experience: "artisan" as const };
-  assert.equal(recordOptions(a, screen, 1).effects?.autoZoom, true);
-  assert.equal(inUse(a).cameraBackground, "blur");
+test("the Studio plan carries the trim, the struck words and the music", () => {
+  const words: [number, number, string][][] = [
+    [[0, 400, "So"], [400, 900, "um"], [900, 1500, "hello"]],
+    [[2000, 2500, "bye"]],
+  ];
+  const p = prefs({ studioExport: "light", studioMusic: "C:\\m.mp3", studioMusicVolume: 30 });
+  const plan = studioPlan(p, [250.4, 2600.6], words, new Set(["0:1", "1:0"]));
+  assert.deepEqual(plan, { trimStartMs: 250, trimEndMs: 2601, removed: [[400, 900], [2000, 2500]], export: "light", music: "C:\\m.mp3", musicVolume: 30 });
+  assert.deepEqual(studioPlan(p, [-5, 0], null, new Set(["0:1"])).removed, []);
+  assert.equal(studioPlan(p, [-5, 0], null, new Set()).trimStartMs, 0);
+  assert.equal(keptMs(10_000, [0, 0], []), 10_000);
+  assert.equal(keptMs(10_000, [1000, 4000], [[500, 1500], [3000, 3500], [9000, 9500]]), 2000);
+  assert.equal(keptMs(10_000, [2000, 0], []), 8000, "no end set keeps up to the end");
+  assert.equal(keptMs(1000, [0, 0], [[0, 5000]]), 0);
 });
 
-test("settings from before the modes open in Artisan only when a helper is on", () => {
-  assert.equal(normalizePrefs({}).experience, "normal");
-  assert.equal(normalizePrefs({ autoZoom: true }).experience, "artisan");
-  assert.equal(normalizePrefs({ cameraBackground: "silhouette" }).experience, "artisan");
-  assert.equal(normalizePrefs({ autoZoom: true, experience: "normal" }).experience, "normal");
-  assert.equal(normalizePrefs({ experience: "artisan" }).experience, "artisan");
-  assert.equal(normalizePrefs({ experience: "wizard" }).experience, "wizard");
-  assert.equal(normalizePrefs({ experience: "magic" }).experience, "normal");
-});
-
-test("Wizard settings apply in Wizard mode only", () => {
-  const p = prefs({ experience: "wizard", subtitles: true, subtitleTarget: "en", cutFillers: true, autoChapters: true, autoShorts: true, youtubeText: true, subtitleWords: "KmerHosting" });
-  const fx = recordOptions(p, screen, 1).effects;
-  assert.equal(fx?.subtitleTarget, "en");
-  assert.equal(fx?.cutFillers, true);
-  assert.equal(fx?.autoChapters, true);
-  assert.equal(fx?.autoShorts && fx?.youtubeText, true);
-  assert.equal(fx?.subtitleWords, "KmerHosting");
-  const a = recordOptions({ ...p, experience: "artisan" }, screen, 1).effects;
-  assert.equal(a?.subtitleTarget, "");
-  assert.equal(a?.cutFillers || a?.autoChapters || a?.autoShorts || a?.youtubeText, false);
-  assert.equal(a?.subtitles, true, "Artisan helpers still apply");
-  assert.equal(a?.subtitleWords, "KmerHosting", "custom words are an Artisan setting");
-  assert.equal(editsAfterRecording(prefs({ experience: "wizard", autoChapters: true })), true);
-  assert.equal(editsAfterRecording(prefs({ experience: "artisan", autoChapters: true })), false);
-  assert.equal(editsAfterRecording(prefs({ experience: "wizard", autoShorts: true })), true);
-  assert.equal(editsAfterRecording(prefs({ experience: "wizard", youtubeText: true })), true);
-  assert.equal(normalizePrefs({ autoShorts: "yes" }).autoShorts, false);
-  assert.equal(normalizePrefs({ subtitleTarget: "de" }).subtitleTarget, "");
-  assert.equal(normalizePrefs({ subtitleWords: "x".repeat(5000) }).subtitleWords.length, 2000);
+test("Studio lists the videos Rekko recorded, not the ones it made", () => {
+  const items = [
+    { kind: "video", name: "a" },
+    { kind: "video", name: "a youtube", made: true },
+    { kind: "audio", name: "b" },
+    { kind: "screenshot", name: "c" },
+  ];
+  assert.deepEqual(studioRecordings(items).map((x) => x.name), ["a"]);
 });
 
 test("intro and outro: saved settings from before 0.16 keep both cards", () => {
@@ -548,7 +575,7 @@ test("intro and outro settings are checked when loaded", () => {
 });
 
 test("the intro and outro go to the editing pass as set", () => {
-  const p = artisan({ outro: true, outroText: "  See you  ", cardLook: "video", cardMotion: "type", subscribe: true, endScreen: true, cardMusic: "C:\\m.mp3", musicVolume: 30 });
+  const p = plain({ outro: true, outroText: "  See you  ", cardLook: "video", cardMotion: "type", subscribe: true, endScreen: true, cardMusic: "C:\\m.mp3", musicVolume: 30 });
   const fx = recordOptions(p, screen, 1).effects!;
   assert.equal(fx.outro, true);
   assert.equal(fx.outroText, "See you");
@@ -557,23 +584,22 @@ test("the intro and outro go to the editing pass as set", () => {
   assert.equal(fx.subscribe, true);
   assert.equal(fx.endScreen, true);
   assert.equal(fx.musicVolume, 30);
-  // Normal mode pauses both cards.
-  const n = recordOptions({ ...p, experience: "normal" }, screen, 1).effects!;
-  assert.equal(n.outro, false);
-  assert.equal(n.intro, false);
 });
 
-test("subtitle files: Wizard only, apart from the subtitles in the video", () => {
+test("subtitle files, apart from the subtitles in the video", () => {
   assert.equal(DEFAULT_PREFS.subtitleFiles, false);
-  const p = prefs({ experience: "wizard", subtitleFiles: true, subtitleFileEnglish: true, subtitles: false });
+  const p = prefs({ subtitleFiles: true, subtitleFileEnglish: true, subtitles: false, subtitleTarget: "en", cutFillers: true, subtitleWords: "KmerHosting" });
   const fx = recordOptions(p, screen, 1).effects!;
   assert.equal(fx.subtitleFiles, true);
   assert.equal(fx.subtitleFileSpoken, true);
   assert.equal(fx.subtitleFileEnglish, true);
   assert.equal(fx.subtitles, false);
-  assert.equal(editsAfterRecording(p), true);
-  assert.equal(recordOptions({ ...p, experience: "artisan" }, screen, 1).effects?.subtitleFiles, false);
-  assert.equal(editsAfterRecording({ ...p, subtitleFileSpoken: false, subtitleFileEnglish: false }), false);
+  assert.equal(fx.subtitleTarget, "en");
+  assert.equal(fx.cutFillers, true);
+  assert.equal(fx.subtitleWords, "KmerHosting");
+  assert.equal(normalizePrefs({ autoShorts: "yes" }).autoShorts, false);
+  assert.equal(normalizePrefs({ subtitleTarget: "de" }).subtitleTarget, "");
+  assert.equal(normalizePrefs({ subtitleWords: "x".repeat(5000) }).subtitleWords.length, 2000);
 });
 
 test("time left reads plainly", () => {

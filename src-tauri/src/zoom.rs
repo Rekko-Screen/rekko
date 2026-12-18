@@ -24,7 +24,7 @@
 
 /// Something that happened at a place in the video: `t` in ms, `x`, `y` as
 /// shares (0 to 1) of the video's width and height.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Focus {
     pub t: u64,
     pub x: f32,

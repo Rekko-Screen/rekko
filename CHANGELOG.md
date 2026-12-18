@@ -4,6 +4,33 @@ All notable changes to Rekko are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [0.19.0] - 2026-12-18
+
+Download `Rekko_0.19.0_x64_Setup.exe` (installer) or `Rekko_0.19.0_x64_portable.zip` (unzip and
+run `Rekko.exe`, no installation). Windows 10 1903+ or Windows 11 (64-bit) with WebView2.
+
+### Added
+- Two spaces, switched at the top: Record, to capture, and Studio, to make videos from your
+  recordings. A recording is never changed: Studio makes a new video next to it.
+- Studio presets: YouTube tutorial, Short and Raw. Each turns on the right steps and the right
+  export in one click. The steps can still be switched one by one.
+- Cut by text: Studio writes out what you said. Click a word to cut it, Shift+click to cut a
+  whole passage, or click the time of a sentence to cut all of it.
+- Trim the start and the end from the picture, with a slider to find the moment.
+- Background music under the whole video, lowered while you speak.
+- Thumbnail maker: a picture from the video with your title on it, saved as a 1280 × 720 PNG.
+- Exports: YouTube (up to 1080p), vertical for Shorts, Reels and TikTok, light (720p, small
+  enough for WhatsApp), or the recording's own size.
+- Everything made from a recording is listed in Studio, with Open and Show in folder.
+- "Make it right after recording" (off by default) makes the video with the chosen preset as
+  soon as a recording stops. "Edit in Studio" on the last take opens it there.
+
+### Changed
+- The Normal, Artisan and Wizard modes are gone: every setting is available, and the editing
+  steps moved to Studio. Your settings carry over: if editing ran after each recording, it
+  still does.
+- The 9:16 copy made after each recording is replaced by Studio's vertical export.
+
 ## [0.18.0] - 2026-12-18
 
 Download `Rekko_0.18.0_x64_Setup.exe` (installer) or `Rekko_0.18.0_x64_portable.zip` (unzip and

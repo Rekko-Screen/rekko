@@ -202,6 +202,7 @@ impl Effects {
     }
 
     /// Something to do after the recording, even if only a chapter list.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn needs_post(&self, log: &EventLog) -> bool {
         self.needs_edit(log)
             || (self.chapters && !log.chapters.is_empty())

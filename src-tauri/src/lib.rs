@@ -89,6 +89,10 @@ mod zoom;
 mod mf_reader;
 #[cfg(windows)]
 mod post;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod studio;
+#[cfg(windows)]
+mod studio_run;
 
 use parking_lot::Mutex;
 use serde::Serialize;
@@ -488,8 +492,34 @@ async fn stop_recording(app: AppHandle) -> Result<Finished, StopError> {
     let mut finished = tauri::async_runtime::spawn_blocking(move || session.stop())
         .await
         .map_err(|e| StopError { message: e.to_string(), gpu_failed: false })??;
-    queue_edit(&app, &mut finished);
+    keep_details(&mut finished);
     Ok(finished)
+}
+
+/// Saves what Studio needs to edit the recording later.
+#[cfg(windows)]
+fn keep_details(finished: &mut Finished) {
+    finished.editing = false;
+    let Some(edit) = finished.edit.take() else { return };
+    let c = edit.config;
+    let sc = studio::Sidecar {
+        version: studio::SIDECAR_VERSION,
+        width: c.width,
+        height: c.height,
+        fps: c.fps,
+        bitrate: c.bitrate,
+        audio_kbps: c.audio_kbps,
+        audio: c.audio,
+        hardware: c.hardware,
+        duration_ms: finished.duration_ms,
+        keys_live: edit.effects.keys_live(),
+        log: edit.log,
+        transcript: None,
+    };
+    let path = std::path::Path::new(&finished.path);
+    if let Err(e) = studio::save(path, &sc) {
+        log::warn!("couldn't save the Studio details of {}: {e}", path.display());
+    }
 }
 
 /// Editings waiting or running.
@@ -515,38 +545,18 @@ pub(crate) fn busy_with(app: &AppHandle) -> Option<&'static str> {
     }
 }
 
-/// Starts the editing pass of a finished recording, when it needs one.
-/// Recordings are edited one at a time, in order, while new ones can be
-/// recorded.
+/// Queues an editing (Studio). Videos are made one at a time, in order,
+/// while new recordings can be made. False if it couldn't start.
 #[cfg(windows)]
-fn queue_edit(app: &AppHandle, finished: &mut Finished) {
+fn enqueue(app: &AppHandle, job: post::Job) -> bool {
     use std::sync::mpsc::Sender;
     static QUEUE: Mutex<Option<Sender<post::Job>>> = Mutex::new(None);
-    let Some(edit) = finished.edit.take() else { return };
-    let data_dir = match app.path().app_data_dir() {
-        Ok(d) => d,
-        Err(e) => {
-            log::warn!("no data folder for the editing: {e}");
-            finished.editing = false;
-            return;
-        }
-    };
-    let exe = std::env::current_exe().unwrap_or_default();
-    let job = post::Job {
-        path: finished.path.clone().into(),
-        config: edit.config,
-        duration_ms: finished.duration_ms,
-        log: edit.log,
-        effects: edit.effects,
-        data_dir,
-        exe,
-    };
     use std::sync::atomic::Ordering;
     EDITS_PENDING.fetch_add(1, Ordering::SeqCst);
     let mut queue = QUEUE.lock();
     let job = match queue.as_ref() {
         Some(q) => match q.send(job) {
-            Ok(()) => return,
+            Ok(()) => return true,
             Err(e) => e.0, // the editing thread is gone: start another
         },
         None => job,
@@ -607,11 +617,12 @@ fn queue_edit(app: &AppHandle, finished: &mut Finished) {
         Ok(_) => {
             let _ = tx.send(job);
             *queue = Some(tx);
+            true
         }
         Err(e) => {
             log::warn!("couldn't start the editing: {e}");
-            finished.editing = false;
             EDITS_PENDING.fetch_sub(1, Ordering::SeqCst);
+            false
         }
     }
 }
@@ -683,6 +694,96 @@ fn cancel_editing(path: Option<String>) {
         Some(p) if running.as_deref() != Some(p.as_str()) => EDIT_SKIP.lock().push(p),
         _ => post::STOP_JOB.store(true, std::sync::atomic::Ordering::SeqCst),
     }
+}
+
+/// What Studio shows of a recording: its size, length, words already heard
+/// and the videos already made from it.
+#[cfg(windows)]
+#[tauri::command]
+async fn studio_info(path: String, language: String, words: String) -> Result<studio_run::Info, String> {
+    tauri::async_runtime::spawn_blocking(move || studio_run::info(std::path::Path::new(&path), &language, &words))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[cfg(windows)]
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct Hearing<'a> {
+    path: &'a str,
+    percent: u32,
+    detail: &'a str,
+}
+
+/// The words of a recording, sentence by sentence (heard once, then kept).
+#[cfg(windows)]
+#[tauri::command]
+async fn studio_transcript(
+    app: AppHandle,
+    path: String,
+    effects: effects::Effects,
+) -> Result<Vec<Vec<edit_plan::Timed>>, String> {
+    static ONE: Mutex<()> = Mutex::new(());
+    let data_dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let _one = ONE.lock();
+        let mut last = u32::MAX;
+        studio_run::transcript(std::path::Path::new(&path), effects, data_dir, &mut |percent, detail| {
+            if percent != last {
+                last = percent;
+                let _ = app.emit("studio-hearing", Hearing { path: &path, percent, detail });
+            }
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// A picture of the recording at `at_ms`, `width` wide (a JPEG data URL).
+#[cfg(windows)]
+#[tauri::command]
+async fn studio_frame(path: String, at_ms: u64, width: usize) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || studio_run::frame(std::path::Path::new(&path), at_ms, width))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+/// A thumbnail from the picture at `at_ms` with `title`; saved next to the
+/// recording when `save`.
+#[cfg(windows)]
+#[tauri::command]
+async fn studio_thumbnail(
+    path: String,
+    at_ms: u64,
+    title: String,
+    accent: String,
+    save: bool,
+) -> Result<studio_run::Thumbnail, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        studio_run::thumbnail(std::path::Path::new(&path), at_ms, &title, &accent, save)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Starts making a new video from a recording; the recording stays as it
+/// is. Progress comes as "post-progress" and "post-done" for its path.
+/// Returns where the new video will be.
+#[cfg(windows)]
+#[tauri::command]
+async fn studio_make(app: AppHandle, path: String, effects: effects::Effects, plan: studio::Plan) -> Result<String, String> {
+    let data_dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
+    let p = path.clone();
+    let job = tauri::async_runtime::spawn_blocking(move || {
+        studio_run::make_job(std::path::Path::new(&p), effects, &plan, data_dir)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    let target = job.studio.as_ref().map(|s| s.target.to_string_lossy().into_owned()).unwrap_or_default();
+    if !enqueue(&app, job) {
+        return Err("The editing couldn't start.".into());
+    }
+    Ok(target)
 }
 
 /// What happens behind the person in the camera: nothing, blur, or removed
@@ -1035,6 +1136,11 @@ pub fn run() {
         list_sources,
         list_cameras,
         cancel_editing,
+        studio_info,
+        studio_transcript,
+        studio_frame,
+        studio_thumbnail,
+        studio_make,
         set_camera_background,
         camera_bubble::set_camera_bubble,
         take_screenshot,

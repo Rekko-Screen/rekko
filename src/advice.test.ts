@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { adviceFor, listOf, needsMic } from "./advice.ts";
 import { DEFAULT_PREFS, type Prefs } from "./model.ts";
 
-const base = (o: Partial<Prefs> = {}): Prefs => ({ ...DEFAULT_PREFS, experience: "artisan", ...o });
+const base = (o: Partial<Prefs> = {}): Prefs => ({ ...DEFAULT_PREFS, ...o });
 
 test("defaults give no advice", () => {
   assert.deepEqual(adviceFor(base(), base()), []);
@@ -34,14 +34,11 @@ test("the processor with 4K at 60 fps", () => {
 });
 
 test("features that need the microphone", () => {
-  assert.deepEqual(needsMic(base()), []);
-  assert.deepEqual(needsMic(base({ subtitles: true, removeSilences: true })), ["subtitles", "silence removal"]);
+  assert.deepEqual(needsMic(base({ redo: false })), []);
+  assert.deepEqual(needsMic(base({ subtitles: true, removeSilences: true })), [], "Studio steps only count when they run after recording");
+  const after = needsMic(base({ editAfterRecording: true, subtitles: true, removeSilences: true, redo: true }));
+  assert.equal(after[0], "redo last sentence");
+  assert.ok(after.includes("subtitles") && after.includes("silence removal"));
   assert.equal(listOf(["a"]), "a");
   assert.equal(listOf(["a", "b", "c"]), "a, b and c");
-});
-
-test("Normal mode gives no advice about the helpers it pauses", () => {
-  const before = { ...DEFAULT_PREFS };
-  assert.deepEqual(adviceFor(before, { ...before, cursorHighlight: true, cursor: false }), []);
-  assert.deepEqual(needsMic({ ...before, subtitles: true }), []);
 });

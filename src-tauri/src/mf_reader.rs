@@ -85,6 +85,20 @@ impl VideoIn {
         Ok(())
     }
 
+    /// Goes to `hns` (100 ns units): the next frames start at the key frame
+    /// before it.
+    pub fn seek(&mut self, hns: i64) -> Result<(), String> {
+        use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
+        let mut v = PROPVARIANT::default();
+        unsafe {
+            (*v.Anonymous.Anonymous).vt = windows::Win32::System::Variant::VT_I8;
+            (*v.Anonymous.Anonymous).Anonymous.hVal = hns.max(0);
+            self.reader.SetCurrentPosition(&windows::core::GUID::zeroed(), &v).map_err(err("couldn't go to that moment"))?;
+        }
+        self.done = false;
+        Ok(())
+    }
+
     /// The next frame into `out` (tight `width × height` NV12) and its time
     /// in 100 ns units; None at the end.
     pub fn next(&mut self, out: &mut Vec<u8>) -> Result<Option<i64>, String> {
@@ -257,5 +271,39 @@ mod tests {
         assert!(unsafe { copy_nv12(src.as_ptr(), 3, src.len(), w, h, &mut out) }.is_err());
         assert!(unsafe { copy_nv12(src.as_ptr(), pitch, 10, w, h, &mut out) }.is_err());
         assert_eq!(frames_at(10_000_000), 48_000);
+    }
+}
+
+/// What a video file holds, for one Rekko didn't save details of.
+#[derive(Clone, Copy, Debug)]
+pub struct Probe {
+    pub width: u32,
+    pub height: u32,
+    pub fps: u32,
+    pub bitrate: u32,
+    pub audio: bool,
+    pub duration_ms: u64,
+}
+
+pub fn probe(path: &Path) -> Result<Probe, String> {
+    let reader = open(path, false)?;
+    unsafe {
+        let t = reader.GetNativeMediaType(VIDEO, 0).map_err(err("the file has no video"))?;
+        let size = t.GetUINT64(&MF_MT_FRAME_SIZE).map_err(err("frame size"))?;
+        let (w, h) = ((size >> 32) as u32, (size & 0xFFFF_FFFF) as u32);
+        let rate = t.GetUINT64(&MF_MT_FRAME_RATE).unwrap_or((30 << 32) | 1);
+        let (num, den) = ((rate >> 32) as u32, (rate & 0xFFFF_FFFF) as u32);
+        let fps = if den > 0 && num > 0 { (num + den / 2) / den } else { 30 };
+        let bitrate = t.GetUINT32(&MF_MT_AVG_BITRATE).unwrap_or(0);
+        let audio = reader.GetNativeMediaType(AUDIO, 0).is_ok();
+        drop(reader);
+        Ok(Probe {
+            width: w & !1,
+            height: h & !1,
+            fps: fps.clamp(1, 240),
+            bitrate,
+            audio,
+            duration_ms: mf_writer::duration_ms(path).unwrap_or(0),
+        })
     }
 }
