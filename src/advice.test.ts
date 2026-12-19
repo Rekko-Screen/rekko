@@ -34,10 +34,10 @@ test("the processor with 4K at 60 fps", () => {
 });
 
 test("features that need the microphone", () => {
-  assert.deepEqual(needsMic(base({ redo: false })), []);
+  assert.deepEqual(needsMic(base({ cutRetakes: true })), []);
   assert.deepEqual(needsMic(base({ subtitles: true, removeSilences: true })), [], "Studio steps only count when they run after recording");
-  const after = needsMic(base({ editAfterRecording: true, subtitles: true, removeSilences: true, redo: true }));
-  assert.equal(after[0], "redo last sentence");
+  const after = needsMic(base({ editAfterRecording: true, subtitles: true, removeSilences: true, cutRetakes: true }));
+  assert.ok(after.includes("cutting retakes"));
   assert.ok(after.includes("subtitles") && after.includes("silence removal"));
   assert.equal(listOf(["a"]), "a");
   assert.equal(listOf(["a", "b", "c"]), "a, b and c");

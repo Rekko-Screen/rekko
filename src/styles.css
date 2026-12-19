@@ -2110,13 +2110,15 @@ html[data-keyboard] .source:has(select:focus) {
 .st-bin .rec-pick {
   padding: 8px 10px;
   background: transparent;
-  border-radius: 8px;
+  border-radius: 0;
 }
 .st-bin .rec-pick:hover {
   background: var(--hover);
 }
+/* The recording open in Studio: a straight red bar, square corners. */
 .st-bin .rec-pick.on {
   background: var(--surface-2);
+  border-radius: 0;
   box-shadow: inset 3px 0 0 var(--red);
 }
 .rec-busy {
@@ -2260,6 +2262,10 @@ html[data-keyboard] .source:has(select:focus) {
 }
 .st-screen video.ready {
   opacity: 1;
+}
+.st-badge.top {
+  left: auto;
+  right: 8px;
 }
 .st-badge {
   position: absolute;
@@ -2582,7 +2588,66 @@ html[data-keyboard] .source:has(select:focus) {
 .st-keys {
   margin-right: 6px;
 }
+/* Track names on the left, the tracks scrolling beside them. */
+.st-tl-body {
+  display: flex;
+  min-width: 0;
+}
+.st-track-heads {
+  flex: none;
+  width: 78px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-right: 6px;
+}
+.st-th {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0 6px;
+  border-radius: 0;
+  background: transparent;
+  color: var(--ink-3);
+  font-size: 11px;
+  font-weight: 600;
+  text-align: left;
+  white-space: nowrap;
+}
+.st-th svg {
+  flex: none;
+  width: 13px;
+  height: 13px;
+}
+.st-th small {
+  font-family: var(--mono);
+  font-size: 9px;
+  font-weight: 400;
+}
+.st-th.on {
+  color: var(--ink);
+  box-shadow: inset 2px 0 0 var(--red);
+}
+.st-th.ruler {
+  height: 16px;
+  margin-bottom: 0;
+}
+.st-th.video {
+  height: 44px;
+  margin-top: 4px;
+}
+.st-th.audio {
+  height: 56px;
+}
+.st-th.words {
+  height: 22px;
+}
+.st-th.music {
+  height: 20px;
+}
 .st-tl-scroll {
+  flex: 1;
+  min-width: 0;
   overflow-x: auto;
   overflow-y: hidden;
 }
@@ -2596,6 +2661,24 @@ html[data-keyboard] .source:has(select:focus) {
 .st-ruler {
   position: relative;
   height: 16px;
+}
+/* A chapter mark: a small flag on the ruler, dragged to move it. */
+.st-chapter {
+  position: absolute;
+  z-index: 4;
+  top: 0;
+  width: 14px;
+  height: 16px;
+  margin-left: -2px;
+  color: var(--amber);
+  cursor: grab;
+}
+.st-chapter svg {
+  width: 14px;
+  height: 14px;
+}
+.st-chapter.on {
+  color: var(--ink);
 }
 .st-tick {
   position: absolute;
@@ -2620,10 +2703,133 @@ html[data-keyboard] .source:has(select:focus) {
   position: relative;
   overflow: hidden;
   background: var(--surface-2);
-  border-radius: 6px;
+  border-radius: 0;
 }
 .st-lane.video {
   height: 44px;
+}
+.st-lane.audio {
+  height: 56px;
+  color: var(--green);
+}
+.st-wave {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0.85;
+}
+.st-side {
+  position: absolute;
+  left: 4px;
+  font-family: var(--mono);
+  font-size: 9px;
+  color: var(--ink-3);
+  pointer-events: none;
+}
+.st-side.l {
+  top: 2px;
+}
+.st-side.r {
+  bottom: 2px;
+}
+/* Layouts along the bottom of the video track. */
+.st-layout {
+  position: absolute;
+  bottom: 0;
+  height: 13px;
+  padding: 0 4px;
+  background: rgba(64, 156, 255, 0.85);
+  color: #fff;
+  font-size: 9.5px;
+  line-height: 13px;
+  overflow: hidden;
+  white-space: nowrap;
+  pointer-events: none;
+}
+/* A picture or a video on the video track. */
+.st-insert {
+  position: absolute;
+  z-index: 1;
+  top: 3px;
+  bottom: 15px;
+  min-width: 6px;
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  padding: 0 8px 0 4px;
+  border: 1px solid #b98af5;
+  background: rgba(150, 100, 230, 0.85);
+  color: #fff;
+  font-size: 10px;
+  overflow: hidden;
+  white-space: nowrap;
+  cursor: grab;
+}
+.st-insert.video {
+  border-color: #f29a4b;
+  background: rgba(220, 120, 40, 0.85);
+}
+.st-insert.on {
+  outline: 2px solid var(--ink);
+  outline-offset: -1px;
+}
+.st-insert svg {
+  flex: none;
+  width: 12px;
+  height: 12px;
+}
+.st-insert-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.st-insert-end {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: 7px;
+  cursor: ew-resize;
+}
+/* A part of the sound made louder, quieter or silent. */
+.st-region {
+  position: absolute;
+  z-index: 1;
+  top: 0;
+  bottom: 0;
+  padding: 0 4px;
+  border-inline: 1px solid var(--amber);
+  background: rgba(242, 177, 75, 0.18);
+  color: var(--amber);
+  font-size: 9.5px;
+  line-height: 14px;
+  overflow: hidden;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.st-region.muted {
+  border-color: var(--ink-3);
+  background: rgba(0, 0, 0, 0.45);
+  color: var(--ink-2);
+}
+.st-region.up {
+  border-color: var(--green);
+  background: rgba(90, 209, 122, 0.16);
+  color: var(--green);
+}
+.st-region.on {
+  outline: 2px solid var(--ink);
+  outline-offset: -1px;
+}
+/* The part picked by dragging across a track. */
+.st-range {
+  position: absolute;
+  z-index: 2;
+  top: 0;
+  bottom: 0;
+  border-inline: 1px solid var(--ink);
+  background: rgba(255, 255, 255, 0.14);
+  pointer-events: none;
 }
 .st-strip {
   display: flex;
@@ -2792,4 +2998,66 @@ html[data-keyboard] .source:has(select:focus) {
   .st-export-label {
     display: none;
   }
+}
+
+/* Lists in the Studio tabs: inserts, parts of the sound, chapters, cuts. */
+.st-list {
+  list-style: none;
+  margin: 0 0 8px;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.st-list li {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.st-list li.on {
+  background: var(--surface-2);
+  box-shadow: inset 3px 0 0 var(--red);
+}
+.st-list-pick {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  border-radius: 0;
+  background: transparent;
+  text-align: left;
+}
+.st-list-pick:hover {
+  background: var(--hover);
+}
+.st-list-pick svg {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  color: var(--ink-3);
+}
+.st-list-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.st-detail {
+  border-top: 1px solid var(--line);
+  padding-top: 4px;
+}
+.num-input {
+  width: 76px;
+  padding: 4px 6px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface-2);
+  color: var(--ink);
+  font: inherit;
+}
+.btn.on {
+  box-shadow: 0 0 0 1.5px var(--ink) inset;
 }

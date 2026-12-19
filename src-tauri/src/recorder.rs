@@ -1555,8 +1555,11 @@ impl Session {
 
         // The mouse and keyboard, for the cursor, shortcuts, automatic zoom,
         // the drawing's place, and what counts as activity.
-        let input = if video && (effects.watches_input() || effects.drawing) {
-            let keyboard = effects.keystrokes || effects.auto_zoom || effects.short_export || effects.remove_silences;
+        // Always watched for a video: Studio's zoom, cursor highlight,
+        // shortcuts and vertical video work from them afterwards. Only
+        // shortcuts are kept from the keyboard, never what is typed.
+        let input = if video {
+            let keyboard = true;
             let sh = shared.clone();
             match Watcher::start(keyboard, 33, move |ev| {
                 let at = ev.as_ref().map(|e| e.0);
@@ -1656,22 +1659,6 @@ impl Session {
         self.shared.armed.store(false, Ordering::SeqCst);
         self.shared.live.begin();
         log::info!("countdown over: recording");
-    }
-
-    /// Switches the layout (screen, camera, side by side). None when the
-    /// layout can't change (no camera, or the effect is off).
-    pub fn next_layout(&self) -> Option<Layout> {
-        self.shared.live.next_layout(self.shared.rec_ms(None))
-    }
-
-    /// Marks a chapter here. False when nothing was marked.
-    pub fn chapter(&self) -> bool {
-        self.shared.rec_ms(None).is_some_and(|t| self.shared.live.chapter(t))
-    }
-
-    /// Marks "redo the last sentence" here.
-    pub fn redo(&self) -> bool {
-        self.shared.rec_ms(None).is_some_and(|t| self.shared.live.redo(t))
     }
 
     /// The recorded screen, window or area, when drawing on it is switched on.

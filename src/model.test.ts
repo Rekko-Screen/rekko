@@ -164,12 +164,35 @@ test("record options only carry what applies", () => {
   assert.equal(a.output_dir, "A");
 });
 
-test("microphone enhancement follows the setting", () => {
-  // Off by default; on only when the user turns it on.
+test("the voice is recorded as it is and cleaned up in Studio", () => {
   assert.equal(recordOptions(prefs(), screen, 1).audio.enhance, false);
-  assert.equal(recordOptions(prefs({ micEnhance: true, mic: true }), screen, 1).audio.enhance, true);
-  assert.equal(recordOptions(prefs({ micEnhance: false, mic: true }), screen, 1).audio.enhance, false);
-  assert.equal(recordOptions(prefs({ mode: "audio", micEnhance: false, mic: true }), null, 1).audio.enhance, false);
+  assert.equal(recordOptions(prefs({ cleanVoice: true, mic: true }), screen, 1).audio.enhance, false);
+  assert.equal(recordOptions(prefs({ mode: "audio", cleanVoice: true, mic: true }), null, 1).audio.enhance, false);
+  // The old switch carries over to Studio.
+  assert.equal(normalizePrefs({ micEnhance: true }).cleanVoice, true);
+  assert.equal(normalizePrefs({ micEnhance: true, cleanVoice: false }).cleanVoice, false);
+  assert.equal(studioPlan(prefs({ cleanVoice: true }), [0, 0], null, new Set()).sound.enhance, true);
+});
+
+test("live effects stay out of the recording, the retakes follow the old redo switch", () => {
+  const p = prefs({ cursorHighlight: true, keystrokes: true, cutRetakes: true, drawing: true });
+  const fx = recordOptions(p, screen, 1).effects!;
+  assert.deepEqual([fx.cursorHighlight, fx.keystrokes, fx.cutRetakes, fx.drawing], [false, false, false, true]);
+  assert.equal(effectsOf(p).cursorHighlight, true, "Studio draws it");
+  // Saved before 0.21: the redo switch became the retakes; a preset keeps matching.
+  const before = (preset: "raw" | "youtube", more: Record<string, unknown> = {}) => {
+    const o: Record<string, unknown> = { ...applyPreset(preset), ...more };
+    delete o.cutRetakes;
+    return normalizePrefs(o);
+  };
+  assert.equal(before("raw", { redo: true }).cutRetakes, true);
+  const yt = before("youtube");
+  assert.equal(yt.cutRetakes, true);
+  assert.equal(presetOf(yt), "youtube");
+  assert.equal(before("raw").cutRetakes, false);
+  assert.equal(presetOf(before("raw")), "raw");
+  // The layout, chapter and redo shortcuts are gone.
+  assert.deepEqual(Object.keys(activeShortcuts(prefs())).sort(), ["draw", "notes", "record", "screenshot"]);
 });
 
 test("loads old and broken settings", () => {
@@ -179,8 +202,8 @@ test("loads old and broken settings", () => {
   assert.equal(old.mode, "screen");
   assert.equal(old.recordShortcut, "Alt+R");
   assert.equal(old.camera, false);
-  // Microphone enhancement is off unless turned on.
-  assert.equal(old.micEnhance, false);
+  // Voice clean-up is off unless turned on.
+  assert.equal(old.cleanVoice, false);
   assert.equal(old.cameraPosition, null);
   assert.equal(old.shotShortcut, "full");
   // The old quality setting is gone: every value becomes the original resolution.
@@ -195,10 +218,9 @@ test("loads old and broken settings", () => {
   assert.equal(bad.recordShortcut, "Alt+R");
   assert.equal(bad.mic, false);
   assert.equal(normalizePrefs({ shotShortcut: "window", micEnhance: 1 }).shotShortcut, "full");
-  assert.equal(normalizePrefs({ micEnhance: 1 }).micEnhance, false);
+  assert.equal(normalizePrefs({ micEnhance: 1 }).cleanVoice, false);
   assert.equal(normalizePrefs({ shotShortcut: "area", micEnhance: false }).shotShortcut, "area");
-  assert.equal(normalizePrefs({ micEnhance: false }).micEnhance, false);
-  assert.equal(normalizePrefs({ micEnhance: true }).micEnhance, true);
+  assert.equal(normalizePrefs({ cleanVoice: true }).cleanVoice, true);
   // A dragged camera position is kept inside 0..1; anything else puts the camera back in its corner.
   assert.deepEqual(normalizePrefs({ cameraPosition: { x: 0.3, y: 0.7 } }).cameraPosition, { x: 0.3, y: 0.7 });
   assert.deepEqual(normalizePrefs({ cameraPosition: { x: -2, y: 4 } }).cameraPosition, { x: 0, y: 1 });
@@ -337,9 +359,6 @@ const FEATURES = [
   "cursorHighlight",
   "keystrokes",
   "drawing",
-  "layouts",
-  "chapters",
-  "redo",
   "notes",
   "intro",
   "outro",
@@ -425,7 +444,9 @@ test("effects sent with a recording match the backend's fields", () => {
   const body = /pub struct Effects \{([\s\S]*?)\n\}/.exec(rust)?.[1] ?? "";
   const fields = [...body.matchAll(/pub (\w+):/g)].map((x) => x[1].replace(/_(\w)/g, (_, c: string) => c.toUpperCase()));
   assert.ok(fields.length >= 10);
-  assert.deepEqual(Object.keys(effectsOf(DEFAULT_PREFS)).sort(), fields.sort());
+  // Set by Studio itself from the plan, not by the app.
+  const internal = ["chapters", "redo"];
+  assert.deepEqual(Object.keys(effectsOf(DEFAULT_PREFS)).sort(), fields.filter((f) => !internal.includes(f)).sort());
 });
 
 test("record options carry the effects of screen recordings only", () => {
@@ -444,14 +465,10 @@ test("a shortcut is registered only while its feature is on", () => {
   const off = activeShortcuts(plain());
   assert.equal(off.record, DEFAULT_PREFS.recordShortcut);
   assert.equal(off.screenshot, DEFAULT_PREFS.screenshotShortcut);
-  for (const a of ["draw", "layout", "chapter", "redo", "notes"] as const) assert.equal(off[a], null, a);
-  const on = activeShortcuts(plain({ drawing: true, layouts: true, chapters: true, redo: true, notes: true }));
+  for (const a of ["draw", "notes"] as const) assert.equal(off[a], null, a);
+  const on = activeShortcuts(plain({ drawing: true, notes: true }));
   assert.equal(on.draw, DEFAULT_PREFS.drawShortcut);
-  assert.equal(on.layout, DEFAULT_PREFS.layoutShortcut);
-  assert.equal(on.chapter, DEFAULT_PREFS.chapterShortcut);
-  assert.equal(on.redo, DEFAULT_PREFS.redoShortcut);
   assert.equal(on.notes, DEFAULT_PREFS.notesShortcut);
-  assert.equal(activeShortcuts(plain({ layouts: true, mode: "audio" })).layout, null);
 });
 
 test("two actions can't share a shortcut", () => {
@@ -524,7 +541,18 @@ test("the Studio plan carries the trim, the struck words and the music", () => {
   ];
   const p = prefs({ studioExport: "light", studioMusic: "C:\\m.mp3", studioMusicVolume: 30 });
   const plan = studioPlan(p, [250.4, 2600.6], words, new Set(["0:1", "1:0"]));
-  assert.deepEqual(plan, { trimStartMs: 250, trimEndMs: 2601, removed: [[400, 900], [2000, 2500]], export: "light", music: "C:\\m.mp3", musicVolume: 30 });
+  assert.deepEqual(plan, {
+    trimStartMs: 250,
+    trimEndMs: 2601,
+    removed: [[400, 900], [2000, 2500]],
+    export: "light",
+    music: "C:\\m.mp3",
+    musicVolume: 30,
+    layouts: [],
+    chapters: null,
+    inserts: [],
+    sound: { gainDb: 0, mono: false, enhance: false, regions: [] },
+  });
   assert.deepEqual(studioPlan(p, [-5, 0], null, new Set(["0:1"])).removed, []);
   assert.equal(studioPlan(p, [-5, 0], null, new Set()).trimStartMs, 0);
   assert.equal(keptMs(10_000, [0, 0], []), 10_000);

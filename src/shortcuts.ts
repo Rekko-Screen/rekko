@@ -5,9 +5,6 @@ export const DEFAULT_SHORTCUTS = {
   record: "Alt+R",
   screenshot: "Alt+P",
   draw: "Alt+D",
-  layout: "Alt+L",
-  chapter: "Alt+M",
-  redo: "Alt+Z",
   notes: "Alt+N",
 } as const;
 

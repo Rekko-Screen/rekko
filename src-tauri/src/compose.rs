@@ -23,19 +23,12 @@ pub enum Layout {
 }
 
 impl Layout {
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn next(self) -> Self {
         match self {
             Layout::Screen => Layout::Camera,
             Layout::Camera => Layout::SideBySide,
             Layout::SideBySide => Layout::Screen,
-        }
-    }
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Layout::Screen => "Screen",
-            Layout::Camera => "Camera",
-            Layout::SideBySide => "Side by side",
         }
     }
 }
@@ -122,6 +115,47 @@ pub fn draw_layout(
             }
             if let (Some(c), Some((x, y, pw, ph))) = (camera, camera_rect(layout, w, h)) {
                 canvas.draw_frame(c.data, c.w, c.h, cover_crop(c.w, c.h, pw, ph), x, y, pw, ph, mirror);
+            }
+        }
+    }
+}
+
+/// The camera's own picture inside its bubble at `x, y` (diameter `d`) of a
+/// recorded frame: the square inside the circle, or the middle of a
+/// silhouette's portrait frame (its sides and bottom fade out). x, y,
+/// width, height in pixels of the frame.
+pub fn bubble_picture(x: usize, y: usize, d: usize, silhouette: bool) -> (f32, f32, f32, f32) {
+    let d = d as f32;
+    let side = if silhouette { d * 0.8 } else { d * std::f32::consts::FRAC_1_SQRT_2 };
+    let left = x as f32 + (d - side) / 2.0;
+    let top = if silhouette { y as f32 + d * 0.04 } else { y as f32 + (d - side) / 2.0 };
+    (left, top, side, side)
+}
+
+/// A Studio layout made from a recorded frame `frame` (screen with the
+/// camera bubble burned in): the camera is the part `cam` of it, shown big.
+/// `crop` is the part of the screen shown (the zoom). Camera: the camera
+/// fitted in the middle on the backdrop. Side by side: the screen on the
+/// left, the camera filling the panel on the right.
+pub fn draw_from_bubble(canvas: &mut Canvas, layout: Layout, frame: Nv12, crop: (f32, f32, f32, f32), cam: (f32, f32, f32, f32), m: Matrix) {
+    let (w, h) = (canvas.w, canvas.h);
+    match layout {
+        Layout::Screen => canvas.draw_frame(frame.data, frame.w, frame.h, crop, 0, 0, w, h, false),
+        Layout::Camera => {
+            canvas.clear(rgb(m, BACKDROP));
+            let side = ((w.min(h) as f32 * 0.86) as usize & !1).max(2);
+            let (x, y) = (((w - side) / 2) & !1, ((h - side) / 2) & !1);
+            canvas.draw_frame(frame.data, frame.w, frame.h, cam, x, y, side, side, false);
+        }
+        Layout::SideBySide => {
+            canvas.clear(rgb(m, BACKDROP));
+            let (x, y, sw, sh) = fit_box(crop.2.round() as usize, crop.3.round() as usize, 0, 0, w - panel_width(w), h);
+            canvas.draw_frame(frame.data, frame.w, frame.h, crop, x, y, sw, sh, false);
+            if let Some((px, py, pw, ph)) = camera_rect(layout, w, h) {
+                // The panel is taller than wide: the middle of the camera's square.
+                let k = (pw as f32 / ph as f32).min(1.0);
+                let part = (cam.0 + cam.2 * (1.0 - k) / 2.0, cam.1, cam.2 * k, cam.3);
+                canvas.draw_frame(frame.data, frame.w, frame.h, part, px, py, pw, ph, false);
             }
         }
     }
@@ -721,5 +755,33 @@ mod tests {
         std::fs::remove_file(&png).ok();
         std::fs::remove_file(&bad).ok();
         std::fs::remove_dir(&dir).ok();
+    }
+
+    #[test]
+    fn studio_layouts_come_from_the_bubble() {
+        // The camera picture stays inside the circle.
+        let (x, y, w, h) = bubble_picture(100, 200, 200, false);
+        assert!((w - 141.42).abs() < 0.1 && w == h);
+        assert!((x - 129.29).abs() < 0.1 && (y - 229.29).abs() < 0.1);
+        let (_, sy, sw, _) = bubble_picture(100, 200, 200, true);
+        assert_eq!(sw, 160.0);
+        assert_eq!(sy, 208.0);
+        // A recorded frame: dark screen, a bright square where the camera is.
+        let (fw, fh) = (320, 180);
+        let mut frame = vec![16u8; fw * fh * 3 / 2];
+        frame[fw * fh..].fill(128);
+        for r in 100..160 {
+            frame[r * fw + 240..r * fw + 300].fill(235);
+        }
+        let cam = bubble_picture(230, 90, 80, false);
+        let src = Nv12 { data: &frame, w: fw, h: fh };
+        let m = Matrix::for_height(fh as u32);
+        for layout in [Layout::Camera, Layout::SideBySide] {
+            let mut out = vec![0u8; fw * fh * 3 / 2];
+            let mut c = Canvas::new(&mut out, fw, fh).unwrap();
+            draw_from_bubble(&mut c, layout, src, (0.0, 0.0, fw as f32, fh as f32), cam, m);
+            let bright = out[..fw * fh].iter().filter(|&&v| v > 200).count();
+            assert!(bright > fw * fh / 6, "{layout:?}: the camera is shown big ({bright})");
+        }
     }
 }

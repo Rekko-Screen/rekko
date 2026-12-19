@@ -24,12 +24,15 @@ pub struct Effects {
     pub keystrokes: bool,
     /// Drawing on the screen with a hotkey (live).
     pub drawing: bool,
-    /// Layout switching with a hotkey (live).
-    pub layouts: bool,
-    /// Chapter marks with a hotkey, listed for YouTube afterwards.
+    /// Chapter marks are listed for YouTube afterwards (set by Studio, not
+    /// sent by the app).
     pub chapters: bool,
-    /// "Redo last sentence" hotkey: cuts the sentence afterwards.
+    /// "Redo last sentence" marks (made while recording, before 0.21) cut
+    /// the sentence afterwards (set by Studio with the retakes).
     pub redo: bool,
+    /// Sentences started again are found from the words, and the first
+    /// try is cut (Studio).
+    pub cut_retakes: bool,
     pub auto_zoom: bool,
     pub zoom_level: f32,
     pub remove_silences: bool,
@@ -177,7 +180,9 @@ impl Effects {
         (self.has_cards() && !path.is_empty() && self.music_volume > 0).then(|| (path, self.music_volume.min(100) as f32 / 100.0))
     }
 
-    /// Mouse, clicks and keys must be watched during the recording.
+    /// Mouse, clicks and keys are needed by the editing (they are always
+    /// watched while recording a video).
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn watches_input(&self) -> bool {
         self.cursor_highlight || self.keystrokes || self.auto_zoom || self.short_export || self.auto_shorts || self.remove_silences
     }
@@ -185,7 +190,7 @@ impl Effects {
     /// Anything live drawn on the frames, so a still screen must still be
     /// redrawn at the frame rate.
     pub fn draws_live(&self) -> bool {
-        self.cursor_highlight || self.keys_live() || self.drawing || self.layouts
+        self.cursor_highlight || self.keys_live() || self.drawing
     }
 
     /// The video is edited after the recording (re-encoded).
@@ -199,6 +204,7 @@ impl Effects {
             || self.auto_shorts
             || self.keys_in_edit()
             || (self.redo && !log.redos.is_empty())
+            || self.cut_retakes
     }
 
     /// Something to do after the recording, even if only a chapter list.
@@ -233,7 +239,7 @@ impl Effects {
     /// What was said is needed before the cuts are final: the "um"s and
     /// the chapters come from it.
     pub fn listens_first(&self) -> bool {
-        self.cut_fillers || self.auto_chapters || self.auto_shorts || self.youtube_text
+        self.cut_fillers || self.cut_retakes || self.auto_chapters || self.auto_shorts || self.youtube_text
     }
 
     /// The subtitles are translated into English.
@@ -282,7 +288,7 @@ mod tests {
     #[test]
     fn what_needs_a_pass_afterwards() {
         let mut log = EventLog::default();
-        let mut e = Effects { cursor_highlight: true, drawing: true, layouts: true, ..Default::default() };
+        let mut e = Effects { cursor_highlight: true, drawing: true, ..Default::default() };
         assert!(!e.needs_post(&log) && e.draws_live());
         e.chapters = true;
         assert!(!e.needs_post(&log));

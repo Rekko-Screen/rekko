@@ -222,6 +222,44 @@ pub fn chapters(words: &[Timed], marks: &[u64], timeline: &Timeline, custom: &[S
     chapter_text(&chapter_list(words, marks, timeline, custom))
 }
 
+/// A sentence said again this soon after the first try counts as a retake.
+const RETAKE_GAP_MS: u64 = 12_000;
+
+/// The words of a sentence for comparing, "um"s left out.
+fn retake_words(sentence: &[Timed]) -> Vec<String> {
+    sentence.iter().filter(|w| !is_filler(&w.2)).map(|w| key(&w.2)).filter(|k| !k.is_empty()).collect()
+}
+
+/// Retakes: a sentence started again within a few seconds (the next one or
+/// the one after begins with the same words). The earlier try is cut, from
+/// its first word to the start of the one said again. `sentences` in
+/// recording order.
+pub fn retake_cuts(sentences: &[Vec<Timed>]) -> Vec<(u64, u64)> {
+    let said: Vec<(&Vec<Timed>, Vec<String>)> = sentences.iter().filter(|s| !s.is_empty()).map(|s| (s, retake_words(s))).collect();
+    let mut cuts: Vec<(u64, u64)> = Vec::new();
+    for i in 0..said.len() {
+        let (first, a) = (&said[i].0, &said[i].1);
+        if a.len() < 2 || cuts.last().is_some_and(|c| c.1 > first[0].0) {
+            continue;
+        }
+        let end = first.last().map_or(0, |w| w.1);
+        for (again, b) in said.iter().skip(i + 1).take(2) {
+            let start = again[0].0;
+            if start > end + RETAKE_GAP_MS {
+                break;
+            }
+            let same = a.iter().zip(b.iter()).take_while(|(x, y)| x == y).count();
+            // Three words alike, or a short try said again whole.
+            let retake = same >= 3 || (a.len() <= 3 && same == a.len());
+            if retake && b.len() >= 2 {
+                cuts.push((first[0].0, start));
+                break;
+            }
+        }
+    }
+    cuts
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -306,5 +344,29 @@ mod tests {
         let w = talk(&["serveur", "linux", "terminal"], 0, 100);
         assert_eq!(chapters(&w, &[], &Timeline::new(300_000, &[], 0, 0), &[]), None);
         assert_eq!(chapters(&[], &[], &Timeline::new(300_000, &[], 0, 0), &[]), None);
+    }
+
+    fn sentence(at: u64, text: &str) -> Vec<Timed> {
+        text.split(' ').enumerate().map(|(i, w)| (at + i as u64 * 300, at + i as u64 * 300 + 250, w.to_string())).collect()
+    }
+
+    #[test]
+    fn a_sentence_said_again_cuts_the_first_try() {
+        let s = vec![
+            sentence(0, "Bonjour à tous."),
+            sentence(2_000, "Aujourd'hui on va installer, euh"),
+            sentence(4_500, "Aujourd'hui on va installer Supabase sur le VPS."),
+            sentence(9_000, "Ensuite on ouvre le terminal."),
+            sentence(12_000, "Ensuite on lance la commande."),
+        ];
+        let cuts = retake_cuts(&s);
+        assert_eq!(cuts, vec![(2_000, 4_500)], "only the false start; two words alike isn't a retake");
+        // A short try said again whole, with another sentence in between.
+        let s = vec![sentence(0, "Click Save."), sentence(1_500, "No wait."), sentence(3_000, "Click Save at the top.")];
+        assert_eq!(retake_cuts(&s), vec![(0, 3_000)]);
+        // Too far apart: a new sentence, not a retake.
+        let s = vec![sentence(0, "Open the settings page now."), sentence(30_000, "Open the settings page again.")];
+        assert!(retake_cuts(&s).is_empty());
+        assert!(retake_cuts(&[]).is_empty());
     }
 }

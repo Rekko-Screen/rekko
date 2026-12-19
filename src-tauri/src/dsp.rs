@@ -559,14 +559,20 @@ impl MicEnhancer {
     pub fn process(&mut self, samples: &mut [f32]) {
         for s in samples.iter_mut() {
             let x = self.hpf.tick(*s);
-            self.block_peak = self.block_peak.max(x.abs());
-            *s = x * self.gain;
-            self.gain += self.gain_step;
-            self.count += 1;
-            if self.count == BLOCK {
-                self.control();
-            }
+            *s = x * self.follow(x);
         }
+    }
+
+    /// Follows one filtered sample `x` and gives the gain to apply to it.
+    fn follow(&mut self, x: f32) -> f32 {
+        self.block_peak = self.block_peak.max(x.abs());
+        let g = self.gain;
+        self.gain += self.gain_step;
+        self.count += 1;
+        if self.count == BLOCK {
+            self.control();
+        }
+        g
     }
 
     fn control(&mut self) {
@@ -611,6 +617,35 @@ impl MicEnhancer {
 
         let target = undb(self.agc_db + self.gate_db);
         self.gain_step = (target - self.gain) / BLOCK as f32;
+    }
+}
+
+/// The same clean-up for a stereo recording (Studio): one gain worked out
+/// from both sides, so the picture of the sound stays where it was.
+pub struct StereoEnhancer {
+    ctl: MicEnhancer,
+    left: HighPass,
+    right: HighPass,
+}
+
+impl Default for StereoEnhancer {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl StereoEnhancer {
+    pub fn new() -> Self {
+        StereoEnhancer { ctl: MicEnhancer::new(), left: HighPass::new(80.0, RATE), right: HighPass::new(80.0, RATE) }
+    }
+
+    /// One 48 kHz stereo frame, cleaned up.
+    pub fn tick(&mut self, l: f32, r: f32) -> (f32, f32) {
+        let (l, r) = (self.left.tick(l), self.right.tick(r));
+        // The louder side leads, so a voice on one side alone isn't halved.
+        let lead = if l.abs() >= r.abs() { l } else { r };
+        let g = self.ctl.follow(lead);
+        (l * g, r * g)
     }
 }
 
@@ -1083,6 +1118,24 @@ mod tests {
                 ((*seed >> 8) as f32 / (1u32 << 24) as f32 * 2.0 - 1.0) * a
             })
             .collect()
+    }
+
+    #[test]
+    fn stereo_enhancer_raises_both_sides_alike() {
+        let mut e = StereoEnhancer::new();
+        let mut last = (0.0f32, 0.0f32);
+        // Quiet speech-like tone, louder on the left.
+        for i in 0..(RATE as usize * 3) {
+            let x = (i as f32 * 2.0 * std::f32::consts::PI * 300.0 / RATE as f32).sin() * 0.05;
+            last = e.tick(x, x * 0.5);
+            if i > RATE as usize * 2 && x.abs() > 0.045 {
+                // The two sides keep their balance.
+                let ratio = last.1 / last.0;
+                assert!((ratio - 0.5).abs() < 0.05, "ratio {ratio}");
+            }
+        }
+        assert!(e.ctl.agc_db() > 3.0, "quiet speech is raised: {} dB", e.ctl.agc_db());
+        assert!(last.0.abs() <= 1.0);
     }
 
     #[test]

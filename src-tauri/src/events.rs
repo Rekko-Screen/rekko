@@ -117,6 +117,31 @@ impl EventLog {
         self.bubble.iter().rev().find(|b| b.0 <= t).and_then(|b| b.1)
     }
 
+    /// Where the mouse was at `t`, between the samples around it. None
+    /// before the first one.
+    pub fn mouse_at(&self, t: u64) -> Option<(f32, f32)> {
+        let i = self.moves.partition_point(|m| m.t <= t);
+        let a = self.moves.get(i.checked_sub(1)?)?;
+        // Clicks are exact: right after one, the mouse is where it clicked.
+        if let Some(c) = self.clicks.iter().rev().find(|c| c.t <= t && c.t >= a.t) {
+            return Some((c.x, c.y));
+        }
+        match self.moves.get(i) {
+            // Samples are about 100 ms apart while it moves; a longer gap
+            // means it stood still until the next one.
+            Some(b) if b.t > a.t && b.t - a.t <= 250 => {
+                let k = (t - a.t) as f32 / (b.t - a.t) as f32;
+                Some((a.x + (b.x - a.x) * k, a.y + (b.y - a.y) * k))
+            }
+            _ => Some((a.x, a.y)),
+        }
+    }
+
+    /// Clicks from `from` up to `t` (for the ripples still showing at `t`).
+    pub fn clicks_since(&self, from: u64, t: u64) -> impl Iterator<Item = &Click> {
+        self.clicks.iter().filter(move |c| c.t >= from && c.t <= t)
+    }
+
     /// Clicks and typing for the zoom, while the screen fills the video.
     pub fn zoom_actions(&self) -> (Vec<Focus>, Vec<Focus>) {
         let screen = |f: &Focus| self.layout_at(f.t) == Layout::Screen;
@@ -129,6 +154,25 @@ impl EventLog {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_mouse_glides_between_samples() {
+        let mut log = EventLog::default();
+        assert_eq!(log.mouse_at(10), None);
+        log.mouse(1000, 0.2, 0.5);
+        log.mouse(1100, 0.4, 0.5);
+        log.mouse(5000, 0.9, 0.9);
+        assert_eq!(log.mouse_at(900), None);
+        let (x, _) = log.mouse_at(1050).unwrap();
+        assert!((x - 0.3).abs() < 1e-4);
+        // Still between 1100 and 5000.
+        assert_eq!(log.mouse_at(3000), Some((0.4, 0.5)));
+        assert_eq!(log.mouse_at(9000), Some((0.9, 0.9)));
+        log.click(1060, 0.33, 0.6, false);
+        assert_eq!(log.mouse_at(1080), Some((0.33, 0.6)));
+        assert_eq!(log.clicks_since(1000, 1080).count(), 1);
+        assert_eq!(log.clicks_since(1070, 1080).count(), 0);
+    }
 
     #[test]
     fn samples_are_thinned() {

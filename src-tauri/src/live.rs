@@ -195,54 +195,12 @@ impl Live {
         }
     }
 
-    /// Switches to the next layout. None when layouts are off or there is
-    /// no camera.
-    pub fn next_layout(&self, rec_ms: Option<u64>) -> Option<Layout> {
-        if !self.effects.layouts || !self.camera {
-            return None;
-        }
-        let layout = {
-            let mut s = self.state.lock();
-            s.layout = s.layout.next();
-            s.layout
-        };
-        if let Some(t) = rec_ms {
-            self.log.lock().layout(t, layout);
-        }
-        log::info!("layout: {}", layout.label());
-        Some(layout)
-    }
-
     /// The recording started (the countdown reached zero): the log begins.
     pub fn begin(&self) {
         let layout = self.layout();
         let mut log = self.log.lock();
         *log = EventLog::default();
         log.layout(0, layout);
-    }
-
-    pub fn chapter(&self, t: u64) -> bool {
-        if !self.effects.chapters {
-            return false;
-        }
-        let mut log = self.log.lock();
-        if log.chapters.last().is_some_and(|&c| t < c + 1000) {
-            return false; // a double press
-        }
-        log.chapters.push(t);
-        true
-    }
-
-    pub fn redo(&self, t: u64) -> bool {
-        if !self.effects.redo {
-            return false;
-        }
-        let mut log = self.log.lock();
-        if log.redos.last().is_some_and(|&c| t < c + 500) {
-            return false;
-        }
-        log.redos.push(t);
-        true
     }
 
     pub fn take_log(&self) -> EventLog {
