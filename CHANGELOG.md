@@ -20,6 +20,10 @@ run `Rekko.exe`, no installation). Windows 10 1903+ or Windows 11 (64-bit) with 
     colour can be changed.
 - Both are off by default.
 
+### Changed
+- The Recordings button at the bottom left of the home screen is just its icon now (its name
+  shows when you point at it).
+
 ## [0.23.0] - 2026-12-19
 
 Download `Rekko_0.23.0_x64_Setup.exe` (installer) or `Rekko_0.23.0_x64_portable.zip` (unzip and

@@ -5153,9 +5153,8 @@ export default function App() {
           </div>
 
           <footer class="foot">
-            <button type="button" class="foot-btn" title={`Your recordings (${currentFolder() || (audioOnly() ? "Music" : "Videos")})`} disabled={busy()} onClick={openLibrary}>
+            <button type="button" class="icon-btn" title={`Your recordings (${currentFolder() || (audioOnly() ? "Music" : "Videos")})`} aria-label="Recordings" disabled={busy()} onClick={openLibrary}>
               <IconList />
-              <span>Recordings</span>
             </button>
             <span class="foot-actions">
               <span class="menu-anchor">
