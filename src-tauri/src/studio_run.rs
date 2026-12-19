@@ -58,6 +58,18 @@ pub struct Info {
     /// Words heard, if they were, for this language and these custom words.
     pub transcript: Option<Vec<Vec<crate::edit_plan::Timed>>>,
     pub made: Vec<Made>,
+    /// Chapter marks made while recording.
+    pub chapters: Vec<u64>,
+    /// The camera bubble was in the video (so Studio can make layouts).
+    pub camera: bool,
+    /// Layouts switched while recording (drawn into the video then).
+    pub live_layouts: bool,
+    /// "Redo" marks made while recording.
+    pub redos: usize,
+    /// Mouse and clicks were saved (for the cursor highlight).
+    pub has_mouse: bool,
+    /// Shortcuts were drawn into the video while recording.
+    pub keys_live: bool,
 }
 
 /// A file made from a recording.
@@ -101,6 +113,12 @@ pub fn info(path: &Path, language: &str, words: &str) -> Result<Info, String> {
         duration_ms: sc.duration_ms,
         audio: sc.audio,
         has_events: !log.moves.is_empty() || !log.clicks.is_empty(),
+        chapters: log.chapters.clone(),
+        camera: log.bubble.iter().any(|b| b.1.is_some()),
+        live_layouts: log.layouts.iter().any(|l| l.1 != crate::compose::Layout::Screen),
+        redos: log.redos.len(),
+        has_mouse: !log.moves.is_empty(),
+        keys_live: sc.keys_live,
         transcript: sc.transcript.filter(|t| t.key == key).map(|t| t.sentences),
         made: made_files(path),
     })
@@ -127,6 +145,10 @@ fn studio_effects(mut fx: Effects, sc: &Sidecar) -> Effects {
         fx.keystrokes = false;
     }
     fx.short_export = false;
+    // Chapter marks always count; "redo" marks made while recording go with
+    // the retakes.
+    fx.chapters = true;
+    fx.redo = fx.cut_retakes;
     fx
 }
 
@@ -161,7 +183,18 @@ pub fn make_job(path: &Path, effects: Effects, plan: &Plan, data_dir: PathBuf) -
         trim: plan.trim(sc.duration_ms),
         bed: plan.bed().map(|(p, g)| (PathBuf::from(p), g)),
         words,
+        layouts: plan.layouts.clone(),
+        inserts: plan.inserts(sc.duration_ms),
+        sound: plan.sound.checked(),
     };
+    let mut sc = sc;
+    // Chapter marks: the ones set in Studio, or those made while recording.
+    if let Some(marks) = &plan.chapters {
+        let mut marks: Vec<u64> = marks.iter().copied().filter(|&t| t < sc.duration_ms).collect();
+        marks.sort_unstable();
+        marks.dedup();
+        sc.log.chapters = marks;
+    }
     Ok(job_for(path, sc, effects, data_dir, Some(job)))
 }
 
@@ -183,6 +216,60 @@ pub fn transcript(path: &Path, effects: Effects, data_dir: PathBuf, progress: &m
         log::warn!("couldn't keep the words of {}: {e}", path.display());
     }
     Ok(words)
+}
+
+/// The sound of `path` drawn for the audio track (worked out once, then
+/// kept next to it).
+pub fn wave(path: &Path) -> Result<studio::Wave, String> {
+    let sc = details(path)?;
+    let cache = studio::wave_path(path);
+    if let Some(w) = std::fs::read_to_string(&cache).ok().and_then(|t| serde_json::from_str::<studio::Wave>(&t).ok()) {
+        if w.duration_ms == sc.duration_ms && w.left.len() == studio::WAVE_SLICES {
+            return Ok(w);
+        }
+    }
+    if !sc.audio {
+        return Err("This recording has no sound.".into());
+    }
+    crate::recorder::ensure_com();
+    crate::mf_writer::mf_startup()?;
+    let mut b = studio::WaveBuilder::new(sc.duration_ms);
+    let found = mf_reader::for_each_audio(path, |pos, pcm| {
+        b.push(pos, pcm);
+        Ok(())
+    })?;
+    if !found {
+        return Err("This recording has no sound.".into());
+    }
+    let w = b.finish();
+    if let Ok(text) = serde_json::to_string(&w) {
+        let _ = std::fs::create_dir_all(cache.parent().unwrap_or(Path::new(".")));
+        let _ = std::fs::write(&cache, text);
+    }
+    Ok(w)
+}
+
+/// What a file put on the video track is: its kind, size and length.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Media {
+    pub kind: studio::InsertKind,
+    pub width: u32,
+    pub height: u32,
+    pub duration_ms: u64,
+}
+
+/// Checks a picture or video before it goes on the video track.
+pub fn media(path: &Path) -> Result<Media, String> {
+    let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+    if matches!(ext.as_str(), "png" | "jpg" | "jpeg") {
+        let (w, h) = image::image_dimensions(path).map_err(|_| "Rekko can't read this picture. Use a PNG or JPEG.".to_string())?;
+        return Ok(Media { kind: studio::InsertKind::Image, width: w, height: h, duration_ms: 0 });
+    }
+    crate::recorder::ensure_com();
+    crate::mf_writer::mf_startup()?;
+    let p = mf_reader::probe(path).map_err(|_| "Rekko can't read this video. Use an MP4 file.".to_string())?;
+    Ok(Media { kind: studio::InsertKind::Video, width: p.width, height: p.height, duration_ms: p.duration_ms })
 }
 
 /// The picture of `path` at `at_ms`, at its own size (NV12).

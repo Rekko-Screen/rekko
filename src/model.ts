@@ -13,9 +13,12 @@ import type {
   Effects,
   EncoderPref,
   FormatStatus,
+  Insert,
+  Layout,
   RecordOptions,
   Resolution,
   ShortcutAction,
+  Sound,
   SourceSel,
   Sources,
   VideoFormat,
@@ -51,8 +54,11 @@ export type Prefs = {
   screenshotShortcut: string;
   /** What the screenshot shortcut captures: the last kind picked in the screenshot menu. */
   shotShortcut: ShotKind;
-  /** Microphone clean-up: noise reduction and level control. */
-  micEnhance: boolean;
+  /**
+   * Studio's voice clean-up: rumble, room noise between sentences and an
+   * even level. Until 0.21 it ran while recording, as `micEnhance`.
+   */
+  cleanVoice: boolean;
   /** File format of video recordings. */
   videoFormat: VideoFormat;
   /** File format of audio-only recordings. */
@@ -79,7 +85,8 @@ export type Prefs = {
   /** Exact video bitrate in kbps (advanced); 0 lets `videoQuality` decide. */
   videoKbps: number;
 
-  // While recording (each off by default, each with its own switch).
+  // Studio, drawn from the mouse and keys saved while recording (each off
+  // by default). Until 0.21 they were drawn while recording.
   /** A soft halo around the mouse and a ripple on every click. */
   cursorHighlight: boolean;
   /** Halo and ripples, ripples only, or the halo only. */
@@ -88,18 +95,11 @@ export type Prefs = {
   cursorColor: string;
   /** Keyboard shortcuts pressed (Ctrl+S…) shown at the bottom of the video. */
   keystrokes: boolean;
+
+  // Tools while recording (each off by default, each with its own switch).
   /** Draw on the screen (pen, arrows, circles) with `drawShortcut`. */
   drawing: boolean;
   drawShortcut: string;
-  /** Switch the layout (screen, camera, side by side) with `layoutShortcut`. */
-  layouts: boolean;
-  layoutShortcut: string;
-  /** Mark a chapter with `chapterShortcut`; a list for YouTube comes with the video. */
-  chapters: boolean;
-  chapterShortcut: string;
-  /** Cut the last sentence out with `redoShortcut`, to say it again. */
-  redo: boolean;
-  redoShortcut: string;
   /** A notes window you see but the recording doesn't, opened with `notesShortcut`. */
   notes: boolean;
   notesShortcut: string;
@@ -122,6 +122,8 @@ export type Prefs = {
   subtitleTarget: SubtitleTarget;
   /** Cut the "um"s and words said twice in a row (Wizard). */
   cutFillers: boolean;
+  /** A sentence started again: the first try is cut (replaces 0.20's "Redo sentence" shortcut). */
+  cutRetakes: boolean;
   /** A YouTube chapter list found from what was said (Wizard). */
   autoChapters: boolean;
   /** The 2 or 3 best moments as vertical Shorts, from what was said (Wizard). */
@@ -260,9 +262,6 @@ export const SHORTCUT_KEYS = [
   "recordShortcut",
   "screenshotShortcut",
   "drawShortcut",
-  "layoutShortcut",
-  "chapterShortcut",
-  "redoShortcut",
   "notesShortcut",
 ] as const;
 export type ShortcutKey = (typeof SHORTCUT_KEYS)[number];
@@ -330,7 +329,7 @@ export const DEFAULT_PREFS: Prefs = {
   recordShortcut: DEFAULT_SHORTCUTS.record,
   screenshotShortcut: DEFAULT_SHORTCUTS.screenshot,
   shotShortcut: "full",
-  micEnhance: false,
+  cleanVoice: false,
   videoFormat: "mp4",
   audioFormat: "m4a",
   recordCountdown: 3,
@@ -346,12 +345,6 @@ export const DEFAULT_PREFS: Prefs = {
   keystrokes: false,
   drawing: false,
   drawShortcut: DEFAULT_SHORTCUTS.draw,
-  layouts: false,
-  layoutShortcut: DEFAULT_SHORTCUTS.layout,
-  chapters: false,
-  chapterShortcut: DEFAULT_SHORTCUTS.chapter,
-  redo: false,
-  redoShortcut: DEFAULT_SHORTCUTS.redo,
   notes: false,
   notesShortcut: DEFAULT_SHORTCUTS.notes,
   cameraBackground: "off",
@@ -363,6 +356,7 @@ export const DEFAULT_PREFS: Prefs = {
   subtitleWords: "",
   subtitleTarget: "",
   cutFillers: true,
+  cutRetakes: true,
   autoChapters: true,
   autoShorts: false,
   youtubeText: true,
@@ -540,7 +534,8 @@ export function normalizePrefs(raw: unknown): Prefs {
     recordShortcut: shortcut(o.recordShortcut, d.recordShortcut),
     screenshotShortcut: shortcut(o.screenshotShortcut, d.screenshotShortcut),
     shotShortcut: oneOf(o.shotShortcut, ["full", "area"] as const, d.shotShortcut),
-    micEnhance: bool(o.micEnhance, d.micEnhance),
+    // The microphone clean-up moved from recording to Studio.
+    cleanVoice: bool(o.cleanVoice, bool(o.micEnhance, d.cleanVoice)),
     videoFormat: oneOf(o.videoFormat, VIDEO_FORMATS.map((f) => f.id), d.videoFormat),
     audioFormat: oneOf(o.audioFormat, AUDIO_FORMATS.map((f) => f.id), d.audioFormat),
     recordCountdown: oneOf(o.recordCountdown, COUNTDOWNS, o.countdown ? oneOf(o.countdown, COUNTDOWNS, d.recordCountdown) : d.recordCountdown),
@@ -556,12 +551,6 @@ export function normalizePrefs(raw: unknown): Prefs {
     keystrokes: bool(o.keystrokes, d.keystrokes),
     drawing: bool(o.drawing, d.drawing),
     drawShortcut: shortcut(o.drawShortcut, d.drawShortcut),
-    layouts: bool(o.layouts, d.layouts),
-    layoutShortcut: shortcut(o.layoutShortcut, d.layoutShortcut),
-    chapters: bool(o.chapters, d.chapters),
-    chapterShortcut: shortcut(o.chapterShortcut, d.chapterShortcut),
-    redo: bool(o.redo, d.redo),
-    redoShortcut: shortcut(o.redoShortcut, d.redoShortcut),
     notes: bool(o.notes, d.notes),
     notesShortcut: shortcut(o.notesShortcut, d.notesShortcut),
     cameraBackground: oneOf(o.cameraBackground, ["off", "blur", "silhouette"] as const, o.cameraBlur === true ? "blur" : d.cameraBackground),
@@ -573,6 +562,7 @@ export function normalizePrefs(raw: unknown): Prefs {
     subtitleWords: str(o.subtitleWords, d.subtitleWords).slice(0, SUBTITLE_WORDS_MAX),
     subtitleTarget: oneOf(o.subtitleTarget, ["", "en"] as const, d.subtitleTarget),
     cutFillers: bool(o.cutFillers, d.cutFillers),
+    cutRetakes: bool(o.cutRetakes, d.cutRetakes),
     autoChapters: bool(o.autoChapters, d.autoChapters),
     autoShorts: bool(o.autoShorts, d.autoShorts),
     youtubeText: bool(o.youtubeText, d.youtubeText),
@@ -628,13 +618,32 @@ export function normalizePrefs(raw: unknown): Prefs {
     if (!hasSteps(p)) Object.assign(p, PRESET_STEPS.youtube);
     p.studioPreset = presetOf(p) ?? "youtube";
   }
+  // 0.21: the "Redo sentence" shortcut became Studio's retake cut. Settings
+  // saved before keep their preset: the retakes follow it, or the old switch.
+  if (!("cutRetakes" in o) && Object.keys(o).length > 0) {
+    const was = STUDIO_PRESETS.find((k) => STEP_KEYS.every((s) => s === "cutRetakes" || p[s] === PRESET_STEPS[k][s]) && p.studioExport === PRESET_STEPS[k].studioExport);
+    p.cutRetakes = o.redo === true || (was ? PRESET_STEPS[was].cutRetakes : false);
+  }
   return p;
 }
 
 /** Any step Studio would do (the recording would not come out as it was). */
 export function hasSteps(p: Prefs): boolean {
   return (
-    p.autoZoom || p.removeSilences || p.subtitles || p.intro || p.outro || p.cutFillers || p.autoChapters || p.autoShorts || p.youtubeText || (p.subtitleFiles && (p.subtitleFileSpoken || p.subtitleFileEnglish))
+    p.autoZoom ||
+    p.removeSilences ||
+    p.subtitles ||
+    p.intro ||
+    p.outro ||
+    p.cutFillers ||
+    p.cutRetakes ||
+    p.autoChapters ||
+    p.autoShorts ||
+    p.youtubeText ||
+    p.cleanVoice ||
+    p.cursorHighlight ||
+    p.keystrokes ||
+    (p.subtitleFiles && (p.subtitleFileSpoken || p.subtitleFileEnglish))
   );
 }
 
@@ -643,9 +652,6 @@ const ARTISAN_OFF = {
   cursorHighlight: false,
   keystrokes: false,
   drawing: false,
-  layouts: false,
-  chapters: false,
-  redo: false,
   notes: false,
   cameraBackground: "off",
   autoZoom: false,
@@ -676,9 +682,6 @@ export function activeShortcuts(p: Prefs): Record<ShortcutAction, string | null>
     record: p.recordShortcut,
     screenshot: p.screenshotShortcut,
     draw: p.drawing ? p.drawShortcut : null,
-    layout: p.layouts && p.mode === "screen" ? p.layoutShortcut : null,
-    chapter: p.chapters ? p.chapterShortcut : null,
-    redo: p.redo ? p.redoShortcut : null,
     notes: p.notes ? p.notesShortcut : null,
   };
 }
@@ -690,9 +693,6 @@ export const SHORTCUT_OF: Record<ShortcutAction, ShortcutKey> = {
   record: "recordShortcut",
   screenshot: "screenshotShortcut",
   draw: "drawShortcut",
-  layout: "layoutShortcut",
-  chapter: "chapterShortcut",
-  redo: "redoShortcut",
   notes: "notesShortcut",
 };
 
@@ -709,9 +709,6 @@ export const SHORTCUT_NAMES: Record<ShortcutKey, string> = {
   recordShortcut: "Record",
   screenshotShortcut: "Screenshot",
   drawShortcut: "Draw on screen",
-  layoutShortcut: "Switch layout",
-  chapterShortcut: "Add a chapter",
-  redoShortcut: "Redo last sentence",
   notesShortcut: "Notes",
 };
 
@@ -836,7 +833,8 @@ export function recordOptions(p: Prefs, source: SourceSel | null, cameras: numbe
     source: audio ? null : source,
     fps: p.fps,
     resolution: p.resolution,
-    audio: { mic: p.mic, system: p.system, enhance: p.micEnhance },
+    // The voice is cleaned up in Studio now: the recording keeps it as it was.
+    audio: { mic: p.mic, system: p.system, enhance: false },
     cursor: audio ? false : p.cursor,
     camera: cameraInUse(p, cameras) ? cameraOptions(p) : null,
     output_dir: folderFor(p, audio ? "audio" : "video"),
@@ -844,12 +842,21 @@ export function recordOptions(p: Prefs, source: SourceSel | null, cameras: numbe
     gpu_known_bad: p.gpuBad,
     video_format: usableFormat(p.videoFormat, DEFAULT_PREFS.videoFormat, formats),
     audio_format: usableFormat(p.audioFormat, DEFAULT_PREFS.audioFormat, formats),
-    effects: audio ? undefined : effectsOf(p),
+    effects: audio ? undefined : recordEffects(p),
     quality: { audioKbps: p.audioKbps, video: p.videoQuality, videoKbps: p.videoKbps },
   };
 }
 
-/** The effects switched on in Settings, for a screen recording. */
+/**
+ * What a recording does while it runs: only the live tools. Everything that
+ * makes the video better (cursor highlight, shortcuts, layouts, chapters,
+ * retakes, the voice) is done in Studio from what the recording saves.
+ */
+export function recordEffects(p: Prefs): Effects {
+  return { ...effectsOf(p), cursorHighlight: false, keystrokes: false, cutRetakes: false };
+}
+
+/** The steps and their settings, for Studio. */
 export function effectsOf(p: Prefs): Effects {
   return {
     cursorHighlight: p.cursorHighlight,
@@ -857,9 +864,7 @@ export function effectsOf(p: Prefs): Effects {
     cursorColor: p.cursorColor,
     keystrokes: p.keystrokes,
     drawing: p.drawing,
-    layouts: p.layouts,
-    chapters: p.chapters,
-    redo: p.redo,
+    cutRetakes: p.cutRetakes,
     autoZoom: p.autoZoom,
     zoomLevel: p.zoomLevel,
     removeSilences: p.removeSilences,
@@ -912,6 +917,7 @@ export const PRESET_STEPS: Record<StudioPreset, Pick<Prefs, StepKey> & { studioE
   youtube: {
     removeSilences: true,
     cutFillers: true,
+    cutRetakes: true,
     autoZoom: true,
     subtitles: true,
     autoChapters: true,
@@ -923,6 +929,7 @@ export const PRESET_STEPS: Record<StudioPreset, Pick<Prefs, StepKey> & { studioE
   short: {
     removeSilences: true,
     cutFillers: true,
+    cutRetakes: true,
     autoZoom: false,
     subtitles: true,
     autoChapters: false,
@@ -934,6 +941,7 @@ export const PRESET_STEPS: Record<StudioPreset, Pick<Prefs, StepKey> & { studioE
   raw: {
     removeSilences: false,
     cutFillers: false,
+    cutRetakes: false,
     autoZoom: false,
     subtitles: false,
     autoChapters: false,
@@ -945,7 +953,7 @@ export const PRESET_STEPS: Record<StudioPreset, Pick<Prefs, StepKey> & { studioE
 };
 
 /** The steps a preset sets (the intro and outro stay as they are). */
-export const STEP_KEYS = ["removeSilences", "cutFillers", "autoZoom", "subtitles", "autoChapters", "youtubeText", "autoShorts", "subtitleFiles"] as const;
+export const STEP_KEYS = ["removeSilences", "cutFillers", "cutRetakes", "autoZoom", "subtitles", "autoChapters", "youtubeText", "autoShorts", "subtitleFiles"] as const;
 export type StepKey = (typeof STEP_KEYS)[number];
 
 /** The settings after picking `preset`. */
@@ -962,7 +970,7 @@ export function presetOf(p: Prefs): StudioPreset | null {
 
 /** Steps that need the speech model. */
 export function needsWords(p: Prefs): boolean {
-  return p.subtitles || p.cutFillers || p.autoChapters || p.autoShorts || p.youtubeText || p.subtitleFiles;
+  return p.subtitles || p.cutFillers || p.cutRetakes || p.autoChapters || p.autoShorts || p.youtubeText || p.subtitleFiles;
 }
 
 /** What Studio is asked to do besides the steps (see `studio::Plan`). */
@@ -973,6 +981,10 @@ export type StudioPlan = {
   export: StudioExport;
   music: string;
   musicVolume: number;
+  layouts: [number, Layout][];
+  chapters: number[] | null;
+  inserts: Insert[];
+  sound: Sound;
 };
 
 /** One word heard: start and end (ms in the recording) and the word. */
@@ -997,6 +1009,10 @@ export function studioPlan(p: Prefs, trim: [number, number], words: Word[][] | n
     export: p.studioExport,
     music: p.studioMusic,
     musicVolume: p.studioMusicVolume,
+    layouts: [],
+    chapters: null,
+    inserts: [],
+    sound: { gainDb: 0, mono: false, enhance: p.cleanVoice, regions: [] },
   };
 }
 

@@ -112,15 +112,11 @@ enum Action {
     Record,
     Screenshot,
     Draw,
-    Layout,
-    Chapter,
-    Redo,
     Notes,
 }
 
 impl Action {
-    const ALL: [Action; 7] =
-        [Action::Record, Action::Screenshot, Action::Draw, Action::Layout, Action::Chapter, Action::Redo, Action::Notes];
+    const ALL: [Action; 4] = [Action::Record, Action::Screenshot, Action::Draw, Action::Notes];
 }
 
 /// The global shortcuts currently registered.
@@ -319,36 +315,18 @@ fn on_hotkey(app: &AppHandle, action: Action) {
             tauri::async_runtime::spawn(async move { toggle_notes(&app) });
         }
         #[cfg(windows)]
-        Action::Draw | Action::Layout | Action::Chapter | Action::Redo => {
+        Action::Draw => {
             let state = app.state::<AppState>();
             let session = state.session.lock();
             let Some(s) = session.as_ref() else { return };
-            match action {
-                Action::Draw => {
-                    if let Some(source) = s.drawing_source() {
-                        // The window takes a moment to open; don't hold the session.
-                        drop(session);
-                        let app = app.clone();
-                        std::thread::spawn(move || {
-                            let on = draw_overlay::toggle(source.as_ref());
-                            let _ = app.emit("drawing", on);
-                        });
-                    }
-                }
-                Action::Layout => {
-                    if let Some(layout) = s.next_layout() {
-                        let _ = app.emit("layout", layout.label());
-                    }
-                }
-                Action::Chapter => {
-                    if s.chapter() {
-                        let _ = app.emit("chapter", ());
-                    }
-                }
-                Action::Redo if s.redo() => {
-                    let _ = app.emit("redo", ());
-                }
-                _ => {}
+            if let Some(source) = s.drawing_source() {
+                // The window takes a moment to open; don't hold the session.
+                drop(session);
+                let app = app.clone();
+                std::thread::spawn(move || {
+                    let on = draw_overlay::toggle(source.as_ref());
+                    let _ = app.emit("drawing", on);
+                });
             }
         }
         #[cfg(not(windows))]
@@ -752,6 +730,24 @@ fn studio_allow_play(app: AppHandle, path: String) -> Result<(), String> {
     app.asset_protocol_scope().allow_file(p).map_err(|e| e.to_string())
 }
 
+/// The recording's sound drawn for the audio track.
+#[cfg(windows)]
+#[tauri::command]
+async fn studio_wave(path: String) -> Result<studio::Wave, String> {
+    tauri::async_runtime::spawn_blocking(move || studio_run::wave(std::path::Path::new(&path)))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+/// A picture or video to put on the video track: its kind, size and length.
+#[cfg(windows)]
+#[tauri::command]
+async fn studio_media(path: String) -> Result<studio_run::Media, String> {
+    tauri::async_runtime::spawn_blocking(move || studio_run::media(std::path::Path::new(&path)))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
 /// A picture of the recording at `at_ms`, `width` wide (a JPEG data URL).
 #[cfg(windows)]
 #[tauri::command]
@@ -1152,6 +1148,8 @@ pub fn run() {
         studio_info,
         studio_transcript,
         studio_frame,
+        studio_wave,
+        studio_media,
         studio_allow_play,
         studio_thumbnail,
         studio_make,

@@ -96,9 +96,8 @@ export type Effects = {
   cursorColor: string;
   keystrokes: boolean;
   drawing: boolean;
-  layouts: boolean;
-  chapters: boolean;
-  redo: boolean;
+  /** Sentences said again: the first try is cut (Studio). */
+  cutRetakes: boolean;
   autoZoom: boolean;
   zoomLevel: number;
   removeSilences: boolean;
@@ -139,7 +138,7 @@ export type StartInfo = { path: string; devices: AudioDevices; camera: string | 
 export type Shot = { path: string; width: number; height: number; size_bytes: number };
 export type DefaultDirs = { video: string; audio: string; screenshot: string };
 export type ShortcutResult = { ok: boolean; error: string | null };
-export type ShortcutAction = "record" | "screenshot" | "draw" | "layout" | "chapter" | "redo" | "notes";
+export type ShortcutAction = "record" | "screenshot" | "draw" | "notes";
 export type ShortcutsResult = Partial<Record<ShortcutAction, ShortcutResult>>;
 
 export type Finished = {
@@ -250,7 +249,33 @@ export type StudioInfo = {
   /** Words already heard (for this language and these custom words). */
   transcript: [number, number, string][][] | null;
   made: Made[];
+  /** Chapter marks made while recording (ms). */
+  chapters: number[];
+  /** The camera bubble was in the video (Studio can make layouts from it). */
+  camera: boolean;
+  /** Layouts were switched while recording (they are in the picture already). */
+  liveLayouts: boolean;
+  /** "Redo" marks made while recording. */
+  redos: number;
+  /** The mouse was saved (for the cursor highlight). */
+  hasMouse: boolean;
+  /** Shortcuts were drawn into the picture while recording. */
+  keysLive: boolean;
 };
+
+/** How the screen and the camera share the frame. */
+export type Layout = "screen" | "camera" | "sideBySide";
+
+/** A part of the sound made louder, quieter or silent (recording time). */
+export type SoundRegion = { startMs: number; endMs: number; gainDb: number };
+export type Sound = { gainDb: number; mono: boolean; enhance: boolean; regions: SoundRegion[] };
+
+/** A picture or video put on the video track (recording time). */
+export type Insert = { path: string; kind: "image" | "video"; startMs: number; lenMs: number; fromMs: number };
+
+/** The recording's sound drawn for the audio track: 0 to 255 per slice, each side. */
+export type Wave = { durationMs: number; stereo: boolean; left: number[]; right: number[]; peakDb: number };
+export type Media = { kind: "image" | "video"; width: number; height: number; durationMs: number };
 export type Hearing = { path: string; percent: number; detail: string };
 
 export type StudioPlanArg = {
@@ -260,6 +285,10 @@ export type StudioPlanArg = {
   export: "youtube" | "vertical" | "light" | "original";
   music: string;
   musicVolume: number;
+  layouts: [number, Layout][];
+  chapters: number[] | null;
+  inserts: Insert[];
+  sound: Sound;
 };
 
 export type AppInfo = {
@@ -366,6 +395,10 @@ export const api = {
     await call<void>("studio_allow_play", { path });
     return convertFileSrc(path);
   },
+  /** The recording's sound drawn for the audio track (worked out once, then kept). */
+  studioWave: (path: string) => call<Wave>("studio_wave", { path }),
+  /** What a picture or video for the video track is (an error if Rekko can't read it). */
+  studioMedia: (path: string) => call<Media>("studio_media", { path }),
   /** A 1280 × 720 thumbnail from the picture at `atMs`; saved next to the recording when `save`. */
   studioThumbnail: (path: string, atMs: number, title: string, accent: string, save: boolean) =>
     call<{ path: string; preview: string }>("studio_thumbnail", { path, atMs: Math.max(0, Math.round(atMs)), title, accent, save }),

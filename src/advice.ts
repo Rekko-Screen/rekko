@@ -59,15 +59,15 @@ export function adviceFor(before: Prefs, after: Prefs): Advice[] {
   return RULES.filter((r) => r.when(after) && !r.when(before)).map((r) => ({ id: r.id, ...r.advice(after) }));
 }
 
-/** Features that use the microphone and do nothing without it: the redo
- *  shortcut, and the Studio steps when Studio edits right after recording. */
+/** Features that use the microphone and do nothing without it: the Studio
+ *  steps, when Studio edits right after recording. */
 export function needsMic(p: Prefs): string[] {
   const out: string[] = [];
-  if (p.redo) out.push("redo last sentence");
   if (!editsAfterRecording(p)) return out;
   if (p.subtitles) out.push("subtitles");
   if (p.removeSilences) out.push("silence removal");
   if (p.cutFillers) out.push("cutting filler words");
+  if (p.cutRetakes) out.push("cutting retakes");
   if (p.autoChapters) out.push("chapters found by themselves");
   if (p.autoShorts) out.push("best moments as Shorts");
   if (p.youtubeText) out.push("the YouTube title and description");

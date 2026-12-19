@@ -4,6 +4,43 @@ All notable changes to Rekko are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [0.21.0] - 2026-12-19
+
+Download `Rekko_0.21.0_x64_Setup.exe` (installer) or `Rekko_0.21.0_x64_portable.zip` (unzip and
+run `Rekko.exe`, no installation). Windows 10 1903+ or Windows 11 (64-bit) with WebView2.
+
+### Added
+- Studio's timeline has tracks, named on the left: Video, Audio and Words (and Music when you
+  add some). Every recording opens with its video and its sound on two tracks.
+- The audio track draws the sound. When the two sides differ, it shows the left and the right
+  one above the other; the Audio tab says whether the recording is stereo or mono, and how loud
+  its loudest moment is.
+- Drag across the audio track to pick a part, then mute it, make it 6 dB quieter or louder, set
+  its volume with a slider, or cut it. The Audio tab also sets the volume of the whole sound,
+  mixes both sides into one (Mono), and holds the background music.
+- Drag across the video track to pick a part and give it a layout (Screen, Camera, or Side by
+  side) or cut it. The camera is taken from its bubble in the recording.
+- Pictures (PNG, JPEG) and videos (MP4) can go on the video track, at the playhead. Drag them
+  to move them, drag their right edge to make them longer or shorter. They show over the
+  recording while your voice goes on under them.
+- Chapter marks on the timeline: press M or the flag above it, drag a mark to move it, Delete
+  removes it. The marks made while recording with 0.20 show there too.
+- Cut retakes: a sentence you started again within a few seconds is found from your words, and
+  the first try is cut. It replaces the "Redo sentence" shortcut; old "redo" marks still count.
+- What you do to a recording in Studio is kept with it until you come back to it.
+
+### Changed
+- Everything that makes a video better moved to Studio and works from what each recording saves
+  (the mouse, clicks and shortcuts, never what you type): the cursor highlight, the shortcuts
+  shown, layouts, chapters, retakes and the voice clean-up (now Clean voice). Recordings come
+  out as they were captured. Your settings carry over.
+- The Layouts (Alt+L), Chapters (Alt+M) and Redo sentence (Alt+Z) shortcuts are gone from
+  recording.
+- Settings' Effects tab is now called Tools: Draw and Notes, the two tools used while recording.
+- The selected recording in Studio has square corners and a straight red bar.
+- New icons in place of the sparkles: a clapperboard for Studio, sliders for Steps, an export
+  arrow for Make the video and a phone for Best Shorts.
+
 ## [0.20.0] - 2026-12-18
 
 Download `Rekko_0.20.0_x64_Setup.exe` (installer) or `Rekko_0.20.0_x64_portable.zip` (unzip and

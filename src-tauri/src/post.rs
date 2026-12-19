@@ -23,7 +23,7 @@ use crate::mf_reader::{self, AudioIn, VideoIn};
 use crate::mf_writer::{self, Mp4Writer, VideoFrame, WriterConfig, AUDIO_RATE, HNS_PER_SEC};
 use crate::nv12::Matrix;
 use crate::overlay;
-use crate::paint::{self, Canvas};
+use crate::paint::{self, Canvas, Yuv};
 use crate::speech;
 use crate::text::Fonts;
 use crate::zoom::{Actions, Focus, FollowTrack, View, ZoomTrack};
@@ -65,6 +65,13 @@ pub struct StudioJob {
     pub bed: Option<(PathBuf, f32)>,
     /// The words already heard (recording time), if they match the language.
     pub words: Option<Vec<Vec<edit_plan::Timed>>>,
+    /// The layout from each time on (recording time); empty keeps the
+    /// recording's own.
+    pub layouts: Vec<(u64, Layout)>,
+    /// Pictures and videos shown over the recording.
+    pub inserts: Vec<crate::studio::Insert>,
+    /// Volume, parts made louder or silent, one side, voice clean-up.
+    pub sound: crate::edit_audio::Sound,
 }
 
 /// What the editing made.
@@ -217,7 +224,7 @@ fn run_inner(job: &Job, plan: &std::cell::RefCell<Plan>, progress: &mut Report) 
     let needs_english = burns_english || (fx.file_english() && !fx.speaks_english());
     let original = fx.auto_chapters
         || fx.youtube_text
-        || (edits && (fx.cut_fillers || fx.auto_shorts || (fx.subtitles && !fx.translates())))
+        || (edits && (fx.cut_fillers || fx.cut_retakes || fx.auto_shorts || (fx.subtitles && !fx.translates())))
         || fx.file_spoken()
         || (fx.file_english() && fx.speaks_english());
     let listen_task = if fx.listens_first() { "Listening" } else { "Writing subtitles" };
@@ -328,6 +335,19 @@ fn run_inner(job: &Job, plan: &std::cell::RefCell<Plan>, progress: &mut Report) 
             Err(e) => out.warnings.push(e),
         }
         at += span;
+    }
+    if edits && fx.cut_retakes {
+        if let Some(w) = &said {
+            let extra = crate::smart_edit::retake_cuts(w);
+            if !extra.is_empty() {
+                cuts.extend(extra);
+                let mut ignore = Vec::new();
+                let shorter = build(&cuts, &mut ignore);
+                if ignore.is_empty() {
+                    timeline = shorter;
+                }
+            }
+        }
     }
     if edits && fx.cut_fillers {
         if let Some(w) = &said {
@@ -613,6 +633,21 @@ impl Frames {
         let mut cur = Vec::new();
         if input.next(&mut cur)?.is_none() {
             return Err("the recording has no pictures".into());
+        }
+        let mut next = Vec::new();
+        let next_ts = input.next(&mut next)?;
+        Ok(Frames { input, cur, next, next_ts })
+    }
+
+    /// Opened at `hns` (from the key frame before it).
+    fn open_at(path: &Path, w: usize, h: usize, hns: i64) -> Result<Self, String> {
+        let mut input = VideoIn::open(path, w, h)?;
+        if hns > 0 {
+            input.seek(hns)?;
+        }
+        let mut cur = Vec::new();
+        if input.next(&mut cur)?.is_none() {
+            return Err("the video has no pictures".into());
         }
         let mut next = Vec::new();
         let next_ts = input.next(&mut next)?;
@@ -905,6 +940,160 @@ fn blend(dst: &mut [u8], from: &[u8], k: f32) {
     }
 }
 
+/// The cursor highlight drawn by Studio, from the mouse saved while
+/// recording.
+struct Pointer {
+    color: (u8, u8, u8),
+    circle: bool,
+    ripples: bool,
+}
+
+impl Pointer {
+    /// At `s` (recording time) into `canvas`, where the screen is at `rect`
+    /// showing the part `crop` of the `(w, h)` recording.
+    #[allow(clippy::too_many_arguments)]
+    fn draw(&self, canvas: &mut Canvas, log: &EventLog, s: u64, rect: (usize, usize, usize, usize), crop: (f32, f32, f32, f32), (w, h): (usize, usize), m: Matrix) {
+        // As big as it was on the screen, times the zoom.
+        let unit = compose::unit(w, h);
+        if self.ripples {
+            for c in log.clicks_since(s.saturating_sub(compose::RIPPLE_MS), s) {
+                if let Some((x, y, k)) = compose::map_point(rect, crop, c.x * w as f32, c.y * h as f32) {
+                    let size = unit * k.clamp(0.3, 4.0);
+                    compose::draw_ripple(canvas, x, y, s - c.t, size, c.right, self.color, m);
+                }
+            }
+        }
+        if self.circle {
+            if let Some((x, y)) = log.mouse_at(s) {
+                if let Some((fx, fy, k)) = compose::map_point(rect, crop, x * w as f32, y * h as f32) {
+                    let size = unit * k.clamp(0.3, 4.0);
+                    compose::draw_halo(canvas, fx, fy, size, self.color, m);
+                }
+            }
+        }
+    }
+}
+
+/// A picture or video put on the video track, ready to draw.
+enum InsertArt {
+    Image(std::rc::Rc<Picture>),
+    Video { frames: Frames, w: usize, h: usize },
+    /// It couldn't be opened (a warning says so).
+    Missing,
+}
+
+/// What the video track shows over the recording at a moment.
+enum Shown {
+    Image(std::rc::Rc<Picture>),
+    Frame { data: Vec<u8>, w: usize, h: usize },
+}
+
+impl Shown {
+    /// Over the whole `bw × bh` frame: fitted in it on the backdrop.
+    fn draw(&self, buf: &mut [u8], bw: usize, bh: usize, m: Matrix) {
+        let Some(mut c) = Canvas::new(buf, bw, bh) else { return };
+        c.clear(Yuv::rgb(m, compose::BACKDROP.0, compose::BACKDROP.1, compose::BACKDROP.2));
+        match self {
+            Shown::Image(pic) => {
+                let (x, y, dw, dh) = paint::fit_box(pic.img.w, pic.img.h, 0, 0, bw, bh);
+                if dw >= 2 && dh >= 2 {
+                    let mut sized = pic.sized.borrow_mut();
+                    if !sized.iter().any(|s| (s.w, s.h) == (dw, dh)) {
+                        sized.push(compose::resize_rgba(&pic.img, dw, dh));
+                    }
+                    if let Some(f) = sized.iter().find(|s| (s.w, s.h) == (dw, dh)) {
+                        c.rgba(x as i64, y as i64, &f.data, dw, dh, m, 1.0);
+                    }
+                }
+            }
+            Shown::Frame { data, w, h } => {
+                let (x, y, dw, dh) = paint::fit_box(*w, *h, 0, 0, bw, bh);
+                c.draw_frame(data, *w, *h, (0.0, 0.0, *w as f32, *h as f32), x, y, dw, dh, false);
+            }
+        }
+    }
+}
+
+/// A picture on the video track, and its copies at the sizes drawn.
+struct Picture {
+    img: Rgba,
+    sized: std::cell::RefCell<Vec<Rgba>>,
+}
+
+/// The inserts of a Studio video.
+struct Inserts {
+    list: Vec<crate::studio::Insert>,
+    art: Vec<InsertArt>,
+    now: Option<std::rc::Rc<Shown>>,
+}
+
+impl Inserts {
+    fn load(list: &[crate::studio::Insert], warnings: &mut Vec<String>) -> Inserts {
+        use crate::studio::InsertKind;
+        let art = list
+            .iter()
+            .map(|i| {
+                let path = Path::new(&i.path);
+                let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                let r = match i.kind {
+                    InsertKind::Image => {
+                        load_picture(path).map(|img| InsertArt::Image(std::rc::Rc::new(Picture { img, sized: Default::default() })))
+                    }
+                    InsertKind::Video => mf_reader::probe(path).and_then(|p| {
+                        let (w, h) = (p.width as usize & !1, p.height as usize & !1);
+                        Frames::open_at(path, w, h, (i.from_ms * 10_000) as i64).map(|frames| InsertArt::Video { frames, w, h })
+                    }),
+                };
+                r.unwrap_or_else(|e| {
+                    warnings.push(format!("{name} was left out of the video: {e}"));
+                    InsertArt::Missing
+                })
+            })
+            .collect();
+        Inserts { list: list.to_vec(), art, now: None }
+    }
+
+    /// What shows at `s` (recording time), read on.
+    fn frame(&mut self, s: u64) -> Result<Option<std::rc::Rc<Shown>>, String> {
+        self.now = match crate::studio::insert_at(&self.list, s) {
+            None => None,
+            Some((k, off)) => match &mut self.art[k] {
+                InsertArt::Missing => None,
+                InsertArt::Image(pic) => match &self.now {
+                    Some(n) if matches!(n.as_ref(), Shown::Image(p) if std::rc::Rc::ptr_eq(p, pic)) => self.now.clone(),
+                    _ => Some(std::rc::Rc::new(Shown::Image(pic.clone()))),
+                },
+                InsertArt::Video { frames, w, h } => {
+                    let at = ((self.list[k].from_ms + off) * 10_000) as i64;
+                    let f = frames.at(at)?;
+                    Some(std::rc::Rc::new(Shown::Frame { data: f[..*w * *h * 3 / 2].to_vec(), w: *w, h: *h }))
+                }
+            },
+        };
+        Ok(self.now.clone())
+    }
+
+    /// What `frame` found last (for a second video made at the same time).
+    fn current(&self) -> Option<std::rc::Rc<Shown>> {
+        self.now.clone()
+    }
+}
+
+/// A PNG or JPEG picture to show in the video (at most 4096 pixels a side).
+fn load_picture(path: &Path) -> Result<Rgba, String> {
+    if !path.is_file() {
+        return Err("its file wasn't found".into());
+    }
+    let img = image::ImageReader::open(path)
+        .and_then(|r| r.with_guessed_format())
+        .map_err(|e| e.to_string())?
+        .decode()
+        .map_err(|_| "it isn't a PNG or JPEG picture Rekko can read".to_string())?;
+    let img = if img.width() > 4096 || img.height() > 4096 { img.resize(4096, 4096, image::imageops::FilterType::Triangle) } else { img };
+    let rgba = img.to_rgba8();
+    Ok(Rgba { w: rgba.width() as usize, h: rgba.height() as usize, data: rgba.into_raw() })
+}
+
 /// One card's backdrop and logo at one size.
 struct CardArt {
     backdrop: Vec<u8>,
@@ -974,7 +1163,10 @@ fn render(
     let wants_short = fx.short_export || vertical;
     let m = Matrix::for_height(h as u32);
     let fonts = Fonts::system();
-    if fonts.is_none() && (fx.subtitles || fx.keys_in_edit() || fx.has_cards()) {
+    // In Studio the shortcuts are always drawn by the editing (none were
+    // drawn while recording).
+    let keys_edit = fx.keys_in_edit() || (studio.is_some() && fx.keystrokes);
+    if fonts.is_none() && (fx.subtitles || keys_edit || fx.has_cards()) {
         warnings.push("No font was found, so text was left out of the video.".into());
     }
     let fonts = fonts.as_deref();
@@ -1066,7 +1258,25 @@ fn render(
     let keep_last = style.look == Look::Video && timeline.outro_ms > 0;
     let mut last_picture: Vec<u8> = Vec::new();
 
-    let captions = Captions { fonts, keys: fx.keys_in_edit().then_some(log.shortcuts.as_slice()), cues };
+    let captions = Captions { fonts, keys: keys_edit.then_some(log.shortcuts.as_slice()), cues };
+
+    // Studio: the layouts set on the timeline, the cursor highlight and
+    // what was put on the video track.
+    let studio_layouts: &[(u64, Layout)] = studio.map_or(&[], |s| s.layouts.as_slice());
+    let layout_of = |s: u64| -> (Layout, bool) {
+        let recorded = log.layout_at(s);
+        if recorded != Layout::Screen || studio_layouts.is_empty() || log.bubble_at_time(s).is_none() {
+            return (recorded, false);
+        }
+        let want = studio_layouts.iter().filter(|l| l.0 <= s).max_by_key(|l| l.0).map(|l| l.1).unwrap_or_default();
+        (want, want != Layout::Screen)
+    };
+    let pointer = (studio.is_some() && fx.cursor_highlight && !log.moves.is_empty()).then(|| Pointer {
+        color: fx.cursor_rgb(),
+        circle: fx.cursor_circle(),
+        ripples: fx.click_ripples(),
+    });
+    let mut inserts = Inserts::load(studio.map_or(&[], |s| s.inserts.as_slice()), warnings);
 
     let base = stem(&job.path);
     let mut main_cfg = cfg;
@@ -1142,7 +1352,8 @@ fn render(
         },
         None => None,
     };
-    let mut audio = AudioOut::new(timeline, audio_cursor(&job.path)?).with_music(music).with_bed(bed);
+    let mut audio =
+        AudioOut::new(timeline, audio_cursor(&job.path)?).with_music(music).with_bed(bed).with_sound(studio.map(|s| s.sound.clone()));
     let mut pcm = Vec::new();
 
     let total_ms = timeline.output_ms();
@@ -1185,14 +1396,21 @@ fn render(
         let frame = match at {
             At::Source(src) => {
                 let s = src as u64;
-                let layout = log.layout_at(s);
-                let view = if layout == Layout::Screen { zoom.at(out_ms_f) } else { View::FULL };
+                let (layout, ours) = layout_of(s);
+                let view = if layout == Layout::Screen || (ours && layout == Layout::SideBySide) { zoom.at(out_ms_f) } else { View::FULL };
                 let cur = frames.at((src * 10_000.0) as i64)?;
                 let bubble = log.bubble_at_time(s);
+                let insert = inserts.frame(s)?;
                 fade_main.begin(since_cut, frame_ms);
                 let fade = &mut fade_main;
                 sized_frame((ow, oh), (w, h), &mut scratch, |buf| {
-                    if view.scale > 1.001 {
+                    let crop = view.crop(w, h);
+                    if ours {
+                        if let (Some(mut c), Some(b)) = (Canvas::new(buf, w, h), bubble.as_ref()) {
+                            let cam = compose::bubble_picture(b.x, b.y, b.d, log.silhouette);
+                            compose::draw_from_bubble(&mut c, layout, compose::Nv12 { data: cur, w, h }, crop, cam, m);
+                        }
+                    } else if view.scale > 1.001 {
                         if let Some(mut c) = Canvas::new(buf, w, h) {
                             c.draw_frame(cur, w, h, view.crop(w, h), 0, 0, w, h, false);
                         }
@@ -1204,6 +1422,20 @@ fn render(
                         }
                     } else {
                         buf.copy_from_slice(&cur[..w * h * 3 / 2]);
+                    }
+                    if let (Some(pt), Some(mut c)) = (pointer.as_ref(), Canvas::new(buf, w, h)) {
+                        // Where the screen is in the frame.
+                        let rect = match layout {
+                            Layout::Screen => Some((0, 0, w, h)),
+                            Layout::SideBySide if ours => Some(paint::fit_box(crop.2.round() as usize, crop.3.round() as usize, 0, 0, w - compose::panel_width(w), h)),
+                            _ => None,
+                        };
+                        if let Some(rect) = rect {
+                            pt.draw(&mut c, log, s, rect, if view.scale > 1.001 || ours { crop } else { (0.0, 0.0, w as f32, h as f32) }, (w, h), m);
+                        }
+                    }
+                    if let Some(ins) = insert.as_ref() {
+                        ins.draw(buf, w, h, m);
                     }
                     if let Some(mut c) = Canvas::new(buf, w, h) {
                         captions.draw(&mut c, Some(s), out_ms, m);
@@ -1240,6 +1472,7 @@ fn render(
                     let cur = frames.at((src * 10_000.0) as i64)?;
                     let crop = short_crop(w, h, layout, &follow, out_ms_f);
                     let bubble = log.bubble_at_time(s).filter(|_| layout == Layout::Screen);
+                    let insert = if main.is_none() { inserts.frame(s)? } else { inserts.current() };
                     fade_short.begin(since_cut, frame_ms);
                     let fade = &mut fade_short;
                     VideoFrame::filled(sw as u32, sh as u32, |buf| {
@@ -1252,6 +1485,12 @@ fn render(
                                     overlay::composite(buf, sw, sh, &t, x, y);
                                 }
                             }
+                        }
+                        if let (Some(pt), Some(mut c), Layout::Screen) = (pointer.as_ref(), Canvas::new(buf, sw, sh), layout) {
+                            pt.draw(&mut c, log, s, (0, 0, sw, sh), crop, (w, h), sm);
+                        }
+                        if let Some(ins) = insert.as_ref() {
+                            ins.draw(buf, sw, sh, sm);
                         }
                         if let Some(mut c) = Canvas::new(buf, sw, sh) {
                             captions.draw(&mut c, Some(s), out_ms, sm);
@@ -1828,6 +2067,7 @@ mod windows_tests {
                 export,
                 music: music.to_string_lossy().into_owned(),
                 music_volume: 30,
+                ..Default::default()
             };
             let job = studio_run::make_job(&path, Effects::default(), &plan, dir.clone()).unwrap();
             let target = job.studio.as_ref().unwrap().target.clone();
@@ -1849,6 +2089,108 @@ mod windows_tests {
         let mut kinds: Vec<_> = studio_run::made_files(&path).into_iter().map(|m| m.kind).collect();
         kinds.sort_unstable();
         assert_eq!(kinds, ["edited", "light", "thumbnail", "vertical", "youtube"]);
+        let left: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.contains(".editing"))
+            .collect();
+        assert!(left.is_empty(), "{left:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn studio_tracks_layouts_pictures_and_sound() {
+        use crate::edit_audio::{Region, Sound, MUTE_DB};
+        use crate::events::BubbleAt;
+        use crate::studio::{self, Export, Insert, InsertKind, Plan};
+        use crate::studio_run;
+        let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = temp_dir("tracks");
+        let path = dir.join("Take.mp4");
+        record(&path, 8, |_| true);
+        let clip = dir.join("Clip.mp4");
+        record(&clip, 3, |_| true);
+        // A white picture to put on the video track.
+        let png = dir.join("White.png");
+        image::RgbImage::from_pixel(64, 36, image::Rgb([255, 255, 255])).save(&png).unwrap();
+        // What a recording with the camera saves: the bubble, the mouse, a click.
+        let mut sc = studio_run::details(&path).unwrap();
+        sc.log.bubble_at(0, Some(BubbleAt { t: 0, x: 480, y: 200, d: 120 }));
+        for t in (0..8000).step_by(100) {
+            sc.log.mouse(t, 0.2 + t as f32 / 20_000.0, 0.5);
+        }
+        sc.log.click(1500, 0.3, 0.5, false);
+        sc.log.chapters = vec![0, 3000];
+        studio::save(&path, &sc).unwrap();
+        let info = studio_run::info(&path, "auto", "").unwrap();
+        assert!(info.camera && info.has_mouse && info.chapters == vec![0, 3000]);
+
+        // The sound drawn for the audio track.
+        let wave = studio_run::wave(&path).unwrap();
+        assert!(!wave.stereo, "the tone is the same on both sides");
+        assert!(wave.left.iter().filter(|&&v| v > 30).count() > studio::WAVE_SLICES / 2);
+        assert!(studio::wave_path(&path).is_file(), "kept for next time");
+        let m = studio_run::media(&png).unwrap();
+        assert_eq!((m.kind, m.width), (InsertKind::Image, 64));
+        let m = studio_run::media(&clip).unwrap();
+        assert!(m.kind == InsertKind::Video && m.duration_ms.abs_diff(3000) < 200);
+
+        let plan = Plan {
+            export: Export::Original,
+            layouts: vec![(0, Layout::Screen), (2000, Layout::Camera), (3000, Layout::SideBySide), (4000, Layout::Screen)],
+            chapters: Some(vec![0, 2500]),
+            inserts: vec![
+                Insert { path: png.to_string_lossy().into_owned(), kind: InsertKind::Image, start_ms: 5000, len_ms: 1000, from_ms: 0 },
+                Insert { path: clip.to_string_lossy().into_owned(), kind: InsertKind::Video, start_ms: 6200, len_ms: 1000, from_ms: 500 },
+            ],
+            sound: Sound { gain_db: -3.0, regions: vec![Region { start_ms: 1000, end_ms: 2000, gain_db: MUTE_DB }], ..Default::default() },
+            ..Default::default()
+        };
+        let effects = Effects { cursor_highlight: true, keystrokes: true, ..Effects::default() };
+        let job = studio_run::make_job(&path, effects, &plan, dir.clone()).unwrap();
+        let target = job.studio.as_ref().unwrap().target.clone();
+        let out = run(job, |_| {}).unwrap();
+        assert!(out.warnings.is_empty(), "{:?}", out.warnings);
+        assert_eq!(out.chapters.as_deref(), Some("0:00 Start\n"), "the Studio marks: 2.5 s is too early for YouTube's 10 s rule");
+        let p = mf_reader::probe(&target).unwrap();
+        assert!(p.duration_ms.abs_diff(8000) < 250, "{} ms", p.duration_ms);
+
+        // The muted part is silent, the rest plays at -3 dB.
+        let mut level = [0f64; 9];
+        let mut count = [0u64; 9];
+        mf_reader::for_each_audio(&target, |at, pcm| {
+            for (j, f) in pcm.chunks_exact(2).enumerate() {
+                let sec = ((at + j as u64) / AUDIO_RATE as u64) as usize;
+                if sec < 9 {
+                    level[sec] += (f[0] as f64).abs();
+                    count[sec] += 1;
+                }
+            }
+            Ok(())
+        })
+        .unwrap();
+        let avg = |s: usize| level[s] / count[s].max(1) as f64;
+        assert!(avg(1) < 600.0, "muted: {}", avg(1));
+        assert!(avg(3) > 3000.0 && avg(3) < 5500.0, "quieter: {}", avg(3));
+
+        // The picture covers the frame while it shows; the layouts change it.
+        let luma = |at: u64| {
+            let f = studio_run::frame(&target, at, 320).unwrap();
+            f.len()
+        };
+        let mut v = VideoIn::open(&target, W as usize, H as usize).unwrap();
+        let mut buf = Vec::new();
+        let mut bright = None;
+        while let Some(t) = v.next(&mut buf).unwrap() {
+            if (5_300..5_700).contains(&(t / 10_000)) {
+                let y = &buf[..(W * H) as usize];
+                bright = Some(y.iter().map(|&v| v as u64).sum::<u64>() / y.len() as u64);
+                break;
+            }
+        }
+        assert!(bright.unwrap() > 180, "the white picture fills the frame: {bright:?}");
+        assert!(luma(2500) > 1000 && luma(3500) > 1000 && luma(6500) > 1000);
         let left: Vec<_> = std::fs::read_dir(&dir)
             .unwrap()
             .filter_map(|e| e.ok())

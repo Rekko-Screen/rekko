@@ -10,6 +10,8 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::compose::Layout;
+use crate::edit_audio::Sound;
 use crate::edit_plan::Timed;
 use crate::events::EventLog;
 
@@ -123,7 +125,45 @@ pub struct Plan {
     pub music: String,
     /// 0 to 100.
     pub music_volume: u32,
+    /// The layout from each time on (recording time); empty keeps the
+    /// recording's own.
+    pub layouts: Vec<(u64, Layout)>,
+    /// Chapter starts (recording time); None keeps the marks made while
+    /// recording.
+    pub chapters: Option<Vec<u64>>,
+    /// Pictures and videos put on the video track.
+    pub inserts: Vec<Insert>,
+    /// Volume, parts made louder or silent, one side, voice clean-up.
+    pub sound: Sound,
 }
+
+/// What an insert on the video track is.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum InsertKind {
+    Image,
+    Video,
+}
+
+/// A picture or a video shown over the recording for a while; the
+/// recording's sound goes on under it.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Insert {
+    pub path: String,
+    pub kind: InsertKind,
+    /// When it starts, in recording time.
+    pub start_ms: u64,
+    pub len_ms: u64,
+    /// A video starts this far into itself.
+    #[serde(default)]
+    pub from_ms: u64,
+}
+
+/// At most this many inserts in one video.
+pub const MAX_INSERTS: usize = 50;
+/// Inserts are at least this long.
+pub const INSERT_MIN_MS: u64 = 300;
 
 /// Struck words closer together than this are cut as one passage, so the
 /// pause between them goes too.
@@ -168,11 +208,112 @@ impl Plan {
         }
     }
 
+    /// The layout Studio was told to use at `t`, or None to keep the
+    /// recording's own.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn layout_at(&self, t: u64) -> Option<Layout> {
+        if self.layouts.is_empty() {
+            return None;
+        }
+        Some(self.layouts.iter().filter(|l| l.0 <= t).max_by_key(|l| l.0).map(|l| l.1).unwrap_or_default())
+    }
+
+    /// The inserts that can be shown in a `dur` ms recording: inside it, long
+    /// enough, in order of their start, at most [`MAX_INSERTS`].
+    pub fn inserts(&self, dur: u64) -> Vec<Insert> {
+        let mut v: Vec<Insert> = self
+            .inserts
+            .iter()
+            .filter(|i| !i.path.trim().is_empty() && i.start_ms < dur)
+            .map(|i| Insert { len_ms: i.len_ms.min(dur - i.start_ms), ..i.clone() })
+            .filter(|i| i.len_ms >= INSERT_MIN_MS)
+            .take(MAX_INSERTS)
+            .collect();
+        v.sort_by_key(|i| i.start_ms);
+        v
+    }
+
     /// The background music and its level (0 to 1), if any.
     pub fn bed(&self) -> Option<(&str, f32)> {
         let p = self.music.trim();
         (!p.is_empty() && self.music_volume > 0).then(|| (p, self.music_volume.min(100) as f32 / 100.0))
     }
+}
+
+/// The insert showing at `t` (recording time) and how far into it `t` is.
+/// The one that starts last is on top.
+pub fn insert_at(inserts: &[Insert], t: u64) -> Option<(usize, u64)> {
+    inserts.iter().enumerate().rev().find(|(_, i)| t >= i.start_ms && t < i.start_ms + i.len_ms).map(|(k, i)| (k, t - i.start_ms))
+}
+
+/// The recording's sound drawn on the audio track: the loudest sample of
+/// each slice of time, for each side.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Wave {
+    pub duration_ms: u64,
+    /// The two sides differ (true stereo); false when both carry the same.
+    pub stereo: bool,
+    /// 0 to 255 per slice.
+    pub left: Vec<u8>,
+    pub right: Vec<u8>,
+    /// Loudest moment of the whole sound, in dBFS.
+    pub peak_db: f32,
+}
+
+/// Slices in a [`Wave`].
+pub const WAVE_SLICES: usize = 3000;
+
+/// Builds a [`Wave`] from 48 kHz stereo pieces, in order.
+pub struct WaveBuilder {
+    frames: u64,
+    left: Vec<u8>,
+    right: Vec<u8>,
+    /// How much the sides differ, against how loud they are.
+    diff: f64,
+    level: f64,
+    peak: f32,
+    duration_ms: u64,
+}
+
+impl WaveBuilder {
+    pub fn new(duration_ms: u64) -> Self {
+        WaveBuilder {
+            frames: (duration_ms.max(1) * 48).max(1),
+            left: vec![0; WAVE_SLICES],
+            right: vec![0; WAVE_SLICES],
+            diff: 0.0,
+            level: 0.0,
+            peak: 0.0,
+            duration_ms,
+        }
+    }
+
+    /// Interleaved stereo starting at frame `at`.
+    pub fn push(&mut self, at: u64, pcm: &[i16]) {
+        for (j, f) in pcm.chunks_exact(2).enumerate() {
+            let i = (((at + j as u64) as u128 * WAVE_SLICES as u128 / self.frames as u128) as usize).min(WAVE_SLICES - 1);
+            let (l, r) = (f[0].unsigned_abs(), f[1].unsigned_abs());
+            let v = |x: u16| ((x as u32 * 255 + 16_383) / 32_768).min(255) as u8;
+            self.left[i] = self.left[i].max(v(l));
+            self.right[i] = self.right[i].max(v(r));
+            self.peak = self.peak.max(l.max(r) as f32 / 32_768.0);
+            self.diff += (f[0] as f64 - f[1] as f64).abs();
+            self.level += l as f64 + r as f64;
+        }
+    }
+
+    pub fn finish(self) -> Wave {
+        let stereo = self.level > 0.0 && self.diff / self.level > 0.03;
+        let peak_db = if self.peak > 0.0 { (20.0 * self.peak.log10()).max(-90.0) } else { -90.0 };
+        Wave { duration_ms: self.duration_ms, stereo, left: self.left, right: self.right, peak_db }
+    }
+}
+
+/// Where the drawn sound of `video` is kept.
+pub fn wave_path(video: &Path) -> PathBuf {
+    let name = video.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    video.with_file_name(".rekko").join(format!("{name}.wave.json"))
 }
 
 /// How the video Studio makes is written.
@@ -498,5 +639,57 @@ mod tests {
         let mut plain = vec![0u8; THUMB_W * THUMB_H * 3 / 2];
         draw_thumbnail(&mut plain, &src, (sw, sh), "  ", (0, 0, 0), None);
         assert!(plain[(THUMB_H - 4) * THUMB_W + 10] > 150);
+    }
+
+    #[test]
+    fn layouts_inserts_and_sound_in_the_plan() {
+        let plan: Plan = serde_json::from_str(
+            r#"{"layouts": [[0, "screen"], [5000, "sideBySide"], [9000, "camera"]],
+                "inserts": [{"path": "C:\\a.png", "kind": "image", "startMs": 2000, "lenMs": 3000},
+                            {"path": "C:\\b.mp4", "kind": "video", "startMs": 3000, "lenMs": 99000, "fromMs": 500},
+                            {"path": "", "kind": "image", "startMs": 0, "lenMs": 1000},
+                            {"path": "C:\\c.png", "kind": "image", "startMs": 9800, "lenMs": 100}],
+                "sound": {"gainDb": -3, "mono": true, "regions": [{"startMs": 1, "endMs": 900, "gainDb": -60}]}}"#,
+        )
+        .unwrap();
+        assert_eq!(plan.layout_at(4000), Some(Layout::Screen));
+        assert_eq!(plan.layout_at(6000), Some(Layout::SideBySide));
+        assert_eq!(plan.layout_at(9500), Some(Layout::Camera));
+        assert_eq!(Plan::default().layout_at(100), None, "the recording's own layout");
+        let ins = plan.inserts(10_000);
+        assert_eq!(ins.len(), 2, "empty and too short ones are left out");
+        assert_eq!(ins[1].len_ms, 7000, "cut at the end of the recording");
+        assert_eq!(insert_at(&ins, 2500), Some((0, 500)));
+        assert_eq!(insert_at(&ins, 4000), Some((1, 1000)), "the later one is on top");
+        assert_eq!(insert_at(&ins, 1000), None);
+        assert!(plan.sound.mono && plan.sound.gain_db == -3.0);
+        assert_eq!(plan.chapters, None);
+        // Plans from 0.20 still read.
+        let old: Plan = serde_json::from_str(r#"{"trimStartMs": 10, "export": "youtube"}"#).unwrap();
+        assert!(old.layouts.is_empty() && old.inserts.is_empty() && old.sound.is_plain());
+    }
+
+    #[test]
+    fn the_wave_shows_each_side_and_finds_stereo() {
+        let mut b = WaveBuilder::new(1000);
+        // Same on both sides, louder in the second half.
+        let pcm: Vec<i16> = (0..48_000).flat_map(|i| {
+            let v = if i < 24_000 { 3000 } else { 16000 };
+            [v, v]
+        }).collect();
+        b.push(0, &pcm[..48_000]);
+        b.push(24_000, &pcm[48_000..]);
+        let w = b.finish();
+        assert!(!w.stereo, "both sides alike");
+        assert_eq!(w.left.len(), WAVE_SLICES);
+        assert!(w.left[10] < 30 && w.left[WAVE_SLICES - 10] > 120);
+        assert!((w.peak_db - -6.24).abs() < 0.1, "{}", w.peak_db);
+        let mut b = WaveBuilder::new(500);
+        let pcm: Vec<i16> = (0..24_000).flat_map(|i| [((i % 100) * 200) as i16, 0]).collect();
+        b.push(0, &pcm);
+        let w = b.finish();
+        assert!(w.stereo, "only the left side");
+        assert!(w.right.iter().all(|&v| v == 0));
+        assert_eq!(WaveBuilder::new(10).finish().peak_db, -90.0);
     }
 }
