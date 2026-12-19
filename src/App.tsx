@@ -4119,11 +4119,8 @@ export default function App() {
     setShooting(true);
     setError(null);
     const source = screenshotSource(prefs, selected());
-    // Keep this window out of the picture (while recording, leave the
-    // "hide this window" choice as it is so the video doesn't flicker).
-    const hide = !busy() && !prefs.hideSelf;
+    // Rekko shows in the picture exactly as "Hide Rekko in recordings" says.
     try {
-      if (hide) await api.setExcludeFromCapture(true).catch(() => false);
       const shot =
         kind === "area"
           ? await api.screenshotArea(prefs.cursor, prefs.screenshotDir)
@@ -4134,7 +4131,6 @@ export default function App() {
     } catch (e) {
       setError((e as Error).message);
     } finally {
-      if (hide) await api.setExcludeFromCapture(false).catch(() => false);
       setShooting(false);
     }
   }
@@ -5613,14 +5609,14 @@ export default function App() {
                 icon={<IconZoom />}
                 label="Smart zoom"
                 note="Zooms in when you type for a while or click several times in one place, only as much as keeps it all in view, and follows the mouse. Single clicks and quick moves don't zoom. Done to the video as soon as the recording stops."
-                checked={prefs.recordZoom}
-                onChange={(v) => save("recordZoom", v)}
+                checked={prefs.smartZoom}
+                onChange={(v) => save("smartZoom", v)}
               />
-              <Show when={prefs.recordZoom}>
+              <Show when={prefs.smartZoom}>
                 <Line label="Zoom level" stack>
-                  <ZoomSlider value={prefs.zoomLevel} onChange={(v) => save("zoomLevel", v)} />
+                  <ZoomSlider value={prefs.smartZoomLevel} onChange={(v) => save("smartZoomLevel", v)} />
                 </Line>
-                <Show when={prefs.zoomLevel >= ZOOM_MAX}>
+                <Show when={prefs.smartZoomLevel >= ZOOM_MAX}>
                   <p class="zoom-warn" role="note">
                     3× shows a small part of the screen: the picture gets softer, the mouse leaves the view more often and viewers lose where they are. Keep it for tiny details, like small text on a 4K screen, a narrow form field or a few lines of code.
                   </p>

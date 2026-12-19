@@ -4,6 +4,18 @@ All notable changes to Rekko are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [0.24.1] - 2026-12-19
+
+Download `Rekko_0.24.1_x64_Setup.exe` (installer) or `Rekko_0.24.1_x64_portable.zip` (unzip and
+run `Rekko.exe`, no installation). Windows 10 1903+ or Windows 11 (64-bit) with WebView2.
+
+### Changed
+- Smart zoom is on by default, at its lowest level (1.25×). Its level is its own, apart from
+  the zoom level handed to Rekko Editor.
+
+### Fixed
+- Screenshots show the Rekko window when "Hide Rekko in recordings" is off, like videos do.
+
 ## [0.24.0] - 2026-12-19
 
 Download `Rekko_0.24.0_x64_Setup.exe` (installer) or `Rekko_0.24.0_x64_portable.zip` (unzip and

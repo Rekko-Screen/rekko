@@ -184,8 +184,10 @@ export type Prefs = {
   editAfterRecording: boolean;
 
   // Settings → Tools → After recording: done to each screen recording as soon as it stops.
-  /** Smart zoom on the recording (strength: zoomLevel). */
-  recordZoom: boolean;
+  /** Smart zoom on the recording (on by default since 0.24.1). */
+  smartZoom: boolean;
+  /** Its strength, lowest by default (separate from the Editor's zoom level). */
+  smartZoomLevel: number;
   /** Click ripples on the recording, in cursorColor (no circle following the mouse). */
   recordCursor: boolean;
 };
@@ -394,7 +396,8 @@ export const DEFAULT_PREFS: Prefs = {
   studioMusic: "",
   studioMusicVolume: 25,
   editAfterRecording: false,
-  recordZoom: false,
+  smartZoom: true,
+  smartZoomLevel: ZOOM_MIN,
   recordCursor: false,
 };
 
@@ -648,7 +651,9 @@ export function normalizePrefs(raw: unknown): Prefs {
     studioMusic: str(o.studioMusic, d.studioMusic),
     studioMusicVolume: between(o.studioMusicVolume, 0, 100, d.studioMusicVolume),
     editAfterRecording: bool(o.editAfterRecording, d.editAfterRecording),
-    recordZoom: bool(o.recordZoom, d.recordZoom),
+    // 0.24.0's recordZoom (off by default) is left behind: smart zoom starts on, at its lowest.
+    smartZoom: bool(o.smartZoom, d.smartZoom),
+    smartZoomLevel: zoomLevel(o.smartZoomLevel, d.smartZoomLevel),
     recordCursor: bool(o.recordCursor, d.recordCursor),
   };
   // Two actions can't share a shortcut: any clash puts every shortcut back to its default.
@@ -963,11 +968,11 @@ export function effectsOf(p: Prefs): Effects {
  * neither is on (or for sound only).
  */
 export function recordFinish(p: Prefs): Effects | null {
-  if (p.mode !== "screen" || (!p.recordZoom && !p.recordCursor)) return null;
+  if (p.mode !== "screen" || (!p.smartZoom && !p.recordCursor)) return null;
   const fx = { ...effectsOf(p) } as Record<string, unknown>;
   for (const k of Object.keys(fx)) if (typeof fx[k] === "boolean") fx[k] = false;
   // Clicks only: no circle following the mouse (the user's choice for this one).
-  return { ...(fx as Effects), autoZoom: p.recordZoom, cursorHighlight: p.recordCursor, cursorStyle: "clicks" };
+  return { ...(fx as Effects), autoZoom: p.smartZoom, zoomLevel: p.smartZoomLevel, cursorHighlight: p.recordCursor, cursorStyle: "clicks" };
 }
 
 /** The plan for that: the whole recording, its own size and quality, its sound as it is. */
