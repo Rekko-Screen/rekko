@@ -4,7 +4,7 @@
 
 # Rekko
 
-**A lightweight, open source screen recorder for Windows.**
+**Lightweight, open source screen recorder for Windows.**
 
 [![Latest release](https://img.shields.io/github/v/release/toscani-tenekeu/rekko?label=version&color=informational)](https://github.com/toscani-tenekeu/rekko/releases/latest)
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-0078D6?logo=windows&logoColor=white)](#requirements)
