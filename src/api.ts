@@ -9,6 +9,9 @@ export type MonitorInfo = {
   primary: boolean;
 };
 
+/** What this PC has. 0 / "" when it couldn't be read. */
+export type PcSpecs = { ram_gb: number; vram_gb: number; cpu: string; threads: number };
+
 export type WindowInfo = {
   id: string;
   title: string;
@@ -373,8 +376,15 @@ export const api = {
   listRecordings: (dirs: string[]) => call<Recording[]>("list_recordings", { dirs }),
   deleteRecordings: (paths: string[]) => call<void>("delete_recordings", { paths }),
   openPath: (path: string) => call<void>("open_path", { path }),
-  /** Opens a page of the Rekko GitHub repository in the browser. */
+  /** Opens a page of the Rekko or Rekko Editor GitHub repository in the browser. */
   openUrl: (url: string) => call<void>("open_url", { url }),
+  /** This PC's memory, video memory and processor (for the camera notice). */
+  pcSpecs: () => call<PcSpecs>("pc_specs"),
+  /** Where Rekko Editor is on this PC, or null. `picked`: the copy the user pointed to. */
+  editorStatus: (picked: string | null) => call<string | null>("editor_status", { picked }),
+  /** Opens `path` (or just the app) in Rekko Editor with these settings and the Studio projects kept here. Fails with "not installed". */
+  openEditor: (path: string | null, picked: string | null, settings: unknown, projects: { path: string; project: unknown }[]) =>
+    call<void>("open_editor", { path, picked, settings, projects }),
   /** Rekko's newest release on GitHub: its tag and download. */
   checkUpdate: () => call<Latest>("check_update"),
   /** Downloads `latest` without installing it (fine during a recording). Progress: the "update-progress" event (percent). */

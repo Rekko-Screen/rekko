@@ -32,6 +32,10 @@ import {
   studioRecordings,
   PRESET_STEPS,
   resolutionLabel,
+  resolutionHint,
+  cameraWeakPoints,
+  cpuGoodEnough,
+  resolutionTooBig,
   zoomName,
   screenshotSource,
   sourceExists,
@@ -667,7 +671,57 @@ test("the video size follows the recorder: smaller presets scale, bigger ones do
 test("the screen line shows the video size when it differs", () => {
   assert.equal(screenSizeLine(1600, 900, true, "original"), "1600 × 900 · main");
   assert.equal(screenSizeLine(1600, 900, true, "720"), "1600 × 900 → 1280 × 720 · main");
-  assert.equal(screenSizeLine(1600, 900, false, "1080"), "1600 × 900 · not enlarged to Full HD");
+  assert.equal(screenSizeLine(1600, 900, false, "1080"), "1600 × 900");
   assert.equal(screenSizeLine(1920, 1080, true, "1080"), "1920 × 1080 · main");
-  assert.equal(screenSizeLine(1600, 900, true, "2160"), "1600 × 900 · main · not enlarged to 4K");
+  assert.equal(screenSizeLine(1600, 900, true, "2160"), "1600 × 900 · main");
+});
+
+test("resolutions bigger than the picture are greyed out, with a hint naming them", () => {
+  assert.equal(resolutionTooBig("2160", 900), true);
+  assert.equal(resolutionTooBig("1440", 900), true);
+  assert.equal(resolutionTooBig("1080", 900), true);
+  assert.equal(resolutionTooBig("720", 900), false);
+  assert.equal(resolutionTooBig("original", 900), false);
+  assert.equal(resolutionTooBig("2160", null), false);
+  assert.equal(resolutionHint("720", { width: 1600, height: 900 }, "screen"), "4K, 2K and Full HD are greyed out: bigger than this 1600 × 900 screen.");
+  assert.equal(resolutionHint("720", { width: 3840, height: 2160 }, "screen"), "The video height; the width keeps the shape.");
+  assert.equal(resolutionHint("720", { width: 2560, height: 1440 }, "window"), "4K is greyed out: bigger than this 2560 × 1440 window.");
+});
+
+test("processors of the i5 / Ryzen 5 class are good enough for the camera", () => {
+  const ok = [
+    "Intel(R) Core(TM) i5-8250U CPU @ 1.60GHz",
+    "Intel(R) Core(TM) i7-1165G7 @ 2.80GHz",
+    "11th Gen Intel(R) Core(TM) i9-11900K @ 3.50GHz",
+    "Intel(R) Core(TM) Ultra 7 155H",
+    "Intel(R) Core(TM) 5 120U",
+    "AMD Ryzen 5 5600H with Radeon Graphics",
+    "AMD Ryzen AI 9 HX 370 w/ Radeon 890M",
+    "AMD Ryzen 7 7840HS w/ Radeon 780M Graphics",
+  ];
+  const weak = [
+    "AMD Athlon Silver 3050U with Radeon Graphics",
+    "Intel(R) Core(TM) i3-1005G1 CPU @ 1.20GHz",
+    "Intel(R) Celeron(R) N4020 CPU @ 1.10GHz",
+    "Intel(R) Pentium(R) Silver N5000 CPU @ 1.10GHz",
+    "AMD Ryzen 3 3250U with Radeon Graphics",
+    "AMD A9-9425 RADEON R5, 5 COMPUTE CORES 2C+3G",
+    "Intel(R) Core(TM) 3 100U",
+  ];
+  for (const n of ok) assert.equal(cpuGoodEnough(n, 8), true, n);
+  for (const n of weak) assert.equal(cpuGoodEnough(n, 4), false, n);
+  assert.equal(cpuGoodEnough("Some New Chip", 12), true);
+  assert.equal(cpuGoodEnough("Some New Chip", 4), false);
+});
+
+test("the camera notice names only what the PC lacks", () => {
+  assert.deepEqual(cameraWeakPoints({ ram_gb: 15.8, vram_gb: 6, cpu: "AMD Ryzen 5 5600H", threads: 12 }), []);
+  assert.deepEqual(cameraWeakPoints({ ram_gb: 11.8, vram_gb: 4, cpu: "Intel(R) Core(TM) i5-8250U", threads: 8 }), []);
+  assert.deepEqual(cameraWeakPoints(null), []);
+  assert.deepEqual(cameraWeakPoints({ ram_gb: 0, vram_gb: 0, cpu: "", threads: 0 }), []);
+  assert.deepEqual(cameraWeakPoints({ ram_gb: 7.8, vram_gb: 0.5, cpu: "AMD Athlon Silver 3050U with Radeon Graphics", threads: 2 }), [
+    "8 GB of memory (12 GB advised)",
+    "0.5 GB of video memory (4 GB advised)",
+    "the processor AMD Athlon Silver 3050U (Intel Core i5 or AMD Ryzen 5 advised)",
+  ]);
 });
