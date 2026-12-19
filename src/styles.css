@@ -1999,10 +1999,13 @@ html[data-keyboard] .source:has(select:focus) {
 /* ---------- Studio (0.20): recordings, player, side tabs and a timeline ---------- */
 
 .studio {
+  --st-bin-default: 210px;
+  --st-insp-default: 320px;
+  position: relative;
   flex: 1;
   min-height: 0;
   display: grid;
-  grid-template-columns: 210px minmax(0, 1fr) 320px;
+  grid-template-columns: var(--st-bin, var(--st-bin-default)) minmax(0, 1fr) var(--st-insp, var(--st-insp-default));
   grid-template-rows: auto minmax(0, 1fr) auto;
   grid-template-areas:
     "bin bar bar"
@@ -2020,8 +2023,59 @@ html[data-keyboard] .source:has(select:focus) {
 }
 @media (min-width: 1280px) {
   .studio {
-    grid-template-columns: 240px minmax(0, 1fr) 360px;
+    --st-bin-default: 240px;
+    --st-insp-default: 360px;
   }
+}
+/* Edges dragged to share the room: beside the video, and above the timeline. */
+.st-split {
+  position: relative;
+  z-index: 6;
+  touch-action: none;
+}
+.st-split::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  background: var(--line);
+  opacity: 0;
+  transition: opacity 0.12s;
+}
+.st-split:hover::after,
+.st-split.on::after {
+  opacity: 1;
+  background: var(--red);
+}
+.st-split.col {
+  grid-row: 1 / 3;
+  width: 10px;
+  cursor: col-resize;
+}
+.st-split.col::after {
+  width: 2px;
+}
+.st-split.col.bin {
+  grid-column: 2;
+  justify-self: start;
+  margin-left: -10px;
+}
+.st-split.col.insp {
+  grid-column: 3;
+  grid-row: 2;
+  justify-self: start;
+  margin-left: -10px;
+}
+.st-split.row {
+  grid-column: 1 / -1;
+  grid-row: 3;
+  align-self: start;
+  height: 10px;
+  margin-top: -10px;
+  cursor: row-resize;
+}
+.st-split.row::after {
+  height: 2px;
 }
 .st-spacer {
   flex: 1;
@@ -2637,7 +2691,7 @@ html[data-keyboard] .source:has(select:focus) {
   margin-top: 4px;
 }
 .st-th.audio {
-  height: 56px;
+  height: var(--st-audio, 64px);
 }
 .st-th.words {
   height: 22px;
@@ -2709,15 +2763,17 @@ html[data-keyboard] .source:has(select:focus) {
   height: 44px;
 }
 .st-lane.audio {
-  height: 56px;
+  height: var(--st-audio, 64px);
   color: var(--green);
 }
+/* Only the part in view is drawn: the canvas follows the scroll. */
 .st-wave {
   position: absolute;
-  inset: 0;
-  width: 100%;
+  top: 0;
+  bottom: 0;
+  left: 0;
   height: 100%;
-  opacity: 0.85;
+  pointer-events: none;
 }
 .st-side {
   position: absolute;
@@ -2962,7 +3018,8 @@ html[data-keyboard] .source:has(select:focus) {
     overflow-y: auto;
   }
   .studio.picked .st-bin,
-  .studio:not(.picked) .st-welcome {
+  .studio:not(.picked) .st-welcome,
+  .st-split {
     display: none;
   }
   .studio:not(.picked) .st-bin {
@@ -3060,4 +3117,53 @@ html[data-keyboard] .source:has(select:focus) {
 }
 .btn.on {
   box-shadow: 0 0 0 1.5px var(--ink) inset;
+}
+
+/* Stretching the timeline. */
+.st-zoom {
+  width: 110px;
+  accent-color: var(--red);
+}
+.st-fit {
+  margin-left: 2px;
+  font-size: 12px;
+}
+
+/* Adding to the timeline: buttons above it, and files dropped on its tracks. */
+.st-add {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  margin-right: 6px;
+  padding-right: 6px;
+  border-right: 1px solid var(--line);
+}
+.st-add .note {
+  margin-right: 2px;
+}
+.st-lane.drop {
+  box-shadow: inset 0 0 0 2px var(--red);
+}
+.st-drop-at {
+  position: absolute;
+  z-index: 5;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  margin-left: -1px;
+  background: var(--red);
+  opacity: 0.6;
+  pointer-events: none;
+}
+.st-group-title {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+.st-group-link {
+  margin-left: auto;
+  font-size: 11px;
+  font-weight: 500;
+  text-transform: none;
+  letter-spacing: 0;
 }

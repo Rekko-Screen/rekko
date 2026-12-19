@@ -2,6 +2,7 @@ import { For, Index, Show, createEffect, createMemo, createSelector, createSigna
 import { createStore } from "solid-js/store";
 import { Dynamic } from "solid-js/web";
 import { listen } from "@tauri-apps/api/event";
+import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import {
   api,
@@ -39,6 +40,20 @@ import {
 import { type Advice, adviceFor, listOf, needsMic } from "./advice.ts";
 import { bubbleQueue } from "./bubbleQueue.ts";
 import { cutRanges, moveTrim, skipTarget, ticks, timeAt, wordAt } from "./timeline.ts";
+import {
+  BIN_MAX,
+  BIN_MIN,
+  INSP_MAX,
+  INSP_MIN,
+  LAYOUT_KEY,
+  type StudioLayout,
+  dragAudio,
+  dragWidth,
+  dropKind,
+  normalizeLayout,
+  timeAtX,
+} from "./studioLayout.ts";
+import { ZOOM_MAX as TL_ZOOM_MAX, clampZoom, columns, scrollKeeping, stripCount, waveHeight, wavePeak } from "./wave.ts";
 import {
   GAIN_MAX_DB,
   GAIN_MIN_DB,
@@ -1119,7 +1134,7 @@ const IconEnd = () => (
 
 type StudioTab = "steps" | "video" | "audio" | "words" | "thumb" | "files";
 const STUDIO_TABS: { id: StudioTab; label: string; icon: () => JSX.Element }[] = [
-  { id: "steps", label: "Steps", icon: IconSliders },
+  { id: "steps", label: "Auto", icon: IconSliders },
   { id: "video", label: "Video", icon: IconFilm },
   { id: "audio", label: "Audio", icon: IconWave },
   { id: "words", label: "Words", icon: IconCaptions },
@@ -1132,8 +1147,6 @@ type Range = { track: "video" | "audio"; a: number; b: number };
 type Picked = { kind: "insert" | "region" | "chapter"; i: number } | null;
 /** Linear volume of a gain in dB (silence at the mute level). */
 const undb = (db: number) => (db <= MUTE_DB ? 0 : Math.pow(10, db / 20));
-/** How many pictures the timeline's video track shows. */
-const STRIP_FRAMES = 14;
 
 function StudioView(props: StudioProps) {
   const p = () => props.prefs;
@@ -1164,6 +1177,26 @@ function StudioView(props: StudioProps) {
   const [strip, setStrip] = createSignal<(string | null)[]>([]);
   const [zoom, setZoom] = createSignal(1);
   const [tlWidth, setTlWidth] = createSignal(600);
+  const [scrollX, setScrollX] = createSignal(0);
+  /** Sizes the user dragged: the recordings, the tabs and the audio track. */
+  const [sizes, setSizes] = createSignal<Partial<StudioLayout>>(
+    (() => {
+      try {
+        return normalizeLayout(JSON.parse(localStorage.getItem(LAYOUT_KEY) ?? "null"));
+      } catch {
+        return {};
+      }
+    })(),
+  );
+  const saveSizes = (l: Partial<StudioLayout>) => {
+    setSizes(l);
+    localStorage.setItem(LAYOUT_KEY, JSON.stringify(l));
+  };
+  /** Where a file being dragged over the timeline would land. */
+  const [dropAt, setDropAt] = createSignal<{ lane: "video" | "music"; ms: number } | null>(null);
+  let viewerEl: HTMLElement | undefined;
+  let binEl: HTMLElement | undefined;
+  let inspEl: HTMLElement | undefined;
   let video: HTMLVideoElement | undefined;
   let tlScroll: HTMLDivElement | undefined;
   let tlInner: HTMLDivElement | undefined;
@@ -1210,6 +1243,7 @@ function StudioView(props: StudioProps) {
     setVideoReady(false);
     setStrip([]);
     setZoom(1);
+    setScrollX(0);
     setThumbTitle(p().introTitle);
     setLoading(true);
     try {
@@ -1245,14 +1279,19 @@ function StudioView(props: StudioProps) {
     }
   }
 
-  /** The small pictures along the timeline, one after the other. */
+  /** The small pictures along the timeline, one after the other (more as it stretches). */
+  let stripRun = 0;
   async function loadStrip(path: string, ms: number) {
-    const out: (string | null)[] = Array(STRIP_FRAMES).fill(null);
+    const run = ++stripRun;
+    const n = stripCount(zoom());
+    const old = strip();
+    // Until each new picture comes, the nearest one already there shows.
+    const out: (string | null)[] = Array.from({ length: n }, (_, k) => (old.length ? old[Math.min(old.length - 1, Math.floor((k * old.length) / n))] : null));
     setStrip([...out]);
-    for (let k = 0; k < STRIP_FRAMES; k++) {
-      const url = await api.studioFrame(path, ((k + 0.5) * ms) / STRIP_FRAMES, 160).catch(() => null);
-      if (sel() !== path) return;
-      out[k] = url;
+    for (let k = 0; k < n; k++) {
+      const url = await api.studioFrame(path, ((k + 0.5) * ms) / n, 160).catch(() => null);
+      if (sel() !== path || run !== stripRun) return;
+      if (url) out[k] = url;
       setStrip([...out]);
     }
   }
@@ -1510,6 +1549,9 @@ function StudioView(props: StudioProps) {
     else if (e.code === "Home") seek(trim()[0]);
     else if (e.code === "End") seek(Math.min(trim()[1], dur()));
     else if (e.code === "KeyM") addChapterHere();
+    else if (e.key === "+" || e.key === "=" || e.code === "NumpadAdd") changeZoom(zoom() * 1.5);
+    else if (e.key === "-" || e.code === "NumpadSubtract") changeZoom(zoom() / 1.5);
+    else if (e.code === "Digit0" || e.code === "Numpad0") changeZoom(1);
     else if (e.code === "Delete" || e.code === "Backspace") {
       if (!removePicked()) return;
     } else if (e.code === "Escape") {
@@ -1578,9 +1620,51 @@ function StudioView(props: StudioProps) {
     el.addEventListener("pointerup", up);
     el.addEventListener("pointercancel", up);
   }
-  function changeZoom(z: number) {
-    setZoom(Math.min(16, Math.max(1, z)));
-    queueMicrotask(keepHeadInView);
+  /**
+   * Stretches or squeezes the timeline. `anchorX` (px from the left of the
+   * view) keeps the moment under the mouse where it is; without it the
+   * playhead stays in view.
+   */
+  function changeZoom(z: number, anchorX?: number) {
+    const next = clampZoom(z);
+    if (next === zoom() || !tlScroll) {
+      setZoom(next);
+      return;
+    }
+    const view = tlScroll.clientWidth;
+    const px = anchorX ?? Math.max(0, Math.min(view, (at() / Math.max(1, dur())) * view * zoom() - tlScroll.scrollLeft));
+    const ms = ((tlScroll.scrollLeft + px) / Math.max(1, view * zoom())) * dur();
+    setZoom(next);
+    const left = scrollKeeping(ms, px, view * next, dur(), view);
+    tlScroll.scrollLeft = left;
+    setScrollX(left);
+  }
+  // More pictures on the video track once it has stretched (after the zoom settles).
+  let stripTimer: number | undefined;
+  createEffect(
+    on(
+      () => stripCount(zoom()),
+      (n) => {
+        window.clearTimeout(stripTimer);
+        const path = sel();
+        if (!path || !info() || n === strip().length) return;
+        stripTimer = window.setTimeout(() => void loadStrip(path, dur()), 400);
+      },
+      { defer: true },
+    ),
+  );
+  onCleanup(() => window.clearTimeout(stripTimer));
+  /** Ctrl+wheel stretches the timeline around the mouse; the wheel alone scrolls along it. */
+  function onWheel(e: WheelEvent) {
+    if (!tlScroll) return;
+    if (e.ctrlKey || e.metaKey) {
+      e.preventDefault();
+      const x = e.clientX - tlScroll.getBoundingClientRect().left;
+      changeZoom(zoom() * Math.pow(1.0015, -e.deltaY), x);
+    } else if (zoom() > 1 && Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+      e.preventDefault();
+      tlScroll.scrollLeft += e.deltaY;
+    }
   }
   const observer = new ResizeObserver((entries) => {
     for (const en of entries) setTlWidth(Math.max(1, en.contentRect.width));
@@ -1657,19 +1741,27 @@ function StudioView(props: StudioProps) {
     if (v && words) props.needModel(true);
   }
 
-  const QUICK: { key: QuickKey; label: string; icon: () => JSX.Element; words?: boolean; sound?: boolean; title: string }[] = [
-    { key: "removeSilences", label: "Cut silences", icon: IconScissors, sound: true, title: "Cut pauses of 1.5 s or more" },
-    { key: "cutFillers", label: "Cut ums", icon: IconScissors, words: true, title: 'Cut the "um"s and words said twice' },
-    { key: "cutRetakes", label: "Cut retakes", icon: IconUndo, words: true, title: "A sentence you started again: the first try is cut" },
-    { key: "cleanVoice", label: "Clean voice", icon: IconMic, sound: true, title: "Lowers rumble and room noise, evens out the level" },
-    { key: "cursorHighlight", label: "Cursor", icon: IconCursor, title: "A circle around the mouse and ripples on clicks (set it in the Video tab)" },
-    { key: "keystrokes", label: "Shortcuts", icon: IconKeys, title: "Shortcuts you pressed, at the bottom of the video" },
-    { key: "autoZoom", label: "Auto zoom", icon: IconZoom, title: "Zoom in where you type and click" },
-    { key: "subtitles", label: "Subtitles", icon: IconCaptions, words: true, title: "Subtitles from your voice, in the video" },
-    { key: "autoChapters", label: "Chapters", icon: IconFlag, words: true, title: "A YouTube chapter list" },
-    { key: "youtubeText", label: "YouTube text", icon: IconNotes, words: true, title: "Title, description and tags, ready to copy" },
-    { key: "autoShorts", label: "Best Shorts", icon: IconPhone, words: true, title: "The 2 or 3 best moments as vertical Shorts" },
-    { key: "introOutro", label: "Intro & outro", icon: IconFilm, title: "Cards before and after (set them in Intro & outro below)" },
+  type QuickGroup = "video" | "audio" | "words" | "youtube";
+  const QUICK: { key: QuickKey; label: string; icon: () => JSX.Element; group: QuickGroup; words?: boolean; sound?: boolean; title: string }[] = [
+    { key: "autoZoom", label: "Auto zoom", icon: IconZoom, group: "video", title: "Zoom in where you type and click" },
+    { key: "cursorHighlight", label: "Cursor", icon: IconCursor, group: "video", title: "A circle around the mouse and ripples on clicks (its look is in the Video tab)" },
+    { key: "keystrokes", label: "Shortcuts", icon: IconKeys, group: "video", title: "Shortcuts you pressed, at the bottom of the video" },
+    { key: "introOutro", label: "Intro & outro", icon: IconFilm, group: "video", title: "Cards before and after (set them in Intro & outro below)" },
+    { key: "removeSilences", label: "Cut silences", icon: IconScissors, group: "audio", sound: true, title: "Cut pauses of 1.5 s or more" },
+    { key: "cleanVoice", label: "Clean voice", icon: IconMic, group: "audio", sound: true, title: "Lowers rumble and room noise, evens out the level" },
+    { key: "cutFillers", label: "Cut ums", icon: IconScissors, group: "words", words: true, title: 'Cut the "um"s and words said twice' },
+    { key: "cutRetakes", label: "Cut retakes", icon: IconUndo, group: "words", words: true, title: "A sentence you started again: the first try is cut" },
+    { key: "subtitles", label: "Subtitles", icon: IconCaptions, group: "words", words: true, title: "Subtitles from your voice, in the video" },
+    { key: "autoChapters", label: "Chapters", icon: IconFlag, group: "youtube", words: true, title: "A YouTube chapter list, from your marks and your words" },
+    { key: "youtubeText", label: "YouTube text", icon: IconNotes, group: "youtube", words: true, title: "Title, description and tags, ready to copy" },
+    { key: "autoShorts", label: "Best Shorts", icon: IconPhone, group: "youtube", words: true, title: "The 2 or 3 best moments as vertical Shorts" },
+  ];
+  /** The automatic steps, in the order of the tracks they change. */
+  const QUICK_GROUPS: { id: QuickGroup; label: string; tab: StudioTab | null }[] = [
+    { id: "video", label: "Picture", tab: "video" },
+    { id: "audio", label: "Sound", tab: "audio" },
+    { id: "words", label: "Words", tab: "words" },
+    { id: "youtube", label: "For YouTube", tab: null },
   ];
   const stepOn = (k: QuickKey) => (k === "introOutro" ? p().intro || p().outro : p()[k]);
   const stepsOn = () => QUICK.filter((q) => stepOn(q.key)).length;
@@ -1677,7 +1769,7 @@ function StudioView(props: StudioProps) {
   /* ----- the pieces ----- */
 
   const bin = () => (
-    <aside class="st-bin" aria-label="Recordings">
+    <aside class="st-bin" aria-label="Recordings" ref={binEl}>
       <div class="st-panel-head">
         <span>Recordings</span>
         <button type="button" class="icon-btn sm" title="Refresh the list" aria-label="Refresh the list" onClick={() => void loadList()}>
@@ -1770,7 +1862,7 @@ function StudioView(props: StudioProps) {
   );
 
   const viewer = (i: () => StudioInfo) => (
-    <section class="st-viewer" aria-label="Preview">
+    <section class="st-viewer" aria-label="Preview" ref={viewerEl}>
       <div class="st-screen" onClick={() => canPlay() && togglePlay()}>
         <Show when={!canPlay()}>
           <Show when={picture()} fallback={<div class="st-screen-empty" />}>
@@ -1985,9 +2077,7 @@ function StudioView(props: StudioProps) {
     return project().regions.find((x) => x.startMs <= mid && x.endMs > mid)?.gainDb ?? 0;
   };
 
-  async function addInsert() {
-    const path = sel();
-    if (!path) return;
+  async function addInsert(atMs = at()) {
     const file = await openDialog({
       title: "Pick a picture or a video",
       filters: [
@@ -1996,7 +2086,13 @@ function StudioView(props: StudioProps) {
         { name: "Videos", extensions: ["mp4"] },
       ],
     });
-    if (typeof file !== "string") return;
+    if (typeof file === "string") await insertFile(file, atMs);
+  }
+
+  /** Puts a picture or a video on the video track at `atMs`. */
+  async function insertFile(file: string, atMs: number) {
+    const path = sel();
+    if (!path) return;
     try {
       const m = await api.studioMedia(file);
       if (sel() !== path) return;
@@ -2005,7 +2101,7 @@ function StudioView(props: StudioProps) {
         return;
       }
       const lenMs = m.kind === "image" ? IMAGE_MS : Math.max(MIN_PART_MS, m.durationMs || IMAGE_MS);
-      change((pr) => ({ inserts: placeInsert(pr.inserts, { path: file, kind: m.kind, lenMs, fromMs: 0 }, at(), dur()) }));
+      change((pr) => ({ inserts: placeInsert(pr.inserts, { path: file, kind: m.kind, lenMs, fromMs: 0 }, atMs, dur()) }));
       setPicked({ kind: "insert", i: project().inserts.length - 1 });
       setTab("video");
     } catch (e) {
@@ -2013,42 +2109,178 @@ function StudioView(props: StudioProps) {
     }
   }
 
-  // The sound drawn on the audio track, each side on its own line when they differ.
+  /** Files dropped from the folder window: pictures and videos go on the video track, music under it. */
+  async function dropFiles(paths: string[], x: number, y: number) {
+    if (!sel() || !info()) return;
+    const usable = paths.filter((f) => dropKind(f));
+    if (!usable.length) {
+      if (paths.length) props.onError("Studio takes pictures (PNG, JPG), MP4 videos and music (MP3, M4A, AAC, WAV, WMA).");
+      return;
+    }
+    const spot = dropSpot(x, y);
+    let t = spot?.ms ?? at();
+    for (const f of usable) {
+      if (dropKind(f) === "music") {
+        if (!info()?.audio) {
+          props.onError("This recording has no sound, so music can't go under it.");
+          continue;
+        }
+        props.save("studioMusic", f);
+        setTab("audio");
+        continue;
+      }
+      await insertFile(f, t);
+      const last = project().inserts[picked()?.kind === "insert" ? picked()!.i : -1];
+      if (last) t = Math.min(dur(), last.startMs + last.lenMs);
+    }
+  }
+
+  /** The track and moment under a point of the window, when it is over the timeline. */
+  function dropSpot(x: number, y: number): { lane: "video" | "music"; ms: number } | null {
+    const i = info();
+    if (!tlInner || !i) return null;
+    const box = tlScroll?.getBoundingClientRect();
+    if (!box || x < box.left || x > box.right || y < box.top - 30 || y > box.bottom) return null;
+    const r = tlInner.getBoundingClientRect();
+    const el = document.elementFromPoint(x, y)?.closest(".st-lane");
+    return { lane: el?.classList.contains("music") ? "music" : "video", ms: timeAtX(x, r.left, r.width, i.durationMs) };
+  }
+
+  onMount(() => {
+    let stop: (() => void) | null = null;
+    let gone = false;
+    getCurrentWebview()
+      .onDragDropEvent((e) => {
+        const ratio = window.devicePixelRatio || 1;
+        const d = e.payload;
+        if (d.type === "leave") return setDropAt(null);
+        const x = d.position.x / ratio;
+        const y = d.position.y / ratio;
+        if (d.type === "over") {
+          setDropAt(dropSpot(x, y));
+        } else if (d.type === "drop") {
+          setDropAt(null);
+          void dropFiles(d.paths, x, y);
+        }
+      })
+      .then((u) => (gone ? u() : (stop = u)))
+      .catch(() => {});
+    onCleanup(() => {
+      gone = true;
+      stop?.();
+    });
+  });
+
+  /** Drags the edge between two areas; double-click puts it back. */
+  function dragEdge(which: "bin" | "insp" | "audio", e: PointerEvent) {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    const el = e.currentTarget as HTMLElement;
+    el.setPointerCapture(e.pointerId);
+    const x0 = e.clientX;
+    const y0 = e.clientY;
+    const start = {
+      bin: binEl?.getBoundingClientRect().width ?? 210,
+      insp: inspEl?.getBoundingClientRect().width ?? 320,
+      audio: sizes().audio ?? 64,
+    };
+    const view = viewerEl?.getBoundingClientRect() ?? { width: 600, height: 400 };
+    el.classList.add("on");
+    const move = (m: PointerEvent) => {
+      const l = { ...sizes() };
+      if (which === "bin") l.bin = dragWidth(start.bin, m.clientX - x0, 1, BIN_MIN, BIN_MAX, view.width);
+      else if (which === "insp") l.insp = dragWidth(start.insp, m.clientX - x0, -1, INSP_MIN, INSP_MAX, view.width);
+      else l.audio = dragAudio(start.audio, m.clientY - y0, view.height);
+      setSizes(l);
+    };
+    const up = () => {
+      el.classList.remove("on");
+      el.removeEventListener("pointermove", move);
+      el.removeEventListener("pointerup", up);
+      el.removeEventListener("pointercancel", up);
+      saveSizes(sizes());
+    };
+    el.addEventListener("pointermove", move);
+    el.addEventListener("pointerup", up);
+    el.addEventListener("pointercancel", up);
+  }
+  const resetEdge = (which: "bin" | "insp" | "audio") => {
+    const l = { ...sizes() };
+    delete l[which];
+    saveSizes(l);
+  };
+  const layoutStyle = (): JSX.CSSProperties => {
+    const l = sizes();
+    const o: Record<string, string> = {};
+    if (l.bin) o["--st-bin"] = `${l.bin}px`;
+    if (l.insp) o["--st-insp"] = `${l.insp}px`;
+    if (l.audio) o["--st-audio"] = `${l.audio}px`;
+    return o;
+  };
+
+
+  // The sound drawn on the audio track, each side on its own line when they
+  // differ. Only the part in view is drawn (the canvas follows the scroll), so
+  // it stays sharp however far the timeline is stretched.
   let waveCanvas: HTMLCanvasElement | undefined;
+  const peak = createMemo(() => {
+    const w = wave();
+    return w ? wavePeak(w.left, w.right) : 0;
+  });
+  /** The wave's lines: left and right when they differ, else one mixed line (worked out once). */
+  const waveLanes = createMemo(() => {
+    const w = wave();
+    if (!w) return null;
+    return w.stereo ? [w.left, w.right] : [w.left.map((v, k) => Math.max(v, w.right[k] ?? 0))];
+  });
   function drawWave() {
     const c = waveCanvas;
     if (!c) return;
-    const width = Math.min(32000, Math.max(1, Math.round(tlWidth() * zoom())));
-    const height = Math.max(1, Math.round(c.clientHeight || 56));
-    c.width = width;
-    c.height = height;
+    const view = Math.max(1, Math.round(tlScroll?.clientWidth ?? tlWidth()));
+    const ratio = Math.min(2, window.devicePixelRatio || 1);
+    const height = Math.max(1, Math.round(c.clientHeight || 64));
+    c.style.left = `${scrollX()}px`;
+    c.style.width = `${view}px`;
+    c.width = Math.round(view * ratio);
+    c.height = Math.round(height * ratio);
     const ctx = c.getContext("2d");
     const w = wave();
-    if (!ctx || !w || !w.left.length) return;
-    ctx.clearRect(0, 0, width, height);
+    if (!ctx) return;
+    ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+    ctx.clearRect(0, 0, view, height);
+    if (!w || !w.left.length || !dur()) return;
     ctx.fillStyle = getComputedStyle(c).color;
-    const n = w.left.length;
-    const lanes = w.stereo ? [w.left, w.right] : [w.left.map((v, k) => Math.max(v, w.right[k] ?? 0))];
+    const whole = view * zoom();
+    const t0 = (scrollX() / whole) * dur();
+    const t1 = ((scrollX() + view) / whole) * dur();
+    const lanes = waveLanes() ?? [];
     const lh = height / lanes.length;
-    const g = Math.min(4, undb(project().gainDb));
+    const top = peak();
+    const gain = project().gainDb;
     lanes.forEach((arr, k) => {
       const mid = lh * k + lh / 2;
-      for (let x = 0; x < width; x++) {
-        const i0 = Math.floor((x * n) / width);
-        const i1 = Math.max(i0 + 1, Math.floor(((x + 1) * n) / width));
-        let m = 0;
-        for (let j = i0; j < i1 && j < n; j++) m = Math.max(m, arr[j]);
-        const h = Math.min(lh / 2 - 1, (m / 255) * g * (lh / 2 - 1));
-        ctx.fillRect(x, mid - h, 1, Math.max(1, 2 * h));
-      }
+      const half = lh / 2 - 1.5;
+      const cols = columns(arr, dur(), t0, t1, view);
+      ctx.beginPath();
+      ctx.moveTo(0, mid);
+      for (let x = 0; x < view; x++) ctx.lineTo(x + 0.5, mid - Math.max(0.5, waveHeight(cols[x], top, gain) * half));
+      for (let x = view - 1; x >= 0; x--) ctx.lineTo(x + 0.5, mid + Math.max(0.5, waveHeight(cols[x], top, gain) * half));
+      ctx.closePath();
+      ctx.fill();
     });
     if (w.stereo) {
-      ctx.globalAlpha = 0.35;
-      ctx.fillRect(0, Math.round(lh), width, 1);
+      ctx.globalAlpha = 0.4;
+      ctx.fillRect(0, Math.round(lh), view, 1);
       ctx.globalAlpha = 1;
     }
   }
-  createEffect(on([wave, tlWidth, zoom, () => project().gainDb, info], () => queueMicrotask(drawWave)));
+  let waveFrame = 0;
+  const redrawWave = () => {
+    cancelAnimationFrame(waveFrame);
+    waveFrame = requestAnimationFrame(drawWave);
+  };
+  createEffect(on([wave, tlWidth, zoom, scrollX, () => project().gainDb, info, () => sizes().audio], redrawWave));
+  onCleanup(() => cancelAnimationFrame(waveFrame));
 
   const timeline = (i: () => StudioInfo) => (
     <section class="st-timeline" aria-label="Timeline">
@@ -2058,15 +2290,38 @@ function StudioView(props: StudioProps) {
           <Show when={cutWordsMs() > 0}> · {formatTimecode(cutWordsMs()).main} cut</Show>
         </small>
         <span class="st-spacer" />
-        <small class="note st-keys">Space play · I start · O end · M chapter</small>
-        <button type="button" class="icon-btn sm" title="Add a chapter at the playhead (M)" aria-label="Add a chapter at the playhead" onClick={addChapterHere}>
-          <IconFlag />
-        </button>
-        <button type="button" class="icon-btn sm" title="Zoom out" aria-label="Zoom out of the timeline" disabled={zoom() <= 1} onClick={() => changeZoom(zoom() / 2)}>
+        <small class="note st-keys">Space play · I start · O end · M chapter · Ctrl+wheel stretch</small>
+        <span class="st-add" role="group" aria-label="Add to the timeline">
+          <small class="note">Add</small>
+          <button type="button" class="icon-btn sm" title="Add a picture or a video at the playhead. You can also drop files on the timeline." aria-label="Add a picture or a video at the playhead" onClick={() => void addInsert()}>
+            <IconImage />
+          </button>
+          <button type="button" class="icon-btn sm" title="Add background music" aria-label="Add background music" disabled={!i().audio} onClick={() => void pickStudioMusic()}>
+            <IconMusic />
+          </button>
+          <button type="button" class="icon-btn sm" title="Add a chapter at the playhead (M)" aria-label="Add a chapter at the playhead" onClick={addChapterHere}>
+            <IconFlag />
+          </button>
+        </span>
+        <button type="button" class="icon-btn sm" title="Squeeze the timeline (-)" aria-label="Squeeze the timeline" disabled={zoom() <= 1} onClick={() => changeZoom(zoom() / 2)}>
           <IconMinus />
         </button>
-        <button type="button" class="icon-btn sm" title="Zoom in" aria-label="Zoom in on the timeline" disabled={zoom() >= 16} onClick={() => changeZoom(zoom() * 2)}>
+        <input
+          type="range"
+          class="st-zoom"
+          min={0}
+          max={Math.log2(TL_ZOOM_MAX)}
+          step={0.05}
+          value={Math.log2(zoom())}
+          title="Stretch or squeeze the timeline (Ctrl+wheel, + and -)"
+          aria-label="Timeline stretch"
+          onInput={(e) => changeZoom(Math.pow(2, Number(e.currentTarget.value)))}
+        />
+        <button type="button" class="icon-btn sm" title="Stretch the timeline (+)" aria-label="Stretch the timeline" disabled={zoom() >= TL_ZOOM_MAX} onClick={() => changeZoom(zoom() * 2)}>
           <IconPlus />
+        </button>
+        <button type="button" class="text-btn st-fit" title="The whole recording (0)" disabled={zoom() <= 1} onClick={() => changeZoom(1)}>
+          Fit
         </button>
       </div>
       <div class="st-tl-body">
@@ -2087,7 +2342,7 @@ function StudioView(props: StudioProps) {
             <IconCaptions />
             Words
           </button>
-          <Show when={p().studioMusic}>
+          <Show when={i().audio}>
             <button type="button" tabindex={-1} class="st-th music" onClick={() => setTab("audio")}>
               <IconMusic />
               Music
@@ -2099,7 +2354,9 @@ function StudioView(props: StudioProps) {
           ref={(el) => {
             tlScroll = el;
             observer.observe(el);
+            el.addEventListener("wheel", onWheel, { passive: false });
           }}
+          onScroll={(e) => setScrollX(e.currentTarget.scrollLeft)}
         >
           <div class="st-tl-inner" ref={tlInner} style={{ width: `${zoom() * 100}%` }}>
             <div class="st-ruler" onPointerDown={scrub}>
@@ -2125,7 +2382,7 @@ function StudioView(props: StudioProps) {
               </For>
             </div>
             <div class="st-lanes">
-              <div class="st-lane video" title="Video: drag to pick a part" onPointerDown={(e) => laneDown("video", e)}>
+              <div class="st-lane video" classList={{ drop: dropAt()?.lane === "video" }} title="Video: drag to pick a part, drop pictures and videos here" onPointerDown={(e) => laneDown("video", e)}>
                 <div class="st-strip">
                   <For each={strip()}>{(u) => <span style={u ? { "background-image": `url(${u})` } : undefined} />}</For>
                 </div>
@@ -2216,12 +2473,14 @@ function StudioView(props: StudioProps) {
                   )}
                 </Show>
               </div>
-              <Show when={p().studioMusic}>
-                <div class="st-lane music" title="Background music" onPointerDown={scrub}>
-                  <span class="st-music" style={span(trim()[0], Math.min(trim()[1], i().durationMs))}>
-                    <IconMusic />
-                    {fileName(p().studioMusic)}
-                  </span>
+              <Show when={i().audio}>
+                <div class="st-lane music" classList={{ drop: dropAt()?.lane === "music" }} title="Background music: drop a song here" onPointerDown={scrub}>
+                  <Show when={p().studioMusic} fallback={<span class="st-lane-note">Drop music here, or add it with the music button above</span>}>
+                    <span class="st-music" style={span(trim()[0], Math.min(trim()[1], i().durationMs))}>
+                      <IconMusic />
+                      {fileName(p().studioMusic)}
+                    </span>
+                  </Show>
                 </div>
               </Show>
               {/* What the new video leaves out. */}
@@ -2230,6 +2489,7 @@ function StudioView(props: StudioProps) {
               <span class="st-handle end" style={{ left: pct(Math.min(trim()[1], i().durationMs)) }} title="Drag to set where the new video ends" onPointerDown={(e) => dragTrim("end", e)} />
             </div>
             <span class="st-head" style={{ left: pct(at()) }} aria-hidden="true" />
+            <Show when={dropAt()}>{(d) => <span class="st-drop-at" style={{ left: pct(d().ms) }} aria-hidden="true" />}</Show>
           </div>
         </div>
       </div>
@@ -2352,6 +2612,48 @@ function StudioView(props: StudioProps) {
             )}
           </Show>
         </Show>
+      </Card>
+      <Card title="Chapter marks">
+        <Show when={chapters().length} fallback={<small class="note st-pad-b">Put a mark where a chapter starts: M, or the flag above the timeline.</small>}>
+          <ul class="st-list">
+            <For each={chapters()}>
+              {(c, k) => (
+                <li classList={{ on: picked()?.kind === "chapter" && picked()!.i === k() }}>
+                  <button
+                    type="button"
+                    class="st-list-pick"
+                    onClick={() => {
+                      setPicked({ kind: "chapter", i: k() });
+                      seek(c);
+                    }}
+                  >
+                    <IconFlag />
+                    <span class="st-list-name">Chapter {k() + 1}</span>
+                    <small class="note">{formatTimecode(c).main}</small>
+                  </button>
+                  <button type="button" class="icon-btn sm" title="Remove the mark" aria-label="Remove the mark" onClick={() => change(() => ({ chapters: chapters().filter((_, x) => x !== k()) }))}>
+                    <IconX />
+                  </button>
+                </li>
+              )}
+            </For>
+          </ul>
+        </Show>
+        <div class="row-actions st-pad-b">
+          <button type="button" class="btn sm" onClick={addChapterHere}>
+            <IconFlag />
+            Add at the playhead
+          </button>
+          <Show when={project().chapters !== null && i().chapters.length}>
+            <button type="button" class="text-btn" onClick={() => change(() => ({ chapters: null }))}>
+              Use the marks made while recording
+            </button>
+          </Show>
+        </div>
+        <small class="note st-pad-b">
+          The chapter list for YouTube starts at your marks.
+          <Show when={i().redos}> The {i().redos} "redo" marks of this recording are cut with Cut retakes.</Show>
+        </small>
       </Card>
       <Card title="Mouse and keys">
         <ToggleRow
@@ -2579,10 +2881,21 @@ function StudioView(props: StudioProps) {
         </div>
         <small class="note">{PRESET_INFO.find((x) => x.id === preset())?.about ?? "Custom: you changed the steps below."}</small>
       </div>
+      <For each={QUICK_GROUPS}>
+        {(g) => (
       <div class="st-group">
-        <span class="st-group-title">Steps</span>
+        <span class="st-group-title">
+          {g.label}
+          <Show when={g.tab}>
+            {(t) => (
+              <button type="button" class="text-btn st-group-link" onClick={() => setTab(t())}>
+                By hand in {STUDIO_TABS.find((x) => x.id === t())?.label}
+              </button>
+            )}
+          </Show>
+        </span>
         <div class="st-steps">
-          <For each={QUICK}>
+          <For each={QUICK.filter((q) => q.group === g.id)}>
             {(q) => (
               <button
                 type="button"
@@ -2607,6 +2920,10 @@ function StudioView(props: StudioProps) {
             )}
           </For>
         </div>
+      </div>
+        )}
+      </For>
+      <div class="st-group">
         <Show when={needsWords(p()) && props.modelNote && !props.model.ready}>
           <small class="note">{props.modelNote}</small>
         </Show>
@@ -2614,48 +2931,6 @@ function StudioView(props: StudioProps) {
           <small class="note">This recording has no sound, so the steps that use your words are off.</small>
         </Show>
       </div>
-      <Card title="Chapter marks">
-        <Show when={chapters().length} fallback={<small class="note st-pad-b">Put a mark where a chapter starts: M, or the flag above the timeline.</small>}>
-          <ul class="st-list">
-            <For each={chapters()}>
-              {(c, k) => (
-                <li classList={{ on: picked()?.kind === "chapter" && picked()!.i === k() }}>
-                  <button
-                    type="button"
-                    class="st-list-pick"
-                    onClick={() => {
-                      setPicked({ kind: "chapter", i: k() });
-                      seek(c);
-                    }}
-                  >
-                    <IconFlag />
-                    <span class="st-list-name">Chapter {k() + 1}</span>
-                    <small class="note">{formatTimecode(c).main}</small>
-                  </button>
-                  <button type="button" class="icon-btn sm" title="Remove the mark" aria-label="Remove the mark" onClick={() => change(() => ({ chapters: chapters().filter((_, x) => x !== k()) }))}>
-                    <IconX />
-                  </button>
-                </li>
-              )}
-            </For>
-          </ul>
-        </Show>
-        <div class="row-actions st-pad-b">
-          <button type="button" class="btn sm" onClick={addChapterHere}>
-            <IconFlag />
-            Add at the playhead
-          </button>
-          <Show when={project().chapters !== null && i().chapters.length}>
-            <button type="button" class="text-btn" onClick={() => change(() => ({ chapters: null }))}>
-              Use the marks made while recording
-            </button>
-          </Show>
-        </div>
-        <small class="note st-pad-b">
-          The chapter list for YouTube starts at your marks.
-          <Show when={i().redos}> The {i().redos} "redo" marks of this recording are cut with Cut retakes.</Show>
-        </small>
-      </Card>
       <button type="button" class="st-fold" aria-expanded={more() === "steps"} onClick={() => setMore(more() === "steps" ? null : "steps")}>
         <IconGear />
         <span>Step settings</span>
@@ -2844,7 +3119,7 @@ function StudioView(props: StudioProps) {
   );
 
   const inspector = (i: () => StudioInfo, path: () => string) => (
-    <section class="st-inspector" aria-label="Edit">
+    <section class="st-inspector" aria-label="Edit" ref={inspEl}>
       <nav class="st-tabs" role="tablist" aria-label="Edit">
         <For each={STUDIO_TABS}>
           {(t) => (
@@ -2879,7 +3154,7 @@ function StudioView(props: StudioProps) {
   );
 
   return (
-    <section class="studio" classList={{ picked: !!sel() }}>
+    <section class="studio" classList={{ picked: !!sel() }} style={layoutStyle()}>
       {bin()}
       <Show
         when={sel()}
@@ -2907,6 +3182,30 @@ function StudioView(props: StudioProps) {
                   {viewer(i)}
                   {inspector(i, path)}
                   {timeline(i)}
+                  <div
+                    class="st-split col bin"
+                    role="separator"
+                    aria-orientation="vertical"
+                    title="Drag to resize the recordings list. Double-click puts it back."
+                    onPointerDown={(e) => dragEdge("bin", e)}
+                    onDblClick={() => resetEdge("bin")}
+                  />
+                  <div
+                    class="st-split col insp"
+                    role="separator"
+                    aria-orientation="vertical"
+                    title="Drag to make the video bigger or smaller. Double-click puts it back."
+                    onPointerDown={(e) => dragEdge("insp", e)}
+                    onDblClick={() => resetEdge("insp")}
+                  />
+                  <div
+                    class="st-split row"
+                    role="separator"
+                    aria-orientation="horizontal"
+                    title="Drag to share the room between the video and the timeline. Double-click puts it back."
+                    onPointerDown={(e) => dragEdge("audio", e)}
+                    onDblClick={() => resetEdge("audio")}
+                  />
                 </>
               )}
             </Show>

@@ -224,7 +224,7 @@ pub fn wave(path: &Path) -> Result<studio::Wave, String> {
     let sc = details(path)?;
     let cache = studio::wave_path(path);
     if let Some(w) = std::fs::read_to_string(&cache).ok().and_then(|t| serde_json::from_str::<studio::Wave>(&t).ok()) {
-        if w.duration_ms == sc.duration_ms && w.left.len() == studio::WAVE_SLICES {
+        if w.duration_ms == sc.duration_ms && w.left.len() == studio::wave_slices(sc.duration_ms) {
             return Ok(w);
         }
     }

@@ -2129,7 +2129,7 @@ mod windows_tests {
         // The sound drawn for the audio track.
         let wave = studio_run::wave(&path).unwrap();
         assert!(!wave.stereo, "the tone is the same on both sides");
-        assert!(wave.left.iter().filter(|&&v| v > 30).count() > studio::WAVE_SLICES / 2);
+        assert!(wave.left.iter().filter(|&&v| v > 30).count() > wave.left.len() / 2);
         assert!(studio::wave_path(&path).is_file(), "kept for next time");
         let m = studio_run::media(&png).unwrap();
         assert_eq!((m.kind, m.width), (InsertKind::Image, 64));

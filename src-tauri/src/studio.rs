@@ -261,12 +261,23 @@ pub struct Wave {
     pub peak_db: f32,
 }
 
-/// Slices in a [`Wave`].
-pub const WAVE_SLICES: usize = 3000;
+/// Slices of a [`Wave`] per second of sound (one per 25 ms), so the waves
+/// stay sharp when the timeline is stretched.
+pub const WAVE_PER_SEC: u64 = 40;
+/// A wave holds at least and at most this many slices (an hour and a quarter
+/// at 40 a second; longer recordings get wider slices).
+pub const WAVE_MIN_SLICES: usize = 400;
+pub const WAVE_MAX_SLICES: usize = 180_000;
+
+/// How many slices the wave of a `duration_ms` recording has.
+pub fn wave_slices(duration_ms: u64) -> usize {
+    ((duration_ms * WAVE_PER_SEC / 1000) as usize).clamp(WAVE_MIN_SLICES, WAVE_MAX_SLICES)
+}
 
 /// Builds a [`Wave`] from 48 kHz stereo pieces, in order.
 pub struct WaveBuilder {
     frames: u64,
+    slices: usize,
     left: Vec<u8>,
     right: Vec<u8>,
     /// How much the sides differ, against how loud they are.
@@ -278,10 +289,12 @@ pub struct WaveBuilder {
 
 impl WaveBuilder {
     pub fn new(duration_ms: u64) -> Self {
+        let slices = wave_slices(duration_ms);
         WaveBuilder {
             frames: (duration_ms.max(1) * 48).max(1),
-            left: vec![0; WAVE_SLICES],
-            right: vec![0; WAVE_SLICES],
+            slices,
+            left: vec![0; slices],
+            right: vec![0; slices],
             diff: 0.0,
             level: 0.0,
             peak: 0.0,
@@ -292,7 +305,7 @@ impl WaveBuilder {
     /// Interleaved stereo starting at frame `at`.
     pub fn push(&mut self, at: u64, pcm: &[i16]) {
         for (j, f) in pcm.chunks_exact(2).enumerate() {
-            let i = (((at + j as u64) as u128 * WAVE_SLICES as u128 / self.frames as u128) as usize).min(WAVE_SLICES - 1);
+            let i = (((at + j as u64) as u128 * self.slices as u128 / self.frames as u128) as usize).min(self.slices - 1);
             let (l, r) = (f[0].unsigned_abs(), f[1].unsigned_abs());
             let v = |x: u16| ((x as u32 * 255 + 16_383) / 32_768).min(255) as u8;
             self.left[i] = self.left[i].max(v(l));
@@ -681,8 +694,11 @@ mod tests {
         b.push(24_000, &pcm[48_000..]);
         let w = b.finish();
         assert!(!w.stereo, "both sides alike");
-        assert_eq!(w.left.len(), WAVE_SLICES);
-        assert!(w.left[10] < 30 && w.left[WAVE_SLICES - 10] > 120);
+        assert_eq!(w.left.len(), wave_slices(1000));
+        assert!(w.left[10] < 30 && w.left[w.left.len() - 10] > 120);
+        assert_eq!(wave_slices(9 * 60_000), 21_600, "25 ms slices");
+        assert_eq!(wave_slices(100), WAVE_MIN_SLICES);
+        assert_eq!(wave_slices(10 * 3_600_000), WAVE_MAX_SLICES);
         assert!((w.peak_db - -6.24).abs() < 0.1, "{}", w.peak_db);
         let mut b = WaveBuilder::new(500);
         let pcm: Vec<i16> = (0..24_000).flat_map(|i| [((i % 100) * 200) as i16, 0]).collect();
