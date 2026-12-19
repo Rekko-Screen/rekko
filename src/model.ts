@@ -182,6 +182,12 @@ export type Prefs = {
   studioMusicVolume: number;
   /** Make the video in Studio as soon as a recording stops, with these steps. */
   editAfterRecording: boolean;
+
+  // Settings → Tools → After recording: done to each screen recording as soon as it stops.
+  /** Smart zoom on the recording (strength: zoomLevel). */
+  recordZoom: boolean;
+  /** Click ripples on the recording, in cursorColor (no circle following the mouse). */
+  recordCursor: boolean;
 };
 
 /** Ready-made sets of Studio steps. */
@@ -388,6 +394,8 @@ export const DEFAULT_PREFS: Prefs = {
   studioMusic: "",
   studioMusicVolume: 25,
   editAfterRecording: false,
+  recordZoom: false,
+  recordCursor: false,
 };
 
 type FormatInfo<T> = { id: T; label: string; note: string };
@@ -640,6 +648,8 @@ export function normalizePrefs(raw: unknown): Prefs {
     studioMusic: str(o.studioMusic, d.studioMusic),
     studioMusicVolume: between(o.studioMusicVolume, 0, 100, d.studioMusicVolume),
     editAfterRecording: bool(o.editAfterRecording, d.editAfterRecording),
+    recordZoom: bool(o.recordZoom, d.recordZoom),
+    recordCursor: bool(o.recordCursor, d.recordCursor),
   };
   // Two actions can't share a shortcut: any clash puts every shortcut back to its default.
   const seen = new Set<string>();
@@ -944,6 +954,35 @@ export function effectsOf(p: Prefs): Effects {
     cardMusic: p.cardMusic,
     musicVolume: p.musicVolume,
     shortExport: p.shortExport,
+  };
+}
+
+/**
+ * What Rekko does to a screen recording as soon as it stops, from the Record
+ * Settings: the smart zoom and the click ripples, nothing else. Null when
+ * neither is on (or for sound only).
+ */
+export function recordFinish(p: Prefs): Effects | null {
+  if (p.mode !== "screen" || (!p.recordZoom && !p.recordCursor)) return null;
+  const fx = { ...effectsOf(p) } as Record<string, unknown>;
+  for (const k of Object.keys(fx)) if (typeof fx[k] === "boolean") fx[k] = false;
+  // Clicks only: no circle following the mouse (the user's choice for this one).
+  return { ...(fx as Effects), autoZoom: p.recordZoom, cursorHighlight: p.recordCursor, cursorStyle: "clicks" };
+}
+
+/** The plan for that: the whole recording, its own size and quality, its sound as it is. */
+export function recordFinishPlan(): StudioPlan {
+  return {
+    trimStartMs: 0,
+    trimEndMs: 0,
+    removed: [],
+    export: "original",
+    music: "",
+    musicVolume: 0,
+    layouts: [],
+    chapters: null,
+    inserts: [],
+    sound: { gainDb: 0, mono: false, enhance: false, regions: [] },
   };
 }
 

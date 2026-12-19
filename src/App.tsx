@@ -135,6 +135,8 @@ import {
   resetPrefs,
   resolutionLabel,
   resolutionHint,
+  recordFinish,
+  recordFinishPlan,
   cameraWeakPoints,
   resolutionTooBig,
   shortcutClash,
@@ -3943,6 +3945,18 @@ export default function App() {
     }
   }
 
+  /** Settings → Tools → After recording: the smart zoom and the cursor highlight, made as soon as a recording stops. */
+  async function finishRecording(path: string) {
+    const fx = recordFinish(prefs);
+    if (!fx) return;
+    setEdits(path, { label: "Waiting to edit", percent: 0 });
+    try {
+      await api.studioMake(path, fx, recordFinishPlan());
+    } catch (e) {
+      setEdits(path, { done: true, result: null, error: (e as Error).message });
+    }
+  }
+
   /** Where Rekko Editor is on this PC (checked when Settings opens). */
   const [editorAt, setEditorAt] = createSignal<string | null>(null);
   createEffect(
@@ -4005,6 +4019,7 @@ export default function App() {
     try {
       const done = await api.stop();
       setLast({ kind: "take", take: done });
+      if (recordFinish(prefs) && done.width > 0 && done.parts.length <= 1) void finishRecording(done.path);
       if (done.gpu_failed) save("gpuBad", true);
       const msg = reason ?? done.warning;
       if (msg) setNotice(msg);
@@ -4355,6 +4370,12 @@ export default function App() {
                           <small class="note">{editSummary(r())}</small>
                           <For each={r().warnings}>{(w) => <small class="note bad">{w}</small>}</For>
                           <div class="row-actions">
+                            <Show when={r().edited && r().path && r().path !== lastPathOrNull()}>
+                              <button type="button" class="btn" onClick={() => api.openPath(r().path).catch((e) => setError(e.message))}>
+                                <IconPlay />
+                                Play the edited video
+                              </button>
+                            </Show>
                             <Show when={r().chapters}>
                               <button type="button" class="btn" onClick={() => void copyChapters(r().chapters!)}>
                                 Copy chapters
@@ -5588,8 +5609,63 @@ export default function App() {
                 </button>
               </Show>
             </Card>
+            <Card title="After recording">
+              <ToggleRow
+                icon={<IconZoom />}
+                label="Smart zoom"
+                note="Zooms in when you type for a while or click several times in one place, only as much as keeps it all in view, and follows the mouse. Single clicks and quick moves don't zoom. Done to the video as soon as the recording stops."
+                checked={prefs.recordZoom}
+                onChange={(v) => save("recordZoom", v)}
+              />
+              <Show when={prefs.recordZoom}>
+                <Line label="Zoom level" stack>
+                  <ZoomSlider value={prefs.zoomLevel} onChange={(v) => save("zoomLevel", v)} />
+                </Line>
+                <Show when={prefs.zoomLevel >= ZOOM_MAX}>
+                  <p class="zoom-warn" role="note">
+                    3× shows a small part of the screen: the picture gets softer, the mouse leaves the view more often and viewers lose where they are. Keep it for tiny details, like small text on a 4K screen, a narrow form field or a few lines of code.
+                  </p>
+                </Show>
+              </Show>
+              <ToggleRow
+                icon={<IconCursor />}
+                label="Cursor highlight"
+                note="A ripple on every click, nothing while the mouse rests. Done to the video as soon as the recording stops."
+                checked={prefs.recordCursor}
+                onChange={(v) => save("recordCursor", v)}
+              />
+              <Show when={prefs.recordCursor}>
+                <Line label="Colour" hint="Right clicks stay a different colour.">
+                  <div class="swatches" role="radiogroup" aria-label="Click ripple colour">
+                    <For each={CURSOR_COLORS}>
+                      {(c) => (
+                        <button
+                          type="button"
+                          role="radio"
+                          class="swatch"
+                          classList={{ on: prefs.cursorColor === c }}
+                          aria-checked={prefs.cursorColor === c}
+                          aria-label={c}
+                          title={c}
+                          style={{ background: c }}
+                          onClick={() => save("cursorColor", c)}
+                        />
+                      )}
+                    </For>
+                    <input
+                      class="color-input"
+                      type="color"
+                      aria-label="Another colour"
+                      title="Another colour"
+                      value={prefs.cursorColor}
+                      onInput={(e) => save("cursorColor", hexColor(e.currentTarget.value, prefs.cursorColor))}
+                    />
+                  </div>
+                </Line>
+              </Show>
+            </Card>
             <small class="note">
-              The cursor highlight, the shortcuts shown, layouts, chapters and retakes are done in Rekko Editor, from what each recording saves.
+              With Smart zoom or Cursor highlight on, each screen recording also gets an edited copy next to it ("- Edited"), the recording itself stays as it is. The shortcuts shown, layouts, chapters and retakes are done in Rekko Editor.
             </small>
           </Section>
 
