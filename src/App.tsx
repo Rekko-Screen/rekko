@@ -95,6 +95,8 @@ import {
   VIDEO_FORMATS,
   VIDEO_QUALITIES,
   ZOOM_MARKS,
+  zoomAtAngle,
+  zoomFill,
   ZOOM_MAX,
   ZOOM_MIN,
   ZOOM_STEP,
@@ -603,6 +605,87 @@ function ZoomSlider(props: { value: number; onChange: (v: number) => void }) {
               style={{ left: pos(m.value) }}
               onClick={() => props.onChange(m.value)}
             >
+              {m.label}
+            </button>
+          )}
+        </For>
+      </div>
+    </div>
+  );
+}
+
+/** Zoom strength as a circle that fills up: empty at the lowest zoom, full at Max. Drag around it, click it, or use the arrow keys. */
+function ZoomDial(props: { value: number; onChange: (v: number) => void }) {
+  const R = 34;
+  const C = 2 * Math.PI * R;
+  let svg: SVGSVGElement | undefined;
+  let dragging = false;
+  const pick = (e: PointerEvent) => {
+    if (!svg) return;
+    const b = svg.getBoundingClientRect();
+    const v = zoomAtAngle(e.clientX - (b.left + b.width / 2), e.clientY - (b.top + b.height / 2), props.value);
+    if (v !== props.value) props.onChange(v);
+  };
+  const step = (d: number) => props.onChange(Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, Math.round((props.value + d) / ZOOM_STEP) * ZOOM_STEP)));
+  const knob = () => {
+    const a = zoomFill(props.value) * 2 * Math.PI;
+    return { x: 45 + R * Math.sin(a), y: 45 - R * Math.cos(a) };
+  };
+  return (
+    <div class="zoom-dial">
+      <svg
+        ref={svg}
+        viewBox="0 0 90 90"
+        width="90"
+        height="90"
+        role="slider"
+        tabIndex={0}
+        aria-label="Zoom level"
+        aria-valuemin={ZOOM_MIN}
+        aria-valuemax={ZOOM_MAX}
+        aria-valuenow={props.value}
+        aria-valuetext={`${zoomName(props.value)}, ${props.value}×`}
+        onPointerDown={(e) => {
+          dragging = true;
+          e.currentTarget.setPointerCapture(e.pointerId);
+          pick(e);
+        }}
+        onPointerMove={(e) => dragging && pick(e)}
+        onPointerUp={() => (dragging = false)}
+        onPointerCancel={() => (dragging = false)}
+        onKeyDown={(e) => {
+          if (e.key === "ArrowRight" || e.key === "ArrowUp") step(ZOOM_STEP);
+          else if (e.key === "ArrowLeft" || e.key === "ArrowDown") step(-ZOOM_STEP);
+          else if (e.key === "Home") props.onChange(ZOOM_MIN);
+          else if (e.key === "End") props.onChange(ZOOM_MAX);
+          else return;
+          e.preventDefault();
+        }}
+      >
+        <circle class="zoom-dial-track" cx="45" cy="45" r={R} />
+        <circle
+          class="zoom-dial-fill"
+          cx="45"
+          cy="45"
+          r={R}
+          stroke-dasharray={`${zoomFill(props.value) * C} ${C}`}
+          transform="rotate(-90 45 45)"
+        />
+        <circle class="zoom-dial-knob" cx={knob().x} cy={knob().y} r="6" />
+        <text class="zoom-dial-value" x="45" y="44" text-anchor="middle">
+          {props.value}×
+        </text>
+        <text class="zoom-dial-name" x="45" y="58" text-anchor="middle">
+          {zoomName(props.value)}
+        </text>
+      </svg>
+      <div class="zoom-dial-marks">
+        <button type="button" class="zoom-mark" classList={{ on: props.value === ZOOM_MIN }} onClick={() => props.onChange(ZOOM_MIN)}>
+          Lowest
+        </button>
+        <For each={ZOOM_MARKS}>
+          {(m) => (
+            <button type="button" class="zoom-mark" classList={{ on: Math.abs(props.value - m.value) < 1e-6 }} onClick={() => props.onChange(m.value)}>
               {m.label}
             </button>
           )}
@@ -5614,7 +5697,7 @@ export default function App() {
               />
               <Show when={prefs.smartZoom}>
                 <Line label="Zoom level" stack>
-                  <ZoomSlider value={prefs.smartZoomLevel} onChange={(v) => save("smartZoomLevel", v)} />
+                  <ZoomDial value={prefs.smartZoomLevel} onChange={(v) => save("smartZoomLevel", v)} />
                 </Line>
                 <Show when={prefs.smartZoomLevel >= ZOOM_MAX}>
                   <p class="zoom-warn" role="note">

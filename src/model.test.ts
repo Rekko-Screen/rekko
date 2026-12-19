@@ -44,6 +44,8 @@ import {
   timeLeft,
   recordFinish,
   recordFinishPlan,
+  zoomAtAngle,
+  zoomFill,
 } from "./model.ts";
 import type { AreaSel, Sources } from "./api.ts";
 import { readFileSync } from "node:fs";
@@ -756,4 +758,15 @@ test("smart zoom and cursor highlight from Settings: only those two, after a scr
   assert.equal(r.smartZoom, true);
   assert.equal(r.smartZoomLevel, 1.25);
   assert.equal(r.recordCursor, false);
+});
+
+test("the zoom circle: empty at the lowest zoom, full at the highest, dragged clockwise from the top", () => {
+  assert.equal(zoomFill(1.25), 0);
+  assert.equal(zoomFill(3), 1);
+  assert.equal(zoomFill(2.125), 0.5);
+  assert.equal(zoomAtAngle(0, 10, 1.25), 2.25, "bottom is half way (rounded to the step)");
+  assert.equal(zoomAtAngle(10, 0, 1.25), 1.75, "right is a quarter (rounded to the step)");
+  assert.equal(zoomAtAngle(-10, 0, 2), 2.5, "left is three quarters");
+  assert.equal(zoomAtAngle(1, -10, 3), 3, "past the top from full stays full");
+  assert.equal(zoomAtAngle(-1, -10, 1.25), 1.25, "back past the top from empty stays empty");
 });

@@ -259,6 +259,25 @@ export function zoomLevel(v: unknown, fallback: number): number {
   return Math.round(c / ZOOM_STEP) * ZOOM_STEP;
 }
 
+/** How full the zoom circle is for `v`: 0 at the lowest zoom, 1 at the highest. */
+export function zoomFill(v: number): number {
+  return Math.min(1, Math.max(0, (v - ZOOM_MIN) / (ZOOM_MAX - ZOOM_MIN)));
+}
+
+/**
+ * The zoom level for a point on the zoom circle: `dx`, `dy` from its centre
+ * (screen axes, y down), going clockwise from the top. `prev` keeps a drag
+ * from jumping across the top, from full to empty or back.
+ */
+export function zoomAtAngle(dx: number, dy: number, prev: number): number {
+  let turn = Math.atan2(dx, -dy) / (2 * Math.PI);
+  if (turn < 0) turn += 1;
+  const before = zoomFill(prev);
+  if (before > 0.75 && turn < 0.25) turn = 1;
+  else if (before < 0.25 && turn > 0.75) turn = 0;
+  return zoomLevel(ZOOM_MIN + turn * (ZOOM_MAX - ZOOM_MIN), prev);
+}
+
 /** The name of the slider mark at or just below `v`. */
 export function zoomName(v: number): string {
   let name = "Subtle";
