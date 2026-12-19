@@ -44,6 +44,8 @@ import {
   timeLeft,
   recordFinish,
   recordFinishPlan,
+  zoomAtAngle,
+  zoomFill,
 } from "./model.ts";
 import type { AreaSel, Sources } from "./api.ts";
 import { readFileSync } from "node:fs";
@@ -729,17 +731,20 @@ test("the camera notice names only what the PC lacks", () => {
 });
 
 test("smart zoom and cursor highlight from Settings: only those two, after a screen recording", () => {
-  assert.equal(recordFinish(prefs()), null, "off by default");
-  assert.equal(normalizePrefs({}).recordZoom, false);
+  assert.equal(recordFinish(prefs({ smartZoom: false })), null, "nothing when both are off");
+  assert.equal(normalizePrefs({}).smartZoom, true, "smart zoom on by default");
+  assert.equal(normalizePrefs({}).smartZoomLevel, 1.25, "at its lowest");
+  assert.equal(normalizePrefs({ recordZoom: false }).smartZoom, true, "0.24.0's switch is left behind");
+  assert.equal(recordFinish(prefs())?.zoomLevel, 1.25);
   assert.equal(normalizePrefs({}).recordCursor, false);
-  assert.equal(recordFinish(prefs({ recordZoom: true, mode: "audio" })), null, "never for sound only");
-  const fx = recordFinish(prefs({ recordZoom: true, zoomLevel: 1.5, subtitles: true, removeSilences: true, intro: true, cutRetakes: true, cleanVoice: true }));
+  assert.equal(recordFinish(prefs({ mode: "audio" })), null, "never for sound only");
+  const fx = recordFinish(prefs({ smartZoomLevel: 1.5, zoomLevel: 3, subtitles: true, removeSilences: true, intro: true, cutRetakes: true, cleanVoice: true }));
   assert.ok(fx);
   assert.equal(fx.autoZoom, true);
   assert.equal(fx.zoomLevel, 1.5);
   assert.equal(fx.cursorHighlight, false);
   for (const [k, v] of Object.entries(fx)) if (typeof v === "boolean" && k !== "autoZoom") assert.equal(v, false, `${k} stays off`);
-  const c = recordFinish(prefs({ recordCursor: true, cursorStyle: "both", cursorColor: "#30d158", autoZoom: true }));
+  const c = recordFinish(prefs({ smartZoom: false, recordCursor: true, cursorStyle: "both", cursorColor: "#30d158", autoZoom: true }));
   assert.ok(c);
   assert.equal(c.cursorHighlight, true);
   assert.equal(c.autoZoom, false, "the Editor's own zoom step doesn't count");
@@ -749,5 +754,19 @@ test("smart zoom and cursor highlight from Settings: only those two, after a scr
   assert.equal(plan.export, "original");
   assert.equal(plan.music, "");
   assert.equal(plan.sound.enhance, false);
-  assert.equal(resetPrefs(prefs({ recordZoom: true, recordCursor: true }), null).recordZoom, false);
+  const r = resetPrefs(prefs({ smartZoom: false, smartZoomLevel: 3, recordCursor: true }), null);
+  assert.equal(r.smartZoom, true);
+  assert.equal(r.smartZoomLevel, 1.25);
+  assert.equal(r.recordCursor, false);
+});
+
+test("the zoom circle: empty at the lowest zoom, full at the highest, dragged clockwise from the top", () => {
+  assert.equal(zoomFill(1.25), 0);
+  assert.equal(zoomFill(3), 1);
+  assert.equal(zoomFill(2.125), 0.5);
+  assert.equal(zoomAtAngle(0, 10, 1.25), 2.25, "bottom is half way (rounded to the step)");
+  assert.equal(zoomAtAngle(10, 0, 1.25), 1.75, "right is a quarter (rounded to the step)");
+  assert.equal(zoomAtAngle(-10, 0, 2), 2.5, "left is three quarters");
+  assert.equal(zoomAtAngle(1, -10, 3), 3, "past the top from full stays full");
+  assert.equal(zoomAtAngle(-1, -10, 1.25), 1.25, "back past the top from empty stays empty");
 });
