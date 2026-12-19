@@ -4,6 +4,26 @@ All notable changes to Rekko are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [0.24.0] - 2026-12-19
+
+Download `Rekko_0.24.0_x64_Setup.exe` (installer) or `Rekko_0.24.0_x64_portable.zip` (unzip and
+run `Rekko.exe`, no installation). Windows 10 1903+ or Windows 11 (64-bit) with WebView2.
+
+### Added
+- Settings → Tools → After recording: **Smart zoom** and **Cursor highlight**, without opening
+  Rekko Editor. With either on, each screen recording gets an edited copy next to it
+  ("- Edited") as soon as it stops; the recording itself stays as it is, and the progress shows
+  under it with a Stop button and a Play button once it's done.
+  - Smart zoom zooms in when you type for a while or click several times in one place, with the
+    zoom level slider (1.25× to 3×).
+  - Cursor highlight draws a ripple on every click, nothing while the mouse rests. Only its
+    colour can be changed.
+- Both are off by default.
+
+### Changed
+- The Recordings button at the bottom left of the home screen is just its icon now (its name
+  shows when you point at it).
+
 ## [0.23.0] - 2026-12-19
 
 Download `Rekko_0.23.0_x64_Setup.exe` (installer) or `Rekko_0.23.0_x64_portable.zip` (unzip and
