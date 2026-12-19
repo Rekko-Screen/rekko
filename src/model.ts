@@ -15,6 +15,7 @@ import type {
   FormatStatus,
   Insert,
   Layout,
+  PcSpecs,
   RecordOptions,
   Resolution,
   ShortcutAction,
@@ -418,6 +419,37 @@ export function usableFormat<T extends VideoFormat | AudioFormat>(chosen: T, fal
   return formatProblem(chosen, formats) ? fallback : chosen;
 }
 
+/** What the camera asks of a PC for a smooth recording. */
+export const CAMERA_NEEDS = { ramGb: 12, vramGb: 4, cpu: "Intel Core i5 or AMD Ryzen 5" };
+
+/**
+ * Whether a processor is at least of the Intel Core i5 / AMD Ryzen 5 class, by its name.
+ * Unknown names count as good enough when they have 8 threads or more.
+ */
+export function cpuGoodEnough(name: string, threads: number): boolean {
+  const n = name.toLowerCase();
+  if (/\b(celeron|pentium|atom|athlon|sempron|duron|e-\d|a\d+-|a\d+ )/.test(n) || /\bcore\(tm\)? (2|m3)\b|\bcore 2\b/.test(n)) return false;
+  const intel = n.match(/\bi([3579])-?\s?\d/) ?? n.match(/core\(tm\)? i([3579])\b/);
+  if (intel) return Number(intel[1]) >= 5;
+  const ultra = n.match(/core(\(tm\))? (ultra )?([3579])\b/);
+  if (ultra) return Number(ultra[3]) >= 5;
+  const ryzen = n.match(/ryzen(\(tm\))?\s+(ai\s+)?(\d)/);
+  if (ryzen) return Number(ryzen[3]) >= 5;
+  if (/xeon|threadripper|epyc|apple m\d/.test(n)) return true;
+  return threads >= 8;
+}
+
+/** What this PC lacks for a smooth camera recording (empty when it has everything, or nothing could be read). */
+export function cameraWeakPoints(s: PcSpecs | null): string[] {
+  if (!s) return [];
+  const out: string[] = [];
+  // Installed memory reads a little under the size on the box (12 GB shows as ~11.8).
+  if (s.ram_gb > 0 && s.ram_gb < CAMERA_NEEDS.ramGb - 0.5) out.push(`${Math.round(s.ram_gb)} GB of memory (${CAMERA_NEEDS.ramGb} GB advised)`);
+  if (s.vram_gb > 0 && s.vram_gb < CAMERA_NEEDS.vramGb - 0.25) out.push(`${s.vram_gb < 1 ? s.vram_gb.toFixed(1) : Math.round(s.vram_gb)} GB of video memory (${CAMERA_NEEDS.vramGb} GB advised)`);
+  if (s.cpu && !cpuGoodEnough(s.cpu, s.threads)) out.push(`the processor ${s.cpu.replace(/\s*\(\w+\)/g, "").replace(/ with .*$/i, "")} (${CAMERA_NEEDS.cpu} advised)`);
+  return out;
+}
+
 /** The resolution presets, largest first. */
 export const RESOLUTIONS: readonly Resolution[] = ["original", "2160", "1440", "1080", "720", "480", "360", "240", "144"];
 
@@ -426,6 +458,21 @@ export function resolutionLabel(r: Resolution): string {
   const names: Partial<Record<Resolution, string>> = { "2160": "4K", "1440": "2K", "1080": "Full HD", "720": "HD" };
   if (r === "original") return "Original";
   return names[r] ? `${names[r]} (${r}p)` : `${r}p`;
+}
+
+/** A resolution preset that is taller than the picture: the recorder never enlarges, so Settings greys it out. */
+export function resolutionTooBig(r: Resolution, height: number | null | undefined): boolean {
+  return r !== "original" && !!height && height > 0 && Number(r) > height;
+}
+
+/** The hint under Resolution when some presets are greyed out ("4K and 2K are bigger than this 1600 × 900 screen."). */
+export function resolutionHint(r: Resolution, size: { width: number; height: number } | null, what: string): string {
+  const base = r === "original" ? "The size of the screen, window or area." : "The video height; the width keeps the shape.";
+  if (!size) return base;
+  const big = RESOLUTIONS.filter((x) => resolutionTooBig(x, size.height)).map((x) => resolutionLabel(x).replace(/ \(.*\)$/, ""));
+  if (!big.length) return base;
+  const names = big.length === 1 ? big[0] : `${big.slice(0, -1).join(", ")} and ${big[big.length - 1]}`;
+  return `${names} ${big.length === 1 ? "is" : "are"} greyed out: bigger than this ${size.width} × ${size.height} ${what}.`;
 }
 
 /** Largest side a recording can have (the video encoder's limit). */
@@ -452,15 +499,14 @@ export function videoSize(w: number, h: number, r: Resolution): { width: number;
 
 /**
  * The screen line under the source: its size, and the video's size when the
- * chosen resolution changes it ("1600 × 900 → 1280 × 720"). A resolution
- * bigger than the screen is not used, and the line says so.
+ * chosen resolution changes it ("1600 × 900 → 1280 × 720"). Resolutions
+ * bigger than the screen are greyed out in Settings, so the line says nothing of them.
  */
 export function screenSizeLine(w: number, h: number, primary: boolean, r: Resolution): string {
   const main = primary ? " · main" : "";
   const out = videoSize(w, h, r);
   const same = out.width === Math.max(2, Math.floor(w / 2) * 2) && out.height === Math.max(2, Math.floor(h / 2) * 2);
   if (!same) return `${w} × ${h} → ${out.width} × ${out.height}${main}`;
-  if (r !== "original" && Number(r) > h) return `${w} × ${h}${main} · not enlarged to ${resolutionLabel(r).replace(/ \(.*\)$/, "")}`;
   return `${w} × ${h}${main}`;
 }
 

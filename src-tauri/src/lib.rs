@@ -18,6 +18,7 @@ mod countdown_overlay;
 mod draw_overlay;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod dsp;
+mod editor;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod formats;
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -69,6 +70,7 @@ mod ink;
 mod keys;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod paint;
+mod pc;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod smart_edit;
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -1042,15 +1044,40 @@ fn open_path(app: AppHandle, path: String) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
-/// Opens a page of the project's GitHub repository in the browser. Only that
-/// repository's pages are allowed.
+/// Opens a page of the project's GitHub repositories (Rekko and Rekko Editor)
+/// in the browser. Only those repositories' pages are allowed.
 #[tauri::command]
 fn open_url(app: AppHandle, url: String) -> Result<(), String> {
-    const REPO: &str = "https://github.com/toscani-tenekeu/rekko";
-    if url != REPO && !url.starts_with(&format!("{REPO}/")) {
+    const REPOS: [&str; 2] = ["https://github.com/toscani-tenekeu/rekko", "https://github.com/toscani-tenekeu/rekko-editor"];
+    if !REPOS.iter().any(|r| url == *r || url.starts_with(&format!("{r}/"))) {
         return Err("This link can't be opened.".into());
     }
     app.opener().open_url(url, None::<&str>).map_err(|e| e.to_string())
+}
+
+/// What this PC has (memory, video memory, processor), for the camera notice.
+#[tauri::command]
+async fn pc_specs() -> pc::PcSpecs {
+    tauri::async_runtime::spawn_blocking(pc::specs).await.unwrap_or_default()
+}
+
+/// Whether Rekko Editor is on this PC (and where).
+#[tauri::command]
+fn editor_status(picked: Option<String>) -> Option<String> {
+    editor::find(picked.as_deref()).map(|p| p.to_string_lossy().into_owned())
+}
+
+/// Opens `path` (or nothing) in Rekko Editor, with these settings and the
+/// Studio projects kept in the app. Errs with "not installed" when it isn't found.
+#[tauri::command]
+fn open_editor(path: Option<String>, picked: Option<String>, settings: serde_json::Value, projects: Vec<editor::Handed>) -> Result<(), String> {
+    let exe = editor::find(picked.as_deref()).ok_or_else(|| "not installed".to_string())?;
+    let n = editor::hand_projects(&projects);
+    if n > 0 {
+        log::info!("handed {n} Studio project(s) to Rekko Editor");
+    }
+    log::info!("opening Rekko Editor: {}", exe.display());
+    editor::open(&exe, path.as_deref(), &settings)
 }
 
 #[tauri::command]
@@ -1172,6 +1199,9 @@ pub fn run() {
         cancel_countdown,
         open_path,
         open_url,
+        pc_specs,
+        editor_status,
+        open_editor,
         update::check_update,
         update::download_update,
         update::apply_update,
@@ -1191,6 +1221,9 @@ pub fn run() {
         cancel_model_download,
         open_path,
         open_url,
+        pc_specs,
+        editor_status,
+        open_editor,
         update::check_update,
         update::download_update,
         update::apply_update,

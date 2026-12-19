@@ -4,6 +4,26 @@ All notable changes to Rekko are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [0.23.0] - 2026-12-19
+
+Download `Rekko_0.23.0_x64_Setup.exe` (installer) or `Rekko_0.23.0_x64_portable.zip` (unzip and
+run `Rekko.exe`, no installation). Windows 10 1903+ or Windows 11 (64-bit) with WebView2.
+
+### Changed
+- Rekko is now **Rekko Screen Recorder**. Editing moved to
+  [Rekko Editor](https://github.com/toscani-tenekeu/rekko-editor), a free add-on built on the MLT
+  engine, with every Studio feature (zoom, cursor highlight with its colour and style, cuts,
+  subtitles, music, inserts, intro and outro, Shorts). The Studio button is now **Editor**, and
+  **Edit in Rekko Editor** opens a recording there. Your settings and the edits made in Studio come
+  along. When Rekko Editor isn't installed, Rekko offers to download it, or to point to your copy.
+  Settings → About shows whether it is installed.
+- The camera is no longer marked Beta. Turning it on shows a notice only on a PC with less than
+  12 GB of memory, 4 GB of video memory or a processor below an Intel Core i5 / AMD Ryzen 5, and
+  says what this PC has. The camera can still be used.
+- Resolutions bigger than the screen, window or area being recorded are greyed out, with a line
+  that says why, in place of "not enlarged to 4K".
+- Recordings are no longer edited by Rekko itself right after they stop; that is done in Rekko Editor.
+
 ## [0.22.0] - 2026-12-19
 
 Download `Rekko_0.22.0_x64_Setup.exe` (installer) or `Rekko_0.22.0_x64_portable.zip` (unzip and

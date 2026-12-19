@@ -2,9 +2,10 @@
 
 <img src="src-tauri/icons/128x128.png" alt="Rekko logo" width="96" height="96">
 
-# Rekko
+# Rekko Screen Recorder
 
-**Lightweight, open source screen recorder for Windows.**
+**Lightweight, open source screen recorder for Windows.** Edit what you record with
+[Rekko Editor](https://github.com/toscani-tenekeu/rekko-editor).
 
 [![Latest release](https://img.shields.io/github/v/release/toscani-tenekeu/rekko?label=version&color=informational)](https://github.com/toscani-tenekeu/rekko/releases/latest)
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-0078D6?logo=windows&logoColor=white)](#requirements)
@@ -44,22 +45,35 @@ code-signed yet: if SmartScreen warns, choose **More info → Run anyway**.
   with the mouse). A red outline marks a recorded area and stays out of the video.
 - **Formats:** MP4 (H.264, default), MP4 (HEVC) or WMV for video; M4A (default), MP3, WAV, FLAC
   or WMA for audio only. Formats this PC can't write are greyed out.
-- **Sound:** microphone, system sound or both, with optional microphone enhancement (rumble filter,
-  noise reduction, automatic level) and live level traces, or **audio only**.
-- **Camera bubble (beta):** a round, mirrored camera picture in the corner you choose, or
-  anywhere you drag it, shown live on screen as soon as the camera is on.
-- **Screenshots:** full screen, window or a selected area to PNG, also while recording.
-- **Quality:** Original or 2160p down to 144p, 15/30/60 FPS, GPU or CPU encoding with automatic
-  fallback.
-- **Pause, resume and start over** while recording.
-- **Global shortcuts:** `Alt+R` start/stop, `Alt+P` screenshot; both can be changed.
-- **Countdown:** 3 seconds by default (off, 3, 5 or 10), shown big on the screen being recorded with the screen dimmed. Rekko gets ready first, so recording starts exactly at zero. Cancelable.
-- **Recordings list:** open, show in folder, or select several and delete them (optionally without asking).
+- **Quality:** Original, 4K, 2K, Full HD, HD and down to 144p, 15/30/60 FPS, video and audio
+  bitrates, GPU or CPU encoding with automatic fallback. Sizes bigger than the screen, window or
+  area being recorded are greyed out, since Rekko never enlarges.
+- **Sound:** microphone, system sound or both, with live level traces, or **audio only**. Laptop
+  microphone arrays are mixed so the voice never cancels out.
+- **Camera bubble:** a round, mirrored camera picture in the corner you choose, or anywhere you
+  drag it, with background blur or a silhouette cut-out. On a PC with less than 12 GB of memory,
+  4 GB of video memory or a processor below an Intel Core i5 / AMD Ryzen 5, Rekko says the video
+  may be less smooth with the camera on. You can still use it.
+- **Screenshots:** full screen, window or a selected area to PNG, copied to the clipboard.
+- **Pause, resume and start over** while recording, with a countdown on the recorded screen.
+- **Tools:** draw on the screen while recording, and a notes window that stays out of the video.
+- **Global shortcuts:** `Alt+R` start/stop, `Alt+P` screenshot; all can be changed.
+- **Recordings list:** open, show in folder, edit, or select several and delete them.
 - **Crash-safe:** an MP4 or M4A recording stays playable even if the app or the encoder stops.
-- **Settings** in icon tabs, with one button to reset them all to default.
 - **Updates:** a notice when a new version is out, one-click install, or automatic updates (off by default).
 
 Files go to `Videos\Rekko`, `Music\Rekko` and `Pictures\Rekko`; change them in Settings.
+
+## Editing: Rekko Editor
+
+Recordings are edited in [Rekko Editor](https://github.com/toscani-tenekeu/rekko-editor), the free
+add-on built on the [MLT](https://www.mltframework.org/) engine: cuts by words, trim, zoom, cursor
+highlight (circle and clicks, clicks only or circle only, in any colour), subtitles, music, pictures
+and videos on the timeline, intro and outro, Shorts and YouTube texts.
+
+The **Editor** button at the top, and **Edit in Rekko Editor** next to a recording, open it there.
+Rekko hands over your settings and the edits you made in the Studio of earlier versions. If Rekko
+Editor isn't installed, Rekko offers to download it.
 
 ## Build from source
 

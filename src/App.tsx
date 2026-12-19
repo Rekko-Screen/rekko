@@ -34,6 +34,7 @@ import {
   type Shot,
   type SourceSel,
   type Sources,
+  type PcSpecs,
   type Status,
   type VideoFormat,
 } from "./api";
@@ -133,6 +134,9 @@ import {
   recordOptions,
   resetPrefs,
   resolutionLabel,
+  resolutionHint,
+  cameraWeakPoints,
+  resolutionTooBig,
   shortcutClash,
   usableFormat,
   videoKbps,
@@ -152,8 +156,18 @@ import { allSelected, prune, selectAll, selectedPaths, toggle as toggleSelected 
 import { DEFAULT_SHORTCUTS, fromKeyPress } from "./shortcuts.ts";
 import { tabKeyTarget, tabSlug } from "./tabs.ts";
 
-/** Shown in a popup when the user turns the camera on. */
-const CAMERA_BETA = { title: "Camera is in beta", body: "Turning it on may reduce video smoothness." };
+/** Shown when the user turns the camera on and this PC is below what the camera asks for. */
+const cameraNotice = (weak: string[]) => ({
+  title: "The camera may not be smooth on this PC",
+  body: `This PC has ${weak.length > 1 ? `${weak.slice(0, -1).join(", ")} and ${weak[weak.length - 1]}` : weak[0]}. The video may be less smooth with the camera on. You can still use it.`,
+});
+
+/** Where Rekko Editor, the editing add-on, is downloaded. */
+const EDITOR_URL = "https://github.com/toscani-tenekeu/rekko-editor/releases/latest";
+/** The copy of Rekko Editor the user pointed to, when it isn't where it installs itself. */
+const EDITOR_PATH_KEY = "rekko.editor.path";
+/** How Studio projects were kept here before Rekko Editor (see projectKey). */
+const STUDIO_PREFIX = "rekko.studio.v1.";
 
 const REPO_URL = "https://github.com/toscani-tenekeu/rekko";
 const LICENSE_URL = `${REPO_URL}/blob/master/LICENSE`;
@@ -225,13 +239,8 @@ const IconCursor = () => (
     <path d="M5 3.5l10 6-4.3 1.1L8.5 15z" />
   </Icon>
 );
-/** "Camera" with its Beta tag. */
-const CameraTitle = () => (
-  <span class="title">
-    Camera
-    <span class="beta">Beta</span>
-  </span>
-);
+/** "Camera". */
+const CameraTitle = () => <span class="title">Camera</span>;
 
 const IconCamera = () => (
   <Icon>
@@ -3339,10 +3348,20 @@ export default function App() {
   );
   const cursorToggle = () => info()?.capabilities?.cursor_toggle !== false;
   const showCamera = () => cameraInUse(prefs, cameraCount());
-  /** The camera switch. The camera is still in beta, so turning it on says what that means in a popup. */
+  /** What this PC has, read once, for the camera notice. */
+  let specs: Promise<PcSpecs | null> | null = null;
+  /** The camera switch. On a PC below what the camera asks for, turning it on says so in a popup (once per launch). */
+  let cameraWarned = false;
   const setCamera = (on: boolean) => {
     save("camera", on);
-    if (on) void ask({ ...CAMERA_BETA, ok: "OK", alert: true });
+    if (!on || cameraWarned) return;
+    specs ??= api.pcSpecs().catch(() => null);
+    void specs.then((s) => {
+      const weak = cameraWeakPoints(s);
+      if (!weak.length || cameraWarned || !prefs.camera) return;
+      cameraWarned = true;
+      void ask({ ...cameraNotice(weak), ok: "OK", alert: true });
+    });
   };
 
   /** The live camera bubble on screen: shown whenever the camera is on, before and during a recording. */
@@ -3561,6 +3580,19 @@ export default function App() {
     return w ? (w.process || "window").replace(/\.exe$/i, "") : "";
   });
 
+  /** The size of the picture being recorded, to grey out resolutions bigger than it. */
+  const sourceSize = createMemo((): { width: number; height: number; what: string } | null => {
+    const s = selected();
+    if (!s) return null;
+    if (s.kind === "area") return { width: s.width, height: s.height, what: "area" };
+    if (s.kind === "monitor") {
+      const m = sources().monitors.find((m) => m.id === s.id);
+      return m ? { width: m.width, height: m.height, what: "screen" } : null;
+    }
+    const w = sources().windows.find((w) => w.id === s.id);
+    return w && w.height > 0 ? { width: w.width, height: w.height, what: "window" } : null;
+  });
+
   async function refreshSources() {
     try {
       const s = await api.listSources();
@@ -3657,7 +3689,7 @@ export default function App() {
   async function resetAll() {
     const ok = await ask({
       title: "Reset all settings?",
-      body: "Every setting goes back to its recommended value, including shortcuts, formats, save folders and the Studio steps. Your recordings are kept.",
+      body: "Every setting goes back to its recommended value, including shortcuts, formats and save folders. Your recordings are kept.",
       ok: "Reset",
       danger: true,
     });
@@ -3900,7 +3932,7 @@ export default function App() {
   async function makeAfterRecording(path: string) {
     if (needsWords(prefs) && !model().ready) {
       needModel(true);
-      setEdits(path, { done: true, result: null, error: "The speech model isn't ready yet, so the video wasn't made. Open it in Studio once the model is downloaded." });
+      setEdits(path, { done: true, result: null, error: "The speech model isn't ready yet, so the video wasn't made. Open it in Rekko Editor once the model is downloaded." });
       return;
     }
     setEdits(path, { label: "Waiting to edit", percent: 0 });
@@ -3911,9 +3943,59 @@ export default function App() {
     }
   }
 
-  function openStudio(path: string | null) {
-    setStudioOpen(path);
-    setView("studio");
+  /** Where Rekko Editor is on this PC (checked when Settings opens). */
+  const [editorAt, setEditorAt] = createSignal<string | null>(null);
+  createEffect(
+    on(view, (v) => {
+      if (v === "settings") api.editorStatus(localStorage.getItem(EDITOR_PATH_KEY)).then(setEditorAt).catch(() => setEditorAt(null));
+    }),
+  );
+
+  /** The Studio projects kept here before Rekko Editor existed, handed over to it. */
+  function studioProjects(): { path: string; project: unknown }[] {
+    const out: { path: string; project: unknown }[] = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (!k?.startsWith(STUDIO_PREFIX)) continue;
+      try {
+        out.push({ path: k.slice(STUDIO_PREFIX.length), project: JSON.parse(localStorage.getItem(k) ?? "null") });
+      } catch {
+        /* a broken entry: skip it */
+      }
+    }
+    return out;
+  }
+
+  /** Opens a recording (or nothing) in Rekko Editor, the editing add-on; offers to get it when it isn't on this PC. */
+  async function openStudio(path: string | null) {
+    const picked = localStorage.getItem(EDITOR_PATH_KEY);
+    try {
+      await api.openEditor(path, picked, { ...prefs }, studioProjects());
+      return;
+    } catch (e) {
+      if ((e as Error).message !== "not installed") {
+        setError((e as Error).message);
+        return;
+      }
+    }
+    const get = await ask({
+      title: "Rekko Editor isn't installed",
+      body: "Editing is done in Rekko Editor, a free add-on: cuts, zoom, cursor highlight, subtitles, music, intro and outro, Shorts. Install it, then open the recording again. Your settings and edits come along.",
+      ok: "Get Rekko Editor",
+      cancel: "I have it",
+    });
+    if (get) {
+      api.openUrl(EDITOR_URL).catch((e) => setError(e.message));
+      return;
+    }
+    const file = await openDialog({ title: "Where is Rekko Editor?", filters: [{ name: "Rekko Editor", extensions: ["exe"] }] });
+    if (typeof file !== "string") return;
+    if (!/rekko[ -]?editor/i.test(file.split(/[\\/]/).pop() ?? "")) {
+      setError("That isn't Rekko Editor. Pick Rekko Editor.exe or rekko-editor.exe.");
+      return;
+    }
+    localStorage.setItem(EDITOR_PATH_KEY, file);
+    api.openEditor(path, file, { ...prefs }, studioProjects()).catch((e) => setError(e.message));
   }
 
   async function stopRecording(reason?: string | null) {
@@ -3923,7 +4005,6 @@ export default function App() {
     try {
       const done = await api.stop();
       setLast({ kind: "take", take: done });
-      if (editsAfterRecording(prefs) && done.width > 0 && done.parts.length <= 1) void makeAfterRecording(done.path);
       if (done.gpu_failed) save("gpuBad", true);
       const msg = reason ?? done.warning;
       if (msg) setNotice(msg);
@@ -4720,17 +4801,9 @@ export default function App() {
             <IconScreen />
             Record
           </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={view() === "studio"}
-            classList={{ on: view() === "studio" }}
-            disabled={phase() !== "idle"}
-            title={phase() !== "idle" ? "Available once the recording is over" : "Edit your recordings"}
-            onClick={() => openStudio(null)}
-          >
+          <button type="button" title="Edit your recordings in Rekko Editor" onClick={() => void openStudio(null)}>
             <IconClapper />
-            Studio
+            Editor
           </button>
         </nav>
       </Show>
@@ -4990,7 +5063,7 @@ export default function App() {
                   </small>
                 </div>
                 <Show when={l().kind === "take" && !/\.(m4a|mp3|wav|flac|wma)$/i.test(lastPath(l())) && !editingNow(l())}>
-                  <button type="button" class="icon-btn" title="Edit in Studio" onClick={() => openStudio(lastPath(l()))}>
+                  <button type="button" class="icon-btn" title="Edit in Rekko Editor" onClick={() => void openStudio(lastPath(l()))}>
                     <IconClapper />
                   </button>
                 </Show>
@@ -5264,11 +5337,17 @@ export default function App() {
               <Line
                 icon={<IconResize />}
                 label="Resolution"
-                hint={prefs.resolution === "original" ? "The size of the screen, window or area." : "The video height; the width keeps the shape. Smaller sources keep their own size."}
+                hint={resolutionHint(prefs.resolution, sourceSize(), sourceSize()?.what ?? "screen")}
               >
                 <label class="select">
                   <select aria-label="Resolution" value={prefs.resolution} onChange={(e) => save("resolution", e.currentTarget.value as Resolution)}>
-                    <For each={RESOLUTIONS}>{(r) => <option value={r}>{resolutionLabel(r)}</option>}</For>
+                    <For each={RESOLUTIONS}>
+                      {(r) => (
+                        <option value={r} disabled={resolutionTooBig(r, sourceSize()?.height)}>
+                          {resolutionLabel(r)}
+                        </option>
+                      )}
+                    </For>
                   </select>
                 </label>
               </Line>
@@ -5388,7 +5467,7 @@ export default function App() {
                 onChange={(v) => save("audioFormat", v)}
               />
             </Card>
-            <small class="note">The voice is recorded as it is. To clean it up, use Clean voice in Studio.</small>
+            <small class="note">The voice is recorded as it is. To clean it up, use Clean voice in Rekko Editor.</small>
           </Section>
 
           <Section title="Camera">
@@ -5510,7 +5589,7 @@ export default function App() {
               </Show>
             </Card>
             <small class="note">
-              The cursor highlight, the shortcuts shown, layouts, chapters and retakes are done in Studio, from what each recording saves.
+              The cursor highlight, the shortcuts shown, layouts, chapters and retakes are done in Rekko Editor, from what each recording saves.
             </small>
           </Section>
 
@@ -5546,7 +5625,7 @@ export default function App() {
             <div class="about">
               <div class="about-text">
                 <span class="about-name">
-                  Rekko <span class="about-ver">{info()?.version ? `v${info()!.version}` : ""}</span>
+                  Rekko Screen Recorder <span class="about-ver">{info()?.version ? `v${info()!.version}` : ""}</span>
                 </span>
                 <small class="about-license">AGPL-3.0</small>
               </div>
@@ -5560,6 +5639,22 @@ export default function App() {
                 <IconGitHub />
               </button>
             </div>
+            <Card>
+              <Line icon={<IconClapper />} label="Rekko Editor" hint={editorAt() ? "Installed. Recordings open in it to be edited." : "The free add-on that edits your recordings. Not installed."}>
+                <Show
+                  when={editorAt()}
+                  fallback={
+                    <button type="button" class="btn" onClick={() => api.openUrl(EDITOR_URL).catch((e) => setError(e.message))}>
+                      Get it
+                    </button>
+                  }
+                >
+                  <button type="button" class="btn" onClick={() => void openStudio(null)}>
+                    Open
+                  </button>
+                </Show>
+              </Line>
+            </Card>
             <Card>
               <Line icon={theme() === "dark" ? <IconMoon /> : <IconSun />} label="Theme" stack>
                 <Choice

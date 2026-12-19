@@ -194,10 +194,10 @@ jobs:
             gh release upload $tag @files --clobber
             if ($LASTEXITCODE -ne 0) { throw "Couldn't attach the files to release $tag." }
             if (-not $existing.body) { gh release edit $tag --notes-file notes.md }
-            if (-not $existing.name) { gh release edit $tag --title "Rekko $version" }
+            if (-not $existing.name) { gh release edit $tag --title "Rekko Screen Recorder $version" }
           } elseif ("${{ github.ref_type }}" -eq "tag") {
-            gh release create $tag @files --title "Rekko $version" --notes-file notes.md --verify-tag --latest
+            gh release create $tag @files --title "Rekko Screen Recorder $version" --notes-file notes.md --verify-tag --latest
           } else {
-            gh release create $tag @files --title "Rekko $version" --notes-file notes.md --target "${{ github.sha }}" --latest
+            gh release create $tag @files --title "Rekko Screen Recorder $version" --notes-file notes.md --target "${{ github.sha }}" --latest
           }
           if ($LASTEXITCODE -ne 0) { throw "Publishing release $tag failed." }
