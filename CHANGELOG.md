@@ -4,6 +4,31 @@ All notable changes to Rekko are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [0.22.0] - 2026-12-19
+
+Download `Rekko_0.22.0_x64_Setup.exe` (installer) or `Rekko_0.22.0_x64_portable.zip` (unzip and
+run `Rekko.exe`, no installation). Windows 10 1903+ or Windows 11 (64-bit) with WebView2.
+
+### Added
+- Studio: drag the edges around the video to make it bigger or smaller. The edge above the
+  timeline gives the room to the audio track, so its waves get taller. Double-click an edge to put
+  it back. The sizes are kept for next time.
+- Studio: drop pictures (PNG, JPG) and MP4 videos from a folder onto the video track, at the moment
+  under the mouse, and music onto the music track. The music track is always there, and an Add
+  group above the timeline puts a picture or video, music or a chapter mark at the playhead.
+- Studio: stretch and squeeze the timeline with the zoom slider, the − and + buttons, Ctrl+wheel
+  (around the mouse) or the + and − keys. Fit (or 0) shows the whole video again. When zoomed, the
+  wheel scrolls the timeline sideways.
+
+### Changed
+- Studio: the Steps tab is now Auto. Its automatic steps are grouped by what they change (Picture,
+  Sound, Words, For YouTube), each group with a link to the tab where you change it by hand.
+  Chapter marks moved to the Video tab, next to the pictures and videos.
+
+### Fixed
+- Studio: the audio track now shows the sound waves clearly, even for a quiet voice. The waves are
+  drawn on a loudness scale matched to the recording itself, with enough detail at any zoom.
+
 ## [0.21.0] - 2026-12-19
 
 Download `Rekko_0.21.0_x64_Setup.exe` (installer) or `Rekko_0.21.0_x64_portable.zip` (unzip and
