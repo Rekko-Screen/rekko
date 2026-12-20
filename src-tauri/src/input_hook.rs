@@ -22,7 +22,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, GetMessageW, KillTimer, PostThreadMessageW, SetTimer, SetWindowsHookExW, UnhookWindowsHookEx,
     HHOOK, KBDLLHOOKSTRUCT, MSG, MSLLHOOKSTRUCT, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN,
-    WM_QUIT, WM_RBUTTONDOWN, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER,
+    WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_QUIT, WM_RBUTTONDOWN, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER,
 };
 
 use crate::keys::Mods;
@@ -34,7 +34,17 @@ pub enum Input {
     Click { x: i32, y: i32, right: bool },
     /// A key went down (not a held key repeating).
     Key { code: u32, mods: Mods },
+    /// The mouse moved to `x, y` (desktop pixels); only when `Watcher`
+    /// was asked for moves.
+    Move { x: i32, y: i32 },
+    /// The mouse wheel turned.
+    Wheel,
 }
+
+/// Moves are passed on (for the smooth cursor).
+static MOVES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Moves closer together than this are skipped (about 250 a second at most).
+const MOVE_GAP: std::time::Duration = std::time::Duration::from_millis(4);
 
 thread_local! {
     static QUEUE: RefCell<Vec<(Instant, Input)>> = const { RefCell::new(Vec::new()) };
@@ -53,6 +63,18 @@ unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) 
             let info = &*(lparam.0 as *const MSLLHOOKSTRUCT);
             let input = Input::Click { x: info.pt.x, y: info.pt.y, right: msg == WM_RBUTTONDOWN };
             QUEUE.with(|q| q.borrow_mut().push((Instant::now(), input)));
+        } else if msg == WM_MOUSEWHEEL || msg == WM_MOUSEHWHEEL {
+            QUEUE.with(|q| q.borrow_mut().push((Instant::now(), Input::Wheel)));
+        } else if msg == WM_MOUSEMOVE && MOVES.load(std::sync::atomic::Ordering::Relaxed) {
+            let info = &*(lparam.0 as *const MSLLHOOKSTRUCT);
+            let now = Instant::now();
+            QUEUE.with(|q| {
+                let mut q = q.borrow_mut();
+                let recent = q.iter().rev().find(|e| matches!(e.1, Input::Move { .. })).is_some_and(|e| now.duration_since(e.0) < MOVE_GAP);
+                if !recent && q.len() < 4096 {
+                    q.push((now, Input::Move { x: info.pt.x, y: info.pt.y }));
+                }
+            });
         }
     }
     CallNextHookEx(None, code, wparam, lparam)
@@ -106,9 +128,11 @@ impl Watcher {
     /// hook (the mouse is always watched).
     pub fn start(
         keyboard: bool,
+        moves: bool,
         every_ms: u32,
         mut handler: impl FnMut(Option<(Instant, Input)>) + Send + 'static,
     ) -> Result<Watcher, String> {
+        MOVES.store(moves, std::sync::atomic::Ordering::Relaxed);
         let (tx, rx) = mpsc::channel::<Result<u32, String>>();
         let handle = std::thread::Builder::new()
             .name("rekko-input".into())

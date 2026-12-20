@@ -26,6 +26,7 @@ use crate::overlay;
 use crate::paint::{self, Canvas, Yuv};
 use crate::speech;
 use crate::text::Fonts;
+use crate::screen_watch::Change;
 use crate::zoom::{Actions, Focus, FollowTrack, View, ZoomTrack};
 
 /// Set to stop the editing in progress (the original is kept).
@@ -215,7 +216,7 @@ fn run_inner(job: &Job, plan: &std::cell::RefCell<Plan>, progress: &mut Report) 
     let fx = &job.effects;
     let mut out = Edited { path: job.path.to_string_lossy().into_owned(), ..Default::default() };
     let dur = job.duration_ms.max(1);
-    let wants_cuts = fx.remove_silences || (fx.redo && !job.log.redos.is_empty());
+    let wants_cuts = fx.remove_silences || fx.dead_time.is_on() || (fx.redo && !job.log.redos.is_empty());
     let studio = job.studio.as_ref();
     let edits = (fx.needs_edit(&job.log) || studio.is_some()) && job.config.video;
     // English is heard again (translated) for the subtitles written into the
@@ -233,7 +234,7 @@ fn run_inner(job: &Job, plan: &std::cell::RefCell<Plan>, progress: &mut Report) 
     // The steps, so the person sees what comes and how far each one is.
     {
         let mut steps = Vec::new();
-        if (wants_cuts || fx.has_outro()) && job.config.audio {
+        if (wants_cuts || fx.has_outro() || fx.zoom_hears()) && job.config.audio {
             steps.push(("Finding silences".to_string(), 0, 10));
         }
         let mut at = 10;
@@ -255,7 +256,7 @@ fn run_inner(job: &Job, plan: &std::cell::RefCell<Plan>, progress: &mut Report) 
     let mut env = Vec::new();
     let mut has_audio = job.config.audio;
     // The outro waits for the last word, so the sound is read for it too.
-    if (wants_cuts || fx.has_outro()) && has_audio {
+    if (wants_cuts || fx.has_outro() || fx.zoom_hears()) && has_audio {
         progress("Finding silences", "", 0);
         let mut e = Envelope::new();
         let mut last = 0;
@@ -288,6 +289,27 @@ fn run_inner(job: &Job, plan: &std::cell::RefCell<Plan>, progress: &mut Report) 
             }
         }
     }
+    // Dead time: still pauses cut, waits sped up (from the sound and what
+    // changed on the screen).
+    let mut speeds: Vec<(u64, u64, u32)> = Vec::new();
+    if fx.dead_time.is_on() {
+        let screen = job.log.watched_screen();
+        let voice: &[f32] = if has_audio { &env } else { &[] };
+        if voice.is_empty() && screen.is_none() {
+            out.warnings.push("Dead time wasn't cut: the recording has no sound and its screen wasn't watched.".into());
+        } else {
+            let (dead, waits) = edit_plan::dead_time(voice, &job.log.activity(), screen, dur, fx.dead_time);
+            let fast: Vec<(u64, u64, u32)> = waits.iter().map(|&(a, b)| (a, b, fx.dead_time.factor())).collect();
+            let all: Vec<(u64, u64)> = [cuts.as_slice(), dead.as_slice()].concat();
+            if Timeline::with_speeds(dur, &all, &fast, 0, 0).kept_ms() < 1000.min(dur) {
+                out.warnings.push("Dead time wasn't cut: almost nothing would be left.".into());
+            } else {
+                cuts.extend(dead);
+                speeds = fast;
+            }
+        }
+    }
+    let voice_spans = if fx.zoom_hears() && has_audio { edit_plan::voice_spans(&env) } else { Vec::new() };
     // With the outro, the picture dims slowly for 5 s after the last word;
     // what was recorded after that is left out.
     let last_voice = if fx.has_outro() && has_audio {
@@ -304,7 +326,7 @@ fn run_inner(job: &Job, plan: &std::cell::RefCell<Plan>, progress: &mut Report) 
     }
     let (card_ms, outro_ms) = (fx.intro_len_ms(), fx.outro_len_ms());
     let build = |cuts: &[(u64, u64)], warnings: &mut Vec<String>| {
-        let mut timeline = Timeline::new(dur, cuts, card_ms, outro_ms);
+        let mut timeline = Timeline::with_speeds(dur, cuts, &speeds, card_ms, outro_ms);
         if timeline.kept_ms() == 0 {
             warnings.push("Nothing was cut: the cuts would have removed everything.".into());
             timeline = Timeline::new(dur, &[], card_ms, outro_ms);
@@ -506,7 +528,7 @@ fn run_inner(job: &Job, plan: &std::cell::RefCell<Plan>, progress: &mut Report) 
     cancelled()?;
 
     // 7. The video (and the Shorts).
-    let rendered = render(job, &timeline, &cues, &moments, short_cues, &mut out.warnings, &mut |p, d| {
+    let rendered = render(job, &timeline, &cues, &moments, short_cues, &voice_spans, &mut out.warnings, &mut |p, d| {
         progress("Editing the video", d, at + p * (100 - at) / 100)
     })?;
     out.edited = true;
@@ -567,7 +589,7 @@ fn listen(
     }
     let mut mono = speech::Downmix::default();
     let mut piece = Vec::new();
-    let kept = timeline.kept_ms().max(1);
+    let kept = timeline.kept_source_ms().max(1);
     let mut done = 0;
     for k in &timeline.keeps {
         let mut src = k.src_start * PER_MS;
@@ -1140,6 +1162,7 @@ fn render(
     cues: &[Cue],
     moments: &[crate::moments::Moment],
     short_cues: &[Cue],
+    voice: &[(u64, u64)],
     warnings: &mut Vec<String>,
     progress: &mut dyn FnMut(u32, &str),
 ) -> Result<Rendered, String> {
@@ -1182,7 +1205,16 @@ fn render(
     let zoom = if fx.auto_zoom {
         let (clicks, typing) = log.zoom_actions();
         let (clicks, typing) = (to_out(&clicks), to_out(&typing));
-        ZoomTrack::build(Actions { clicks: &clicks, typing: &typing, moves: &moves }, out_dur, fx.zoom())
+        let screen: Vec<Change> = log.screen_changes().into_iter().filter_map(|c| timeline.to_output(c.t).map(|t| Change { t, ..c })).collect();
+        let times = |v: &[u64]| -> Vec<u64> { v.iter().filter_map(|&t| timeline.to_output(t)).collect() };
+        let (wheel, enters) = (times(&log.wheel), times(&log.enters));
+        let voice: Vec<(u64, u64)> = voice
+            .iter()
+            .map(|&(a, b)| (timeline.to_output_clamped(a), timeline.to_output_clamped(b)))
+            .filter(|(a, b)| b > a)
+            .collect();
+        let actions = Actions { clicks: &clicks, typing: &typing, moves: &moves, screen: &screen, wheel: &wheel, enters: &enters, voice: &voice };
+        ZoomTrack::build_with(actions, out_dur, fx.zoom_options())
     } else {
         ZoomTrack::none()
     };
@@ -1276,6 +1308,7 @@ fn render(
         circle: fx.cursor_circle(),
         ripples: fx.click_ripples(),
     });
+    let smooth_cursor = fx.smooth_cursor && !log.pointer.is_empty() && !log.pointer_shapes.is_empty();
     let mut inserts = Inserts::load(studio.map_or(&[], |s| s.inserts.as_slice()), warnings);
 
     let base = stem(&job.path);
@@ -1288,6 +1321,7 @@ fn render(
         main_cfg.audio_kbps = st.out.audio_kbps;
         main_cfg.encoding = VideoFormat::Mp4.encoding();
     }
+    main_cfg.tuned = fx.screen_tuned;
     let ext = main_cfg.encoding.ext;
     // Studio writes "<name>.editing.mp4" next to the video it makes.
     let studio_tmp = studio.map(|st| st.target.with_file_name(format!("{}.editing.mp4", stem(&st.target))));
@@ -1412,7 +1446,11 @@ fn render(
                         }
                     } else if view.scale > 1.001 {
                         if let Some(mut c) = Canvas::new(buf, w, h) {
-                            c.draw_frame(cur, w, h, view.crop(w, h), 0, 0, w, h, false);
+                            if fx.sharp_zoom {
+                                c.draw_frame_sharp(cur, w, h, view.crop(w, h), 0, 0, w, h, false);
+                            } else {
+                                c.draw_frame(cur, w, h, view.crop(w, h), 0, 0, w, h, false);
+                            }
                         }
                         // The camera stays where and as big as it was.
                         if let Some(b) = bubble.as_ref().filter(|_| layout == Layout::Screen) {
@@ -1432,6 +1470,21 @@ fn render(
                         };
                         if let Some(rect) = rect {
                             pt.draw(&mut c, log, s, rect, if view.scale > 1.001 || ours { crop } else { (0.0, 0.0, w as f32, h as f32) }, (w, h), m);
+                        }
+                    }
+                    // The smooth cursor, on top, as it moved.
+                    if smooth_cursor {
+                        if let Some((x, y, shape)) = crate::pointer::smooth_at(log, src) {
+                            let rect = match layout {
+                                Layout::Screen => Some((0, 0, w, h)),
+                                Layout::SideBySide if ours => Some(paint::fit_box(crop.2.round() as usize, crop.3.round() as usize, 0, 0, w - compose::panel_width(w), h)),
+                                _ => None,
+                            };
+                            let shown = if view.scale > 1.001 || ours { crop } else { (0.0, 0.0, w as f32, h as f32) };
+                            if let Some((fx, fy, k)) = rect.and_then(|r| compose::map_point(r, shown, x * w as f32, y * h as f32)) {
+                                let size = if log.pointer_scale.is_finite() && log.pointer_scale > 0.0 { log.pointer_scale } else { 1.0 };
+                                crate::pointer::draw(buf, w, h, shape, fx, fy, size * k, m);
+                            }
                         }
                     }
                     if let Some(ins) = insert.as_ref() {
@@ -1843,6 +1896,7 @@ mod windows_tests {
             video: true,
             hardware: false,
             encoding: VideoFormat::Mp4.encoding(),
+            tuned: false,
         };
         let mut w = Mp4Writer::create(path, &cfg).expect("Media Foundation can write an MP4");
         let per = (AUDIO_RATE / FPS) as usize;
@@ -1994,7 +2048,7 @@ mod windows_tests {
         let said = vec![vec![(1200, 1600, "Attention".to_string()), (1700, 2100, "voici".to_string()), (2200, 2600, "l'astuce.".to_string())]];
         let cues = edit_plan::cues_from_words(&said);
         let mut warnings = Vec::new();
-        let r = render(&job, &timeline, &[], &moments, &cues, &mut warnings, &mut |_, _| {}).unwrap();
+        let r = render(&job, &timeline, &[], &moments, &cues, &[], &mut warnings, &mut |_, _| {}).unwrap();
         assert!(warnings.is_empty(), "{warnings:?}");
         assert_eq!(r.moments.len(), 2, "{:?}", r.moments);
         let (sw, sh) = short_size(H as usize);

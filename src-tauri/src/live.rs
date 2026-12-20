@@ -15,8 +15,13 @@ use parking_lot::Mutex;
 use windows::Win32::Foundation::{HWND, POINT, RECT};
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS};
 use windows::Win32::Graphics::Gdi::{ClientToScreen, GetMonitorInfoW, HMONITOR, MONITORINFO};
+use windows::Win32::Graphics::Gdi::{
+    CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GdiFlush, GetDC, GetObjectW, ReleaseDC, SelectObject, BITMAP,
+    BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HGDIOBJ,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetCursorPos, GetForegroundWindow, GetGUIThreadInfo, GetWindowThreadProcessId, GUITHREADINFO,
+    DrawIconEx, GetCursorInfo, GetCursorPos, GetForegroundWindow, GetGUIThreadInfo, GetIconInfo, GetWindowThreadProcessId, CURSORINFO,
+    CURSOR_SHOWING, DI_NORMAL, GUITHREADINFO, HCURSOR, HICON, ICONINFO,
 };
 
 use crate::compose::{self, Layout, Nv12};
@@ -143,7 +148,21 @@ pub struct Live {
     log: Mutex<EventLog>,
     ink: Mutex<InkCache>,
     cam: Mutex<Option<Arc<CamFrame>>>,
+    /// The smooth cursor: the pointer's path and pictures are logged.
+    pointer: Mutex<PointerWatch>,
 }
+
+/// The pointer pictures seen so far, by their handle.
+#[derive(Default)]
+struct PointerWatch {
+    on: bool,
+    handles: Vec<isize>,
+}
+
+/// Most pointer pictures kept for one recording.
+const MAX_POINTER_SHAPES: usize = 48;
+/// Windows' Enter key.
+const VK_ENTER: u32 = 0x0D;
 
 impl Live {
     /// What is recorded (None: the main screen).
@@ -174,7 +193,66 @@ impl Live {
             log: Mutex::new(EventLog::default()),
             ink: Mutex::new(InkCache::default()),
             cam: Mutex::new(None),
+            pointer: Mutex::new(PointerWatch::default()),
         }
+    }
+
+    /// The pointer is left out of the picture and logged for the smooth cursor.
+    pub fn watch_pointer(&self) {
+        self.pointer.lock().on = true;
+    }
+
+    /// Where the mouse is, as shares of the picture (for the screen watch).
+    pub fn pointer_share(&self) -> Option<(f32, f32)> {
+        let s = self.state.lock();
+        let g = s.geom()?;
+        s.cursor.map(|p| g.share(p))
+    }
+
+    /// Notes the pointer at `t` (recording ms), at `at` on the desktop (now
+    /// if None), with its picture.
+    fn log_pointer(&self, t: u64, at: Option<(i32, i32)>) {
+        if !self.pointer.lock().on {
+            return;
+        }
+        let Some(g) = self.state.lock().geom() else { return };
+        let mut ci = CURSORINFO { cbSize: std::mem::size_of::<CURSORINFO>() as u32, ..Default::default() };
+        let ok = unsafe { GetCursorInfo(&mut ci) }.is_ok();
+        let pos = at.unwrap_or((ci.ptScreenPos.x, ci.ptScreenPos.y));
+        let showing = ok && (ci.flags.0 & CURSOR_SHOWING.0) != 0 && !ci.hCursor.is_invalid();
+        let (x, y) = g.share(g.map(pos.0 as f64, pos.1 as f64));
+        let shape = if showing { self.shape_index(ci.hCursor) } else { u16::MAX };
+        let mut log = self.log.lock();
+        if log.pointer_scale <= 0.0 {
+            log.pointer_scale = g.sx as f32;
+        }
+        log.pointer(t, x, y, shape);
+    }
+
+    /// The index of the pointer picture `h` in the log, read the first time
+    /// it is seen. `u16::MAX` if it can't be read.
+    fn shape_index(&self, h: HCURSOR) -> u16 {
+        let key = h.0 as isize;
+        {
+            let w = self.pointer.lock();
+            if let Some(i) = w.handles.iter().position(|&k| k == key) {
+                return i as u16;
+            }
+            if w.handles.len() >= MAX_POINTER_SHAPES {
+                return 0;
+            }
+        }
+        let Some(shape) = (unsafe { pointer_picture(h) }) else { return u16::MAX };
+        let mut w = self.pointer.lock();
+        let mut log = self.log.lock();
+        // The log and the handles stay in step (both start empty).
+        if log.pointer_shapes.len() != w.handles.len() {
+            log.pointer_shapes.truncate(w.handles.len());
+            w.handles.truncate(log.pointer_shapes.len());
+        }
+        w.handles.push(key);
+        log.pointer_shapes.push(shape);
+        (w.handles.len() - 1) as u16
     }
 
     /// Anything drawn over the frames, so a still screen must be redrawn.
@@ -283,6 +361,19 @@ impl Live {
                     let (x, y) = g.share(p);
                     self.log.lock().mouse(t, x, y);
                 }
+                if let Some(t) = rec_ms {
+                    self.log_pointer(t, None);
+                }
+            }
+            Some((_, Input::Move { x, y })) => {
+                if let Some(t) = rec_ms {
+                    self.log_pointer(t, Some((x, y)));
+                }
+            }
+            Some((_, Input::Wheel)) => {
+                if let Some(t) = rec_ms {
+                    self.log.lock().wheel(t);
+                }
             }
             Some((at, Input::Click { x, y, right })) => {
                 if drawing {
@@ -309,6 +400,11 @@ impl Live {
             Some((at, Input::Key { code, mods })) => {
                 if drawing {
                     return;
+                }
+                if code == VK_ENTER && !mods.ctrl && !mods.alt && !mods.win {
+                    if let Some(t) = rec_ms {
+                        self.log.lock().enter(t);
+                    }
                 }
                 match keys::press(code, mods) {
                     Press::Shortcut(label) => {
@@ -519,4 +615,67 @@ fn on_backdrop(bgra: &[u8]) -> Vec<u8> {
         p[3] = 255;
     }
     out
+}
+
+/// The picture of pointer `h`: drawn on black and on white to find what is
+/// see-through and what inverts (see `pointer::shape_from_pair`).
+unsafe fn pointer_picture(h: HCURSOR) -> Option<crate::events::PointerShape> {
+    let icon = HICON(h.0);
+    let mut info = ICONINFO::default();
+    GetIconInfo(icon, &mut info).ok()?;
+    let free = |info: &ICONINFO| {
+        if !info.hbmColor.is_invalid() {
+            let _ = DeleteObject(HGDIOBJ(info.hbmColor.0));
+        }
+        if !info.hbmMask.is_invalid() {
+            let _ = DeleteObject(HGDIOBJ(info.hbmMask.0));
+        }
+    };
+    let colour = !info.hbmColor.is_invalid();
+    let src = if colour { info.hbmColor } else { info.hbmMask };
+    let mut bm = BITMAP::default();
+    let got = GetObjectW(HGDIOBJ(src.0), std::mem::size_of::<BITMAP>() as i32, Some(&mut bm as *mut BITMAP as *mut _));
+    let (w, hgt) = (bm.bmWidth, if colour { bm.bmHeight } else { bm.bmHeight / 2 });
+    if got == 0 || w <= 0 || hgt <= 0 || w > 256 || hgt > 256 {
+        free(&info);
+        return None;
+    }
+    let screen = GetDC(None);
+    let dc = CreateCompatibleDC(Some(screen));
+    let bmi = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: w,
+            biHeight: -hgt,
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB.0,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let mut bits: *mut std::ffi::c_void = std::ptr::null_mut();
+    let n = (w * hgt * 4) as usize;
+    let mut drawn: Vec<Vec<u8>> = Vec::new();
+    if let Ok(dib) = CreateDIBSection(Some(dc), &bmi, DIB_RGB_COLORS, &mut bits, None, 0) {
+        let old = SelectObject(dc, HGDIOBJ(dib.0));
+        for bg in [0u8, 255] {
+            let buf = std::slice::from_raw_parts_mut(bits as *mut u8, n);
+            buf.fill(bg);
+            if DrawIconEx(dc, 0, 0, icon, w, hgt, 0, None, DI_NORMAL).is_err() {
+                break;
+            }
+            let _ = GdiFlush();
+            drawn.push(buf.to_vec());
+        }
+        SelectObject(dc, old);
+        let _ = DeleteObject(HGDIOBJ(dib.0));
+    }
+    let _ = DeleteDC(dc);
+    ReleaseDC(None, screen);
+    free(&info);
+    if drawn.len() != 2 {
+        return None;
+    }
+    crate::pointer::shape_from_pair(&drawn[0], &drawn[1], w as u32, hgt as u32, info.xHotspot, info.yHotspot)
 }

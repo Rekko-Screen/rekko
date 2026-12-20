@@ -261,6 +261,20 @@ pub struct RecordOptions {
     /// Sound kbps and video quality.
     #[serde(default)]
     pub quality: Quality,
+    /// Watch what changes on the screen, for the smart zoom and dead time
+    /// (see `screen_watch`).
+    #[serde(default)]
+    pub watch_screen: bool,
+    /// Record without the pointer and log it for the smooth cursor (needs
+    /// Windows to let the pointer be left out; otherwise it stays in).
+    #[serde(default)]
+    pub smooth_cursor: bool,
+    /// Encoder settings made for screens (High profile, best quality per bit).
+    #[serde(default)]
+    pub screen_tuned: bool,
+    /// Convert the picture on the graphics card instead of the processor.
+    #[serde(default)]
+    pub gpu_convert: bool,
 }
 
 #[derive(Serialize, Clone)]
@@ -647,6 +661,8 @@ struct Plan {
     /// Container and codecs of the files.
     encoding: Encoding,
     quality: Quality,
+    screen_tuned: bool,
+    gpu_convert: bool,
 }
 
 impl Plan {
@@ -709,7 +725,15 @@ pub struct Shared {
     tile: Mutex<Option<(u64, usize, Arc<Tile>)>>,
     /// Effects drawn live and the log of what happened.
     pub live: Live,
+    /// Pictures for the screen watch, and its thread (it returns what changed).
+    screen_tx: Mutex<Option<mpsc::SyncSender<ScreenLook>>>,
+    screen_thread: Mutex<Option<std::thread::JoinHandle<Vec<crate::screen_watch::Change>>>>,
+    /// Recording time (ms) of the last picture sent to the screen watch.
+    screen_sent: AtomicU64,
 }
+
+/// One picture for the screen watch: when, the picture, its size, the mouse.
+type ScreenLook = (u64, VideoFrame, u32, u32, Option<(f32, f32)>);
 
 /// A new file name like `Rekko 2026-12-13 11-23-37.mp4` in `dir`.
 pub fn unique_path(dir: &Path, ext: &str) -> PathBuf {
@@ -785,7 +809,55 @@ impl Shared {
             camera: Mutex::new(None),
             tile: Mutex::new(None),
             live,
+            screen_tx: Mutex::new(None),
+            screen_thread: Mutex::new(None),
+            screen_sent: AtomicU64::new(u64::MAX),
         }
+    }
+
+    /// Starts watching the screen on a thread of its own (pictures that
+    /// arrive while it is busy are skipped).
+    fn start_screen_watch(&self) {
+        let (tx, rx) = mpsc::sync_channel::<ScreenLook>(2);
+        let handle = std::thread::Builder::new().name("rekko-screen-watch".into()).spawn(move || {
+            let mut watch = crate::screen_watch::ScreenWatch::default();
+            for (t, frame, w, h, pointer) in rx {
+                if !watch.wants(t) {
+                    continue;
+                }
+                let len = (w * h) as usize;
+                let _ = frame.read(len, |src| watch.look(t, &src[..len], w as usize, w as usize, h as usize, pointer));
+            }
+            watch.changes
+        });
+        match handle {
+            Ok(h) => {
+                *self.screen_tx.lock() = Some(tx);
+                *self.screen_thread.lock() = Some(h);
+            }
+            Err(e) => log::warn!("screen not watched: {e}"),
+        }
+    }
+
+    /// Hands a recorded picture to the screen watch, about ten a second.
+    fn watch_screen(&self, frame: &VideoFrame, w: u32, h: u32) {
+        let Some(t) = self.rec_ms(None) else { return };
+        let last = self.screen_sent.load(Ordering::Relaxed);
+        if last != u64::MAX && t < last + crate::screen_watch::LOOK_EVERY_MS && t >= last {
+            return;
+        }
+        if let Some(tx) = self.screen_tx.lock().as_ref() {
+            if tx.try_send((t, frame.clone(), w, h, self.live.pointer_share())).is_ok() {
+                self.screen_sent.store(t, Ordering::Relaxed);
+            }
+        }
+    }
+
+    /// Stops the screen watch and returns what changed (None if it didn't run).
+    fn finish_screen_watch(&self) -> Option<Vec<crate::screen_watch::Change>> {
+        drop(self.screen_tx.lock().take());
+        let handle = self.screen_thread.lock().take()?;
+        handle.join().ok()
     }
 
     /// Time on the recording's timeline (ms) of something that happened at
@@ -842,6 +914,7 @@ impl Shared {
             video: true,
             hardware: self.hardware.load(Ordering::SeqCst),
             encoding: self.plan.encoding,
+            tuned: self.plan.screen_tuned,
         };
         *self.config.lock() = Some(cfg);
         *self.size.lock() = (w, h);
@@ -877,6 +950,7 @@ impl Shared {
                 video: false,
                 hardware: false,
                 encoding: self.plan.encoding,
+                tuned: false,
             });
         let mut slot = self.slot.lock();
         self.open_writer(&mut slot)?;
@@ -1127,9 +1201,10 @@ impl GraphicsCaptureApiHandler for Handler {
     fn new(ctx: Context<Self::Flags>) -> Result<Self, Self::Error> {
         let shared = ctx.flags;
         let fps = shared.plan.fps as i64;
+        let use_gpu = shared.plan.gpu_convert;
         Ok(Self {
             shared,
-            reader: FrameReader::default(),
+            reader: FrameReader::with_gpu(use_gpu),
             framing: None,
             // 85 % of the nominal interval so a 60 Hz source still yields a
             // steady 30 fps (every other frame) despite timestamp jitter.
@@ -1208,6 +1283,7 @@ impl GraphicsCaptureApiHandler for Handler {
                 return Ok(());
             }
         };
+        shared.watch_screen(&vf, w, h);
         // Camera bubble and live effects: drawn on a copy, outside the lock.
         let out = if shared.plan.camera.is_some() || shared.live.redraws() { shared.decorate(&vf) } else { vf.clone() };
 
@@ -1502,10 +1578,22 @@ impl Session {
             allow_fallback,
             encoding,
             quality: opts.quality,
+            screen_tuned: opts.screen_tuned,
+            gpu_convert: opts.gpu_convert && video,
         };
         let effects = if video { opts.effects.clone() } else { Effects::default() };
         let live = Live::new(effects.clone(), camera_opts.is_some(), source.clone());
+        // The smooth cursor: the pointer is left out of the picture and drawn
+        // back by the editing (only where Windows can leave it out).
+        let smooth_pointer = video && opts.cursor && opts.smooth_cursor && capabilities().cursor_toggle;
+        let capture_cursor = opts.cursor && !smooth_pointer;
+        if smooth_pointer {
+            live.watch_pointer();
+        }
         let shared = Arc::new(Shared::new(plan, hardware, live));
+        if video && opts.watch_screen {
+            shared.start_screen_watch();
+        }
         shared.armed.store(opts.armed, Ordering::SeqCst);
         shared.live.begin();
         // A drawing left from before isn't part of this recording.
@@ -1529,14 +1617,14 @@ impl Session {
         let control = match &source {
             Some(SourceSel::Monitor { id }) | Some(SourceSel::Area { monitor: id, .. }) => {
                 let m = Monitor::from_raw_hmonitor(parse_handle(id)? as *mut _);
-                Some(Handler::start_free_threaded(capture_settings(m, opts.cursor, Some(opts.fps), shared.clone())))
+                Some(Handler::start_free_threaded(capture_settings(m, capture_cursor, Some(opts.fps), shared.clone())))
             }
             Some(SourceSel::Window { id }) => {
                 let w = Window::from_raw_hwnd(parse_handle(id)? as *mut _);
                 if !w.is_valid() {
                     return Err("That window is gone. Pick it again from the list.".into());
                 }
-                Some(Handler::start_free_threaded(capture_settings(w, opts.cursor, Some(opts.fps), shared.clone())))
+                Some(Handler::start_free_threaded(capture_settings(w, capture_cursor, Some(opts.fps), shared.clone())))
             }
             None => None,
         }
@@ -1561,7 +1649,7 @@ impl Session {
         let input = if video {
             let keyboard = true;
             let sh = shared.clone();
-            match Watcher::start(keyboard, 33, move |ev| {
+            match Watcher::start(keyboard, smooth_pointer, 33, move |ev| {
                 let at = ev.as_ref().map(|e| e.0);
                 sh.live.on_input(ev, sh.rec_ms(at));
             }) {
@@ -1840,7 +1928,12 @@ impl Session {
         }
         let (width, height) = *shared.size.lock();
         // The editing pass: only for a single, whole file.
-        let log = shared.live.take_log();
+        let screen = shared.finish_screen_watch();
+        let mut log = shared.live.take_log();
+        if let Some(changes) = screen {
+            log.screen_watched = true;
+            log.screen = changes;
+        }
         let effects = shared.live.effects.clone();
         let edit = match *shared.config.lock() {
             // Studio edits it later from the details kept with it.

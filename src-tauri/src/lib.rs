@@ -25,6 +25,8 @@ mod formats;
 mod framing;
 mod hotkey;
 #[cfg(windows)]
+mod gpu_convert;
+#[cfg(windows)]
 mod input_hook;
 #[cfg(windows)]
 mod library;
@@ -43,6 +45,10 @@ mod pacing;
 mod recorder;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod scale;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod pointer;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod screen_watch;
 #[cfg(windows)]
 mod screenshot;
 #[cfg_attr(not(windows), allow(dead_code))]

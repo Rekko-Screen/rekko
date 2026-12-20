@@ -135,6 +135,7 @@ fn config_of(sc: &Sidecar) -> WriterConfig {
         video: true,
         hardware: sc.hardware,
         encoding: VideoFormat::Mp4.encoding(),
+        tuned: false,
     }
 }
 
@@ -174,6 +175,7 @@ pub fn make_job(path: &Path, effects: Effects, plan: &Plan, data_dir: PathBuf) -
     let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "Recording".into());
     let target = path.with_file_name(studio::output_name(&stem, plan.export));
     let out = studio::out_size(plan.export, sc.width, sc.height, sc.fps, sc.bitrate);
+    let out = plan.finish.map_or(out, |f| f.apply(out));
     let key = studio::transcript_key(effects.language(), &effects.subtitle_words);
     let words = sc.transcript.as_ref().filter(|t| t.key == key).map(|t| t.sentences.clone());
     let job = post::StudioJob {

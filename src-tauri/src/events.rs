@@ -7,6 +7,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::compose::Layout;
+use crate::screen_watch::Change;
 use crate::zoom::Focus;
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -43,10 +44,83 @@ pub struct EventLog {
     pub bubble: Vec<(u64, Option<BubbleAt>)>,
     /// The camera showed the person alone (silhouette), in a portrait frame.
     pub silhouette: bool,
+    /// The screen was watched while recording (0.25 on): `screen` holds
+    /// what changed, and an empty list means nothing did.
+    pub screen_watched: bool,
+    /// Where and how much the screen changed (see `screen_watch`).
+    pub screen: Vec<Change>,
+    /// Mouse wheel turns.
+    pub wheel: Vec<u64>,
+    /// Enter presses.
+    pub enters: Vec<u64>,
+    /// The mouse pointer for the smooth cursor: recorded without it in the
+    /// picture, drawn back by the editing. Empty when it was in the picture.
+    pub pointer: Vec<PointerAt>,
+    /// The pointer's pictures (arrow, hand, text beam…), by index, in
+    /// screen pixels.
+    pub pointer_shapes: Vec<PointerShape>,
+    /// Video pixels per screen pixel (to draw the pointer as big as it was).
+    pub pointer_scale: f32,
+}
+
+/// Where the pointer was at `t`, and which shape it had (index in
+/// `EventLog::pointer_shapes`, or `u16::MAX` when it was hidden).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PointerAt {
+    pub t: u64,
+    pub x: f32,
+    pub y: f32,
+    pub shape: u16,
+}
+
+/// One pointer picture: premultiplied-free RGBA, its size in video pixels
+/// and the point that clicks (hotspot).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PointerShape {
+    pub w: u32,
+    pub h: u32,
+    pub hot_x: u32,
+    pub hot_y: u32,
+    #[serde(with = "hex")]
+    pub rgba: Vec<u8>,
+}
+
+/// Bytes as a hex string (half the size of a JSON number list).
+mod hex {
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(v: &[u8], s: S) -> Result<S::Ok, S::Error> {
+        const D: &[u8; 16] = b"0123456789abcdef";
+        let mut out = String::with_capacity(v.len() * 2);
+        for b in v {
+            out.push(D[(b >> 4) as usize] as char);
+            out.push(D[(b & 15) as usize] as char);
+        }
+        s.serialize_str(&out)
+    }
+
+    pub fn deserialize<'de, De: Deserializer<'de>>(d: De) -> Result<Vec<u8>, De::Error> {
+        let text = String::deserialize(d)?;
+        let val = |c: u8| match c {
+            b'0'..=b'9' => Some(c - b'0'),
+            b'a'..=b'f' => Some(c - b'a' + 10),
+            b'A'..=b'F' => Some(c - b'A' + 10),
+            _ => None,
+        };
+        text.as_bytes()
+            .chunks(2)
+            .map(|p| match (p.first().and_then(|&c| val(c)), p.get(1).and_then(|&c| val(c))) {
+                (Some(a), Some(b)) => Ok(a << 4 | b),
+                _ => Err(serde::de::Error::custom("bad hex")),
+            })
+            .collect()
+    }
 }
 
 /// Mouse samples closer together than this are skipped.
 const MOVE_EVERY_MS: u64 = 100;
+/// Pointer samples for the smooth cursor: about 120 a second.
+const POINTER_EVERY_MS: u64 = 8;
 
 impl EventLog {
     pub fn click(&mut self, t: u64, x: f32, y: f32, right: bool) {
@@ -74,6 +148,52 @@ impl EventLog {
         self.moves.push(Focus { t, x, y });
     }
 
+    pub fn wheel(&mut self, t: u64) {
+        if self.wheel.last().is_none_or(|&w| t >= w + 50) {
+            self.wheel.push(t);
+        }
+    }
+
+    pub fn enter(&mut self, t: u64) {
+        self.enters.push(t);
+    }
+
+    /// The pointer at `t` for the smooth cursor.
+    pub fn pointer(&mut self, t: u64, x: f32, y: f32, shape: u16) {
+        if let Some(last) = self.pointer.last() {
+            let same = (last.x - x).abs() < 0.0002 && (last.y - y).abs() < 0.0002 && last.shape == shape;
+            if t < last.t + POINTER_EVERY_MS || same {
+                return;
+            }
+        }
+        self.pointer.push(PointerAt { t, x, y, shape });
+    }
+
+    /// Where the pointer was at `t` (between samples, as it moved) and its
+    /// shape. None before the first sample or while hidden.
+    pub fn pointer_at(&self, t: f64) -> Option<(f32, f32, &PointerShape)> {
+        let i = self.pointer.partition_point(|p| (p.t as f64) <= t);
+        let a = self.pointer.get(i.checked_sub(1)?)?;
+        let shape = self.pointer_shapes.get(a.shape as usize)?;
+        match self.pointer.get(i) {
+            Some(b) if b.t > a.t && b.t - a.t <= 60 => {
+                let k = ((t - a.t as f64) / (b.t - a.t) as f64) as f32;
+                Some((a.x + (b.x - a.x) * k, a.y + (b.y - a.y) * k, shape))
+            }
+            _ => Some((a.x, a.y, shape)),
+        }
+    }
+
+    /// Changes on the screen while it fills the video (for the zoom).
+    pub fn screen_changes(&self) -> Vec<Change> {
+        self.screen.iter().copied().filter(|c| self.layout_at(c.t) == Layout::Screen).collect()
+    }
+
+    /// The screen changes, or None when the screen wasn't watched.
+    pub fn watched_screen(&self) -> Option<&[Change]> {
+        self.screen_watched.then_some(self.screen.as_slice())
+    }
+
     pub fn layout(&mut self, t: u64, layout: Layout) {
         if self.layouts.last().map(|l| l.1) != Some(layout) {
             self.layouts.push((t, layout));
@@ -95,6 +215,7 @@ impl EventLog {
             .map(|c| c.t)
             .chain(self.typing.iter().map(|f| f.t))
             .chain(self.shortcuts.iter().map(|s| s.0))
+            .chain(self.wheel.iter().copied())
             // A pause while the mouse moves shows something happening too.
             .chain(self.moves.iter().map(|m| m.t))
             .collect();
@@ -154,6 +275,26 @@ impl EventLog {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pointer_shapes_round_trip_and_glide() {
+        let mut log = EventLog::default();
+        log.pointer_shapes.push(PointerShape { w: 2, h: 1, hot_x: 0, hot_y: 0, rgba: vec![0, 255, 16, 171, 1, 2, 3, 4] });
+        log.pointer(0, 0.1, 0.1, 0);
+        log.pointer(4, 0.2, 0.2, 0); // too soon
+        log.pointer(10, 0.3, 0.1, 0);
+        assert_eq!(log.pointer.len(), 2);
+        let (x, _, s) = log.pointer_at(5.0).unwrap();
+        assert!((x - 0.2).abs() < 1e-4 && s.w == 2);
+        assert!(log.pointer_at(-1.0).is_none());
+        let json = serde_json::to_string(&log).unwrap();
+        assert!(json.contains("00ff10ab01020304"), "{json}");
+        let back: EventLog = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.pointer_shapes, log.pointer_shapes);
+        // Older logs read fine.
+        let old: EventLog = serde_json::from_str("{\"clicks\":[]}").unwrap();
+        assert!(!old.screen_watched && old.watched_screen().is_none());
+    }
 
     #[test]
     fn the_mouse_glides_between_samples() {
