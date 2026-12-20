@@ -2086,6 +2086,54 @@ mod windows_tests {
     }
 
     #[test]
+    fn dead_time_smart_zoom_and_the_smooth_cursor_after_recording() {
+        use crate::screen_watch::{Change, Kind};
+        let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = temp_dir("deadtime");
+        let path = dir.join("Take.mp4");
+        // Speech 0-2 s, nothing said 2-12 s, speech 12-14 s.
+        let config = record(&path, 14, |t| !(2.0..12.0).contains(&t));
+
+        let mut log = EventLog::default();
+        log.screen_watched = true;
+        // The screen still 2-5 s (cut), output printing 5-11 s (sped up).
+        for t in (5000..11_000).step_by(200) {
+            log.screen.push(Change { t, x0: 0.05, y0: 0.4, x1: 0.6, y1: 0.85, area: 0.08, kind: Kind::Change });
+        }
+        // Typing before, on a line the screen shows changing.
+        for t in (600..2000).step_by(250) {
+            log.typing(t, 0.1, 0.9);
+            log.screen.push(Change { t: t + 50, x0: 0.6, y0: 0.3, x1: 0.62, y1: 0.33, area: 0.001, kind: Kind::Change });
+        }
+        log.enter(4900);
+        // A pointer for the smooth cursor.
+        log.pointer_shapes.push(crate::events::PointerShape { w: 2, h: 2, hot_x: 0, hot_y: 0, rgba: vec![255; 16] });
+        log.pointer_scale = 1.0;
+        for t in (0..14_000).step_by(16) {
+            log.pointer(t, 0.5 + (t as f32 / 140_000.0), 0.5, 0);
+        }
+        let effects = Effects {
+            auto_zoom: true,
+            zoom_level: 2.0,
+            smart_zoom: Some(crate::effects::SmartZoom { typing: true, clicks: true, screen: true, output: true, hover: true }),
+            dead_time: edit_plan::DeadTime { pauses: true, waits: true, speed: 4 },
+            sharp_zoom: true,
+            smooth_cursor: true,
+            screen_tuned: true,
+            ..Effects::default()
+        };
+        let out = run(job(&path, config, log, effects, &dir), |_| {}).unwrap();
+        assert!(out.edited, "{out:?}");
+        assert!(out.warnings.is_empty(), "{:?}", out.warnings);
+        // About 2.5 s still cut and 6 s played in 1.5 s: well under 14 s.
+        let after = mf_writer::duration_ms(&path).unwrap();
+        assert!((5000..=10_500).contains(&after), "edited video is {after} ms");
+        assert!(frames(&path, W as usize, H as usize) > 0);
+        assert!(mf_reader::for_each_audio(&path, |_, _| Ok(())).unwrap(), "the sound is kept");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn studio_makes_each_export_and_keeps_the_recording() {
         use crate::studio::{self, Export, Plan};
         use crate::studio_run;

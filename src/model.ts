@@ -190,7 +190,47 @@ export type Prefs = {
   smartZoomLevel: number;
   /** Click ripples on the recording, in cursorColor (no circle following the mouse). */
   recordCursor: boolean;
+
+  // What the smart zoom follows (0.25), each with its own switch.
+  /** Typing for a while. */
+  zoomTyping: boolean;
+  /** Several clicks in one place. */
+  zoomClicks: boolean;
+  /** Typing is found on the screen: the line that changes (editors, browsers, terminals). */
+  zoomReadScreen: boolean;
+  /** A block of output after a command. */
+  zoomOutput: boolean;
+  /** The mouse resting on something while you speak. */
+  zoomHover: boolean;
+  /** Zooms are enlarged with a sharper filter that keeps text crisp. */
+  zoomSharp: boolean;
+  /** With the smart zoom, the recording is made at the screen's full size and the edited copy at the chosen resolution. */
+  zoomFullSize: boolean;
+
+  // Cut dead time (0.25).
+  /** Cut dead time after each screen recording. */
+  cutDeadTime: boolean;
+  /** Cut pauses where you don't speak and nothing happens. */
+  cutPauses: boolean;
+  /** Play faster the waits where nothing is said but the screen moves. */
+  speedUpWaits: boolean;
+  /** How much faster: 2, 4 or 8. */
+  waitSpeed: WaitSpeed;
+
+  // Smooth and sharp video (0.25).
+  /** The edited copy is made at 60 fps, so zooms and the cursor glide. */
+  smooth60: boolean;
+  /** The pointer is drawn back smoothly in the edited copy (the recording is made without it). */
+  smoothCursor: boolean;
+  /** Encoder settings made for screens (High profile, more bits for busy moments, best quality). */
+  screenTuned: boolean;
+  /** The picture is converted on the graphics card. */
+  gpuConvert: boolean;
 };
+
+/** How much faster a wait plays. */
+export const WAIT_SPEEDS = [2, 4, 8] as const;
+export type WaitSpeed = (typeof WAIT_SPEEDS)[number];
 
 /** Ready-made sets of Studio steps. */
 export type StudioPreset = "youtube" | "short" | "raw";
@@ -418,6 +458,21 @@ export const DEFAULT_PREFS: Prefs = {
   smartZoom: true,
   smartZoomLevel: ZOOM_MIN,
   recordCursor: false,
+  zoomTyping: true,
+  zoomClicks: true,
+  zoomReadScreen: true,
+  zoomOutput: true,
+  zoomHover: true,
+  zoomSharp: true,
+  zoomFullSize: false,
+  cutDeadTime: false,
+  cutPauses: true,
+  speedUpWaits: true,
+  waitSpeed: 4,
+  smooth60: false,
+  smoothCursor: false,
+  screenTuned: false,
+  gpuConvert: false,
 };
 
 type FormatInfo<T> = { id: T; label: string; note: string };
@@ -674,6 +729,21 @@ export function normalizePrefs(raw: unknown): Prefs {
     smartZoom: bool(o.smartZoom, d.smartZoom),
     smartZoomLevel: zoomLevel(o.smartZoomLevel, d.smartZoomLevel),
     recordCursor: bool(o.recordCursor, d.recordCursor),
+    zoomTyping: bool(o.zoomTyping, d.zoomTyping),
+    zoomClicks: bool(o.zoomClicks, d.zoomClicks),
+    zoomReadScreen: bool(o.zoomReadScreen, d.zoomReadScreen),
+    zoomOutput: bool(o.zoomOutput, d.zoomOutput),
+    zoomHover: bool(o.zoomHover, d.zoomHover),
+    zoomSharp: bool(o.zoomSharp, d.zoomSharp),
+    zoomFullSize: bool(o.zoomFullSize, d.zoomFullSize),
+    cutDeadTime: bool(o.cutDeadTime, d.cutDeadTime),
+    cutPauses: bool(o.cutPauses, d.cutPauses),
+    speedUpWaits: bool(o.speedUpWaits, d.speedUpWaits),
+    waitSpeed: oneOf(o.waitSpeed, WAIT_SPEEDS, d.waitSpeed),
+    smooth60: bool(o.smooth60, d.smooth60),
+    smoothCursor: bool(o.smoothCursor, d.smoothCursor),
+    screenTuned: bool(o.screenTuned, d.screenTuned),
+    gpuConvert: bool(o.gpuConvert, d.gpuConvert),
   };
   // Two actions can't share a shortcut: any clash puts every shortcut back to its default.
   const seen = new Set<string>();
@@ -912,7 +982,7 @@ export function recordOptions(p: Prefs, source: SourceSel | null, cameras: numbe
     mode: p.mode,
     source: audio ? null : source,
     fps: p.fps,
-    resolution: p.resolution,
+    resolution: recordResolution(p),
     // The voice is cleaned up in Studio now: the recording keeps it as it was.
     audio: { mic: p.mic, system: p.system, enhance: false },
     cursor: audio ? false : p.cursor,
@@ -924,7 +994,32 @@ export function recordOptions(p: Prefs, source: SourceSel | null, cameras: numbe
     audio_format: usableFormat(p.audioFormat, DEFAULT_PREFS.audioFormat, formats),
     effects: audio ? undefined : recordEffects(p),
     quality: { audioKbps: p.audioKbps, video: p.videoQuality, videoKbps: p.videoKbps },
+    watch_screen: !audio && watchesScreen(p),
+    smooth_cursor: !audio && p.smoothCursor,
+    screen_tuned: !audio && p.screenTuned,
+    gpu_convert: !audio && p.gpuConvert,
   };
+}
+
+/** The size recordings are made at: the screen's own with the full-size
+ *  zoom (the edited copy then has the chosen size). */
+export function recordResolution(p: Prefs): Resolution {
+  return fullSizeZoom(p) ? "original" : p.resolution;
+}
+
+/** The recording is made bigger than the chosen resolution, for sharper zooms. */
+export function fullSizeZoom(p: Prefs): boolean {
+  return p.mode === "screen" && p.smartZoom && p.zoomFullSize && p.resolution !== "original";
+}
+
+/** What changes on the screen is watched while recording (the smart zoom and dead time use it). */
+export function watchesScreen(p: Prefs): boolean {
+  return (p.smartZoom && (p.zoomReadScreen || p.zoomOutput || p.zoomHover)) || (p.cutDeadTime && (p.cutPauses || p.speedUpWaits));
+}
+
+/** Dead time is cut (one of its two parts is on). */
+export function cutsDeadTime(p: Prefs): boolean {
+  return p.cutDeadTime && (p.cutPauses || p.speedUpWaits);
 }
 
 /**
@@ -987,16 +1082,37 @@ export function effectsOf(p: Prefs): Effects {
  * neither is on (or for sound only).
  */
 export function recordFinish(p: Prefs): Effects | null {
-  if (p.mode !== "screen" || (!p.smartZoom && !p.recordCursor)) return null;
+  const any = p.smartZoom || p.recordCursor || cutsDeadTime(p) || p.smoothCursor || p.smooth60;
+  if (p.mode !== "screen" || !any) return null;
   const fx = { ...effectsOf(p) } as Record<string, unknown>;
   for (const k of Object.keys(fx)) if (typeof fx[k] === "boolean") fx[k] = false;
   // Clicks only: no circle following the mouse (the user's choice for this one).
-  return { ...(fx as Effects), autoZoom: p.smartZoom, zoomLevel: p.smartZoomLevel, cursorHighlight: p.recordCursor, cursorStyle: "clicks" };
+  return {
+    ...(fx as Effects),
+    autoZoom: p.smartZoom,
+    zoomLevel: p.smartZoomLevel,
+    cursorHighlight: p.recordCursor,
+    cursorStyle: "clicks",
+    smartZoom: { typing: p.zoomTyping, clicks: p.zoomClicks, screen: p.zoomReadScreen, output: p.zoomOutput, hover: p.zoomHover },
+    deadTime: cutsDeadTime(p) ? { pauses: p.cutPauses, waits: p.speedUpWaits, speed: p.waitSpeed } : { pauses: false, waits: false, speed: 0 },
+    sharpZoom: p.smartZoom && p.zoomSharp,
+    smoothCursor: p.smoothCursor && p.cursor,
+    screenTuned: p.screenTuned,
+  };
 }
 
-/** The plan for that: the whole recording, its own size and quality, its sound as it is. */
-export function recordFinishPlan(): StudioPlan {
+/** The plan for that: the whole recording, its sound as it is; the size,
+ *  frame rate and quality from Settings (the full-size zoom, 60 fps). */
+export function recordFinishPlan(p?: Prefs): StudioPlan {
+  const finish = p
+    ? {
+        height: fullSizeZoom(p) ? Number(p.resolution) : 0,
+        fps: p.smooth60 ? 60 : 0,
+        boost: p.screenTuned,
+      }
+    : null;
   return {
+    finish,
     trimStartMs: 0,
     trimEndMs: 0,
     removed: [],
@@ -1094,6 +1210,8 @@ export type StudioPlan = {
   chapters: number[] | null;
   inserts: Insert[];
   sound: Sound;
+  /** The copy made right after a recording: its height and frame rate (0 keeps the recording's) and a higher bitrate. */
+  finish?: { height: number; fps: number; boost: boolean } | null;
 };
 
 /** One word heard: start and end (ms in the recording) and the word. */

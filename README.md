@@ -57,6 +57,10 @@ code-signed yet: if SmartScreen warns, choose **More info → Run anyway**.
 - **Screenshots:** full screen, window or a selected area to PNG, copied to the clipboard.
 - **Pause, resume and start over** while recording, with a countdown on the recorded screen.
 - **Tools:** draw on the screen while recording, and a notes window that stays out of the video.
+- **After recording:** a smart zoom made for code and tutorials (it reads where the screen
+  changes: the line you type, the output of a command, what the mouse points at while you speak),
+  click ripples, cutting dead time (silent pauses cut, waits sped up), a 60 fps edited copy and a
+  smooth cursor. Each has its own switch, and the recording itself stays as it is.
 - **Global shortcuts:** `Alt+R` start/stop, `Alt+P` screenshot; all can be changed.
 - **Recordings list:** open, show in folder, edit, or select several and delete them.
 - **Crash-safe:** an MP4 or M4A recording stays playable even if the app or the encoder stops.

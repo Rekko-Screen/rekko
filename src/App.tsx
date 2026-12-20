@@ -97,6 +97,7 @@ import {
   ZOOM_MARKS,
   zoomAtAngle,
   zoomFill,
+  WAIT_SPEEDS,
   ZOOM_MAX,
   ZOOM_MIN,
   ZOOM_STEP,
@@ -4034,7 +4035,7 @@ export default function App() {
     if (!fx) return;
     setEdits(path, { label: "Waiting to edit", percent: 0 });
     try {
-      await api.studioMake(path, fx, recordFinishPlan());
+      await api.studioMake(path, fx, recordFinishPlan(prefs));
     } catch (e) {
       setEdits(path, { done: true, result: null, error: (e as Error).message });
     }
@@ -5518,6 +5519,20 @@ export default function App() {
                   Try GPU again
                 </button>
               </Show>
+              <ToggleRow
+                icon={<IconGauge />}
+                label="Tuned for screens"
+                note="Encoder settings made for text and code: H.264 High profile, more bits for busy moments and the encoder's best quality. Rekko goes back to the usual settings if the encoder refuses them."
+                checked={prefs.screenTuned}
+                onChange={(v) => save("screenTuned", v)}
+              />
+              <ToggleRow
+                icon={<IconChip />}
+                label="Convert on the graphics card"
+                note="The graphics card prepares each picture instead of the processor, which can stop skipped frames on slower PCs. Rekko goes back to the processor if the card can't."
+                checked={prefs.gpuConvert}
+                onChange={(v) => save("gpuConvert", v)}
+              />
             </Card>
             <Card>
               <ToggleRow
@@ -5704,6 +5719,84 @@ export default function App() {
                     3× shows a small part of the screen: the picture gets softer, the mouse leaves the view more often and viewers lose where they are. Keep it for tiny details, like small text on a 4K screen, a narrow form field or a few lines of code.
                   </p>
                 </Show>
+                <div class="subrows" role="group" aria-label="What the smart zoom follows">
+                  <ToggleRow
+                    label="Typing"
+                    note="Zooms in on what you type for a while, and follows the line as it grows."
+                    checked={prefs.zoomTyping}
+                    onChange={(v) => save("zoomTyping", v)}
+                  />
+                  <ToggleRow
+                    label="Read the screen"
+                    note="Finds the line where the letters appear, also in editors, browsers and terminals that draw their own text cursor. Only where the screen changes is kept, never what it shows."
+                    checked={prefs.zoomReadScreen}
+                    onChange={(v) => save("zoomReadScreen", v)}
+                  />
+                  <ToggleRow
+                    label="Command output"
+                    note="After you press Enter, a block of new output (a terminal, a console, a result) is shown whole, a little bigger."
+                    checked={prefs.zoomOutput}
+                    onChange={(v) => save("zoomOutput", v)}
+                  />
+                  <ToggleRow
+                    label="Clicks in one place"
+                    note="Three clicks or more close together, like filling in a form."
+                    checked={prefs.zoomClicks}
+                    onChange={(v) => save("zoomClicks", v)}
+                  />
+                  <ToggleRow
+                    label="Pointing with the mouse"
+                    note="The mouse resting on something while you speak about it gets a gentle zoom (1.5× at most)."
+                    checked={prefs.zoomHover}
+                    onChange={(v) => save("zoomHover", v)}
+                  />
+                  <ToggleRow
+                    label="Sharper zoom"
+                    note="Enlarges with a sharper filter and brings out text, so code stays readable."
+                    checked={prefs.zoomSharp}
+                    onChange={(v) => save("zoomSharp", v)}
+                  />
+                  <ToggleRow
+                    label="Record at full size"
+                    note="Records at the screen's own size so a zoom shows real pixels, and makes the edited copy at the resolution you chose. The recording file is bigger."
+                    status={prefs.resolution === "original" ? "Already at full size: Resolution is Original." : null}
+                    checked={prefs.zoomFullSize}
+                    onChange={(v) => save("zoomFullSize", v)}
+                  />
+                </div>
+              </Show>
+              <ToggleRow
+                icon={<IconScissors />}
+                label="Cut dead time"
+                note="After a screen recording, cuts the moments where nothing is said and nothing happens, and plays waits faster. Nothing is cut near a click, a key or the mouse moving."
+                checked={prefs.cutDeadTime}
+                onChange={(v) => save("cutDeadTime", v)}
+              />
+              <Show when={prefs.cutDeadTime}>
+                <div class="subrows" role="group" aria-label="Dead time">
+                  <ToggleRow
+                    label="Silent pauses"
+                    note="Pauses of 1.5 s or more where you don't speak and the screen stays still are cut, with a short fade."
+                    checked={prefs.cutPauses}
+                    onChange={(v) => save("cutPauses", v)}
+                  />
+                  <ToggleRow
+                    label="Speed up waits"
+                    note="Waits of 3 s or more where you don't speak but the screen moves (an install, a build, a page loading) play faster, without sound."
+                    checked={prefs.speedUpWaits}
+                    onChange={(v) => save("speedUpWaits", v)}
+                  />
+                  <Show when={prefs.speedUpWaits}>
+                    <Line label="Wait speed">
+                      <Choice
+                        label="Wait speed"
+                        value={prefs.waitSpeed}
+                        options={WAIT_SPEEDS.map((x) => ({ value: x, label: `${x}×` }))}
+                        onChange={(v) => save("waitSpeed", v)}
+                      />
+                    </Line>
+                  </Show>
+                </div>
               </Show>
               <ToggleRow
                 icon={<IconCursor />}
@@ -5742,8 +5835,26 @@ export default function App() {
                 </Line>
               </Show>
             </Card>
+            <Card title="Smooth video">
+              <ToggleRow
+                icon={<IconFps />}
+                label="60 fps edited copy"
+                note="The edited copy is made at 60 frames a second, so zooms, pans and the cursor glide even when you record at 30. Editing takes longer."
+                checked={prefs.smooth60}
+                onChange={(v) => save("smooth60", v)}
+              />
+              <ToggleRow
+                icon={<IconCursor />}
+                label="Smooth cursor"
+                note="The pointer is left out of the recording and drawn back into the edited copy from where it really went, about 120 times a second, so it never jumps."
+                status={!cursorToggle() ? "Needs Windows 10 version 2004 or newer." : !prefs.cursor ? "Turn on Mouse pointer in Recording first." : null}
+                checked={prefs.smoothCursor}
+                disabled={!cursorToggle()}
+                onChange={(v) => save("smoothCursor", v)}
+              />
+            </Card>
             <small class="note">
-              With Smart zoom or Cursor highlight on, each screen recording also gets an edited copy next to it ("- Edited"), the recording itself stays as it is. The shortcuts shown, layouts, chapters and retakes are done in Rekko Editor.
+              With any of these on, each screen recording also gets an edited copy next to it ("- Edited"), the recording itself stays as it is. The shortcuts shown, layouts, chapters and retakes are done in Rekko Editor.
             </small>
           </Section>
 

@@ -86,6 +86,14 @@ export type RecordOptions = {
   effects?: Effects;
   /** Sound kbps and video quality (see the Rust `Quality`). */
   quality?: { audioKbps: number; video: "good" | "high" | "max"; videoKbps: number };
+  /** Watch what changes on the screen (smart zoom, dead time). */
+  watch_screen?: boolean;
+  /** Record without the pointer and log it for the smooth cursor. */
+  smooth_cursor?: boolean;
+  /** Encoder settings made for screens. */
+  screen_tuned?: boolean;
+  /** Convert the picture on the graphics card. */
+  gpu_convert?: boolean;
 };
 
 /** The effects of a recording, as Settings has them (see the Rust `Effects`). */
@@ -134,6 +142,16 @@ export type Effects = {
   cardMusic: string;
   musicVolume: number;
   shortExport: boolean;
+  /** What the smart zoom follows (Settings → Tools); missing does what it did before 0.25. */
+  smartZoom?: { typing: boolean; clicks: boolean; screen: boolean; output: boolean; hover: boolean };
+  /** Cut dead time: silent pauses cut, waits sped up `speed` times. */
+  deadTime?: { pauses: boolean; waits: boolean; speed: number };
+  /** Zooms enlarged with a sharper filter. */
+  sharpZoom?: boolean;
+  /** The pointer drawn back smoothly in the edited copy. */
+  smoothCursor?: boolean;
+  /** The edited copy uses the encoder settings made for screens. */
+  screenTuned?: boolean;
 };
 
 export type StartInfo = { path: string; devices: AudioDevices; camera: string | null; encoder: "gpu" | "cpu" };
@@ -292,6 +310,7 @@ export type StudioPlanArg = {
   chapters: number[] | null;
   inserts: Insert[];
   sound: Sound;
+  finish?: { height: number; fps: number; boost: boolean } | null;
 };
 
 export type AppInfo = {
