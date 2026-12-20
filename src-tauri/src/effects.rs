@@ -3,7 +3,9 @@
 
 use serde::Deserialize;
 
+use crate::edit_plan::DeadTime;
 use crate::events::EventLog;
+use crate::zoom::ZoomOptions;
 
 /// Zoom levels offered in Settings.
 pub const ZOOM_MIN: f32 = 1.25;
@@ -96,6 +98,32 @@ pub struct Effects {
     pub auto_shorts: bool,
     /// A YouTube title, description and tags from what was said (Wizard).
     pub youtube_text: bool,
+    /// What the smart zoom follows (0.25). None does what the zoom did
+    /// before: typing and clicks.
+    pub smart_zoom: Option<SmartZoom>,
+    /// Cut dead time: silent pauses cut, waits sped up (0.25).
+    pub dead_time: DeadTime,
+    /// A zoom enlarges with a sharper filter that brings out text.
+    pub sharp_zoom: bool,
+    /// The pointer is drawn back by the editing, smoothly, from where it
+    /// went (the recording is made without it).
+    pub smooth_cursor: bool,
+    /// The edited copy uses the encoder settings made for screens.
+    pub screen_tuned: bool,
+}
+
+/// The smart zoom's rules, each with its own switch.
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SmartZoom {
+    pub typing: bool,
+    pub clicks: bool,
+    /// Typing is found on the screen (the line that changes).
+    pub screen: bool,
+    /// Output after a command.
+    pub output: bool,
+    /// The mouse resting on something while you speak.
+    pub hover: bool,
 }
 
 impl Effects {
@@ -120,6 +148,19 @@ impl Effects {
         } else {
             2.0
         }
+    }
+
+    /// What the zoom follows.
+    pub fn zoom_options(&self) -> ZoomOptions {
+        match self.smart_zoom {
+            Some(z) => ZoomOptions { level: self.zoom(), typing: z.typing, clicks: z.clicks, screen: z.screen, output: z.output, hover: z.hover },
+            None => ZoomOptions::basic(self.zoom()),
+        }
+    }
+
+    /// The zoom needs to hear when you speak.
+    pub fn zoom_hears(&self) -> bool {
+        self.auto_zoom && self.smart_zoom.is_some_and(|z| z.hover)
     }
 
     /// The editing changes the framing, so things drawn live would move.
@@ -184,7 +225,7 @@ impl Effects {
     /// watched while recording a video).
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn watches_input(&self) -> bool {
-        self.cursor_highlight || self.keystrokes || self.auto_zoom || self.short_export || self.auto_shorts || self.remove_silences
+        self.cursor_highlight || self.keystrokes || self.auto_zoom || self.short_export || self.auto_shorts || self.remove_silences || self.dead_time.is_on()
     }
 
     /// Anything live drawn on the frames, so a still screen must still be
@@ -205,6 +246,8 @@ impl Effects {
             || self.keys_in_edit()
             || (self.redo && !log.redos.is_empty())
             || self.cut_retakes
+            || self.dead_time.is_on()
+            || (self.smooth_cursor && !log.pointer.is_empty())
     }
 
     /// Something to do after the recording, even if only a chapter list.

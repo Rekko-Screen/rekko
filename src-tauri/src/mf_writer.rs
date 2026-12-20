@@ -154,11 +154,21 @@ pub struct FrameReader {
     scaler: Option<Scaler>,
     /// The scaled picture (BGRA, video size), reused between frames.
     scaled: Vec<u8>,
+    /// Convert on the graphics card when it can (see `gpu_convert`).
+    use_gpu: bool,
+    gpu: Option<crate::gpu_convert::GpuConvert>,
+    /// The graphics card couldn't do it: the processor does from now on.
+    gpu_off: bool,
 }
 
 unsafe impl Send for FrameReader {}
 
 impl FrameReader {
+    /// A reader that converts on the graphics card when `gpu` (and it can).
+    pub fn with_gpu(gpu: bool) -> Self {
+        FrameReader { use_gpu: gpu, ..Self::default() }
+    }
+
     /// Reads `framing.region` of `texture` (BGRA, `frame_w × frame_h`) into a
     /// new NV12 frame of the video size. Parts of the region the frame
     /// doesn't cover are black.
@@ -187,6 +197,35 @@ impl FrameReader {
             .map_err(|e| format!("Couldn't prepare the frame: {e}"));
         };
         let (valid_w, valid_h) = ((right - left) as usize, (bottom - top) as usize);
+        // On the graphics card, when the whole region is on the frame.
+        if self.use_gpu && !self.gpu_off && valid_w == region.width as usize && valid_h == region.height as usize {
+            let sizes = (region.width, region.height, w, h);
+            if self.gpu.as_ref().is_none_or(|g| !g.fits(device, sizes)) {
+                match crate::gpu_convert::GpuConvert::new(device, context, sizes.0, sizes.1, sizes.2, sizes.3) {
+                    Ok(g) => {
+                        log::info!("converting frames on the graphics card ({}x{} to {w}x{h})", sizes.0, sizes.1);
+                        self.gpu = Some(g);
+                    }
+                    Err(e) => {
+                        log::warn!("graphics card conversion unavailable ({e}); converting on the processor");
+                        self.gpu_off = true;
+                        self.gpu = None;
+                    }
+                }
+            }
+            if let Some(g) = self.gpu.as_ref() {
+                let copy = D3D11_BOX { left, top, front: 0, right, bottom, back: 1 };
+                let mut result = Ok(());
+                let frame = new_frame(w, h, |d| result = g.convert(context, texture, copy, d));
+                match (frame, result) {
+                    (Ok(f), Ok(())) => return Ok(f),
+                    (_, Err(e)) => log::warn!("graphics card conversion failed ({e}); converting on the processor"),
+                    (Err(e), _) => log::warn!("graphics card conversion failed ({e}); converting on the processor"),
+                }
+                self.gpu_off = true;
+                self.gpu = None;
+            }
+        }
         unsafe {
             if self.staging.as_ref().is_none_or(|s| s.1 != region.width || s.2 != region.height) {
                 let desc = D3D11_TEXTURE2D_DESC {
@@ -249,6 +288,20 @@ impl FrameReader {
 // Writer
 // ---------------------------------------------------------------------------
 
+/// The encoder settings for `WriterConfig::tuned`.
+fn tuned_params(cfg: &WriterConfig) -> windows::core::Result<IMFAttributes> {
+    unsafe {
+        let mut attrs: Option<IMFAttributes> = None;
+        MFCreateAttributes(&mut attrs, 4)?;
+        let attrs = attrs.ok_or_else(windows::core::Error::empty)?;
+        attrs.SetUINT32(&CODECAPI_AVEncCommonRateControlMode, eAVEncCommonRateControlMode_PeakConstrainedVBR.0 as u32)?;
+        attrs.SetUINT32(&CODECAPI_AVEncCommonMeanBitRate, cfg.bitrate)?;
+        attrs.SetUINT32(&CODECAPI_AVEncCommonMaxBitRate, cfg.bitrate.saturating_mul(2))?;
+        attrs.SetUINT32(&CODECAPI_AVEncCommonQualityVsSpeed, 100)?;
+        Ok(attrs)
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct WriterConfig {
     pub width: u32,
@@ -263,6 +316,11 @@ pub struct WriterConfig {
     pub hardware: bool,
     /// Container and codecs (MP4 with H.264 and AAC by default).
     pub encoding: Encoding,
+    /// Encoder settings made for screens: H.264 High profile, a bitrate that
+    /// can rise for busy moments (twice the average at most) and the
+    /// encoder's best quality. Falls back to the usual settings if the
+    /// encoder refuses them.
+    pub tuned: bool,
 }
 
 /// Snapshot of the video stream's progress inside the sink writer.
@@ -447,6 +505,17 @@ impl Mp4Writer {
     }
 
     fn create_inner(path: &Path, cfg: &WriterConfig, fragmented: bool) -> windows::core::Result<Self> {
+        match Self::create_once(path, cfg, fragmented) {
+            Err(e) if cfg.tuned => {
+                log::warn!("screen-tuned encoder settings refused ({e}); using the usual ones");
+                let _ = std::fs::remove_file(path);
+                Self::create_once(path, &WriterConfig { tuned: false, ..*cfg }, fragmented)
+            }
+            r => r,
+        }
+    }
+
+    fn create_once(path: &Path, cfg: &WriterConfig, fragmented: bool) -> windows::core::Result<Self> {
         unsafe {
             let mut attrs: Option<IMFAttributes> = None;
             MFCreateAttributes(&mut attrs, 4)?;
@@ -478,6 +547,7 @@ impl Mp4Writer {
                 let out = video_type(&subtype, cfg)?;
                 out.SetUINT32(&MF_MT_AVG_BITRATE, cfg.bitrate)?;
                 match codec {
+                    VideoCodec::H264 if cfg.tuned => out.SetUINT32(&MF_MT_MPEG2_PROFILE, eAVEncH264VProfile_High.0 as u32)?,
                     VideoCodec::H264 => out.SetUINT32(&MF_MT_MPEG2_PROFILE, eAVEncH264VProfile_Main.0 as u32)?,
                     VideoCodec::Hevc => out.SetUINT32(&MF_MT_MPEG2_PROFILE, eAVEncH265VProfile_Main_420_8.0 as u32)?,
                     VideoCodec::Wmv9 => {}
@@ -490,7 +560,8 @@ impl Mp4Writer {
                 let input = video_type(&MFVideoFormat_NV12, cfg)?;
                 input.SetUINT32(&MF_MT_DEFAULT_STRIDE, cfg.width)?;
                 input.SetUINT32(&MF_MT_ALL_SAMPLES_INDEPENDENT, 1)?;
-                writer.SetInputMediaType(video, &input, None)?;
+                let params = if cfg.tuned && codec != VideoCodec::Wmv9 { tuned_params(cfg).ok() } else { None };
+                writer.SetInputMediaType(video, &input, params.as_ref())?;
                 Some(video)
             } else {
                 None
@@ -725,6 +796,7 @@ pub fn self_test(width: u32, height: u32, frames: u32, hardware: bool, path: &Pa
         video: true,
         hardware,
         encoding: VideoFormat::Mp4.encoding(),
+        tuned: false,
     };
     let mut w = Mp4Writer::create(path, &cfg)?;
     let silence = vec![0u8; (AUDIO_RATE / fps * AUDIO_BLOCK_ALIGN) as usize];
@@ -754,7 +826,7 @@ pub fn self_test(width: u32, height: u32, frames: u32, hardware: bool, path: &Pa
 pub fn format_test(encoding: Encoding, path: &Path) -> Result<(), String> {
     let video = encoding.video.is_some();
     let (width, height, fps) = (320, 240, 30);
-    let cfg = WriterConfig { width, height, fps, bitrate: 1_000_000, audio_kbps: 0, audio: true, video, hardware: true, encoding };
+    let cfg = WriterConfig { width, height, fps, bitrate: 1_000_000, audio_kbps: 0, audio: true, video, hardware: true, encoding, tuned: false };
     let mut w = Mp4Writer::create(path, &cfg)?;
     let silence = vec![0u8; (AUDIO_RATE / fps * AUDIO_BLOCK_ALIGN) as usize];
     for i in 0..15 {

@@ -4,6 +4,45 @@ All notable changes to Rekko are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [0.25.0] - 2026-12-20
+
+Download `Rekko_0.25.0_x64_Setup.exe` (installer) or `Rekko_0.25.0_x64_portable.zip` (unzip and
+run `Rekko.exe`, no installation). Windows 10 1903+ or Windows 11 (64-bit) with WebView2.
+
+### Added
+- **Smart zoom reads the screen.** While recording, Rekko notes where the screen changes (about
+  ten times a second, never what it shows) and the smart zoom uses it. Each rule has its own
+  switch under Settings → Tools → After recording → Smart zoom, all on by default:
+  - **Typing:** zooms in on the line where the letters appear, also in VS Code, browsers and
+    terminals that draw their own text cursor (**Read the screen**), and follows it as it grows.
+  - **Command output:** after Enter, a block of new output is shown whole, a little bigger.
+  - **Clicks in one place:** three clicks or more close together, as before.
+  - **Pointing with the mouse:** the mouse resting on something while you speak about it gets
+    a gentle zoom (1.5× at most).
+  - A scroll, a new window, tab or page ends a zoom, and none starts while the picture moves.
+  - **Sharper zoom:** enlarges with a sharper filter (Catmull-Rom) and brings out text.
+  - **Record at full size** (off by default): records at the screen's own size so a zoom shows
+    real pixels, and makes the edited copy at the resolution chosen.
+- **Cut dead time** (Settings → Tools → After recording, off by default): **Silent pauses** of
+  1.5 s or more where you don't speak and the screen stays still are cut, with a short fade;
+  **Speed up waits** plays waits of 3 s or more where nothing is said but the screen moves (an
+  install, a build, a page loading) 2, 4 or 8 times faster, without sound. Nothing is cut near
+  a click, a key, the mouse wheel or the mouse moving. Without a microphone, dead time comes
+  from the screen alone.
+- **Smooth video** (Settings → Tools, each off by default): **60 fps edited copy**, so zooms,
+  pans and the cursor glide even when recording at 30; **Smooth cursor**, where the pointer is
+  left out of the recording and drawn back into the edited copy from where it really went,
+  about 120 times a second (Windows 10 2004 or newer).
+- Settings → Recording, each off by default: **Tuned for screens** (H.264 High profile, more
+  bits for busy moments, the encoder's best quality; the usual settings come back if the encoder
+  refuses them) and **Convert on the graphics card** (the picture is prepared by the graphics
+  card instead of the processor; Rekko goes back to the processor if the card can't).
+- Warnings when settings get in each other's way, each with a fix: 60 fps copy of a 60 fps,
+  15 fps or 4K/2K recording, the smooth cursor without the mouse (and that the recording itself
+  then has no pointer), full-size recording at 60 fps or on the processor, strong zooms without
+  Sharper zoom, a smart zoom or dead time with nothing turned on, dead time without the
+  microphone, Tuned for screens with WMV, and scaling on the graphics card.
+
 ## [0.24.1] - 2026-12-19
 
 Download `Rekko_0.24.1_x64_Setup.exe` (installer) or `Rekko_0.24.1_x64_portable.zip` (unzip and

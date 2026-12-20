@@ -436,8 +436,16 @@ impl<'a, P: Pieces> AudioOut<'a, P> {
         while self.pos < until {
             let p = self.pos;
             let i = keeps.partition_point(|k| k.out_start * PER_MS <= p);
-            let keep = i.checked_sub(1).map(|i| &keeps[i]).filter(|k| p < (k.out_start + k.len()) * PER_MS);
+            let keep = i.checked_sub(1).map(|i| &keeps[i]).filter(|k| p < (k.out_start + k.out_len()) * PER_MS);
             match keep {
+                Some(k) if k.sped_up() => {
+                    // A wait played faster: no sound (a sped-up voice or
+                    // keyboard would only be noise).
+                    let a = k.out_start * PER_MS;
+                    let n = (a + k.out_len() * PER_MS).min(until) - p;
+                    out.resize(out.len() + n as usize * CH * 2, 0);
+                    self.pos += n;
+                }
                 Some(k) => {
                     let a = k.out_start * PER_MS;
                     let n = (a + k.len() * PER_MS).min(until) - p;

@@ -3180,3 +3180,9 @@ html[data-keyboard] .source:has(select:focus) {
   text-transform: none;
   letter-spacing: 0;
 }
+/* Switches that belong to the one above them (the smart zoom's rules, dead time). */
+.subrows {
+  margin: 0 0 6px 14px;
+  padding-left: 12px;
+  border-left: 2px solid var(--line);
+}

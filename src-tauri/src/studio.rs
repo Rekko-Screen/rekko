@@ -135,6 +135,42 @@ pub struct Plan {
     pub inserts: Vec<Insert>,
     /// Volume, parts made louder or silent, one side, voice clean-up.
     pub sound: Sound,
+    /// The edited copy made right after a recording: its own height and
+    /// frame rate, and a higher bitrate (None keeps the recording's).
+    pub finish: Option<Finish>,
+}
+
+/// Size, frame rate and quality of the copy made right after a recording.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Finish {
+    /// Made at most this high (0 keeps the recording's height). The
+    /// recording itself may be bigger, for sharper zooms.
+    pub height: u32,
+    /// Made at this frame rate (0 keeps the recording's), like 60 so the
+    /// zoom and the cursor glide.
+    pub fps: u32,
+    /// A higher bitrate, so editing loses no sharpness.
+    pub boost: bool,
+}
+
+impl Finish {
+    /// `out` (the recording's own size) changed as asked.
+    pub fn apply(&self, mut out: OutSize) -> OutSize {
+        let (w, h) = (out.width, out.height);
+        if self.height >= 2 && h > self.height {
+            out.height = even(self.height);
+            out.width = even(((w as u64 * self.height as u64) / h as u64) as u32).max(2);
+        }
+        let fps = if self.fps > 0 { self.fps.clamp(1, 120).max(out.fps) } else { out.fps };
+        // The bitrate follows the size and the frame rate.
+        let area = (out.width as f64 * out.height as f64) / (w.max(1) as f64 * h.max(1) as f64);
+        let rate = (fps as f64 / out.fps.max(1) as f64).powf(0.585);
+        let boost = if self.boost { 1.3 } else { 1.0 };
+        out.bitrate = ((out.bitrate as f64 * area * rate * boost) as u32).clamp(1_000_000, 80_000_000);
+        out.fps = fps;
+        out
+    }
 }
 
 /// What an insert on the video track is.
@@ -542,6 +578,19 @@ mod tests {
         let plan = Plan { trim_start_ms: 2_000, trim_end_ms: 50_000, removed: vec![(10_000, 10_400), (10_600, 11_000), (30_000, 30_500)], ..Default::default() };
         let cuts = plan.cuts(60_000);
         assert_eq!(cuts, vec![(0, 2_000), (9_960, 11_040), (29_960, 30_540), (50_000, 60_000)]);
+    }
+
+    #[test]
+    fn the_copy_after_recording_takes_its_own_size_and_rate() {
+        let out = out_size(Export::Original, 3840, 2160, 30, 20_000_000);
+        let f = Finish { height: 1080, fps: 60, boost: true }.apply(out);
+        assert_eq!((f.width, f.height, f.fps), (1920, 1080, 60));
+        // A quarter of the pixels, twice the frames, 30 % more.
+        assert!(f.bitrate > 20_000_000 / 4 && f.bitrate < 20_000_000 / 2, "{}", f.bitrate);
+        // Never bigger or slower than the recording.
+        let same = Finish { height: 4000, fps: 15, boost: false }.apply(out);
+        assert_eq!((same.width, same.height, same.fps, same.bitrate), (3840, 2160, 30, 20_000_000));
+        assert_eq!(Finish::default().apply(out), out);
     }
 
     #[test]

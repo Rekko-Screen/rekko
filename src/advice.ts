@@ -1,4 +1,4 @@
-import { type Prefs, editsAfterRecording } from "./model.ts";
+import { type Prefs, cutsDeadTime, editsAfterRecording, fullSizeZoom, resolutionLabel } from "./model.ts";
 
 /** A warning about settings that get in each other's way, with a way out. */
 export type Advice = {
@@ -48,6 +48,148 @@ const RULES: Rule[] = [
       title: `${sizeName(p)} at 60 fps on the processor may stutter`,
       body: `The encoder is set to the processor (CPU). ${sizeName(p)} at 60 fps asks a lot of it, and the video can skip frames. The graphics card (Auto) or 30 fps keeps it smooth.`,
       fix: { label: "Use Auto", changes: { encoder: "auto" } },
+      keep: "Keep it",
+    }),
+  },
+  {
+    id: "smooth60-already",
+    when: (p) => p.smooth60 && p.fps >= 60,
+    advice: () => ({
+      title: "Your recordings are already 60 fps",
+      body: "Recording at 60 fps already makes the edited copy 60 fps, so 60 fps edited copy changes nothing now. Turn it back on if you go back to 30 fps.",
+      fix: { label: "Turn it off", changes: { smooth60: false } },
+      keep: "Leave it on",
+    }),
+  },
+  {
+    id: "smooth60-low-fps",
+    when: (p) => p.smooth60 && p.fps <= 15,
+    advice: () => ({
+      title: "A 15 fps recording stays jerky at 60 fps",
+      body: "The edited copy shows each of the 15 recorded pictures four times: the zoom and the cursor glide, but the screen itself still moves in steps. Recording at 30 fps looks smoother.",
+      fix: { label: "Record at 30 fps", changes: { fps: 30 } },
+      keep: "Keep 15 fps",
+    }),
+  },
+  {
+    id: "smooth60-heavy",
+    when: (p) => p.smooth60 && big(p),
+    advice: (p) => ({
+      title: `A 60 fps copy of ${sizeName(p)} takes a long time`,
+      body: `The edited copy of a ${sizeName(p)} recording at 60 frames a second can take several times as long as the recording to make, and the file is large.`,
+      fix: { label: "Turn off 60 fps", changes: { smooth60: false } },
+      keep: "Keep it",
+    }),
+  },
+  {
+    id: "smooth-cursor-no-mouse",
+    when: (p) => p.smoothCursor && !p.cursor,
+    advice: () => ({
+      title: "The smooth cursor needs the mouse",
+      body: "Mouse pointer is off in Recording, so there is no pointer to draw back into the edited copy.",
+      fix: { label: "Record the mouse", changes: { cursor: true } },
+      keep: "Leave it",
+    }),
+  },
+  {
+    id: "smooth-cursor-recording",
+    when: (p) => p.smoothCursor && p.cursor,
+    advice: () => ({
+      title: "The recording itself won't show the mouse",
+      body: "With the smooth cursor, the pointer is left out of the recording and drawn back only into the edited copy (\u201c- Edited\u201d). Keep the edited copy, and don't stop its editing, or the video has no pointer.",
+      fix: { label: "Turn it off", changes: { smoothCursor: false } },
+      keep: "Keep it",
+    }),
+  },
+  {
+    id: "full-size-changes-recording",
+    when: (p) => fullSizeZoom(p),
+    advice: (p) => ({
+      title: "Recordings will be at full size",
+      body: `With Record at full size, the recording is made at your screen's own size and only the edited copy is ${resolutionLabel(p.resolution)}. The recording file is bigger and editing takes longer.`,
+      fix: { label: "Turn it off", changes: { zoomFullSize: false } },
+      keep: "Keep it",
+    }),
+  },
+  {
+    id: "full-size-heavy",
+    when: (p) => fullSizeZoom(p) && (p.fps >= 60 || p.encoder === "cpu"),
+    advice: (p) => ({
+      title: p.fps >= 60 ? "Full size at 60 fps may stutter" : "Full size on the processor may stutter",
+      body: p.fps >= 60
+        ? "A 2K or 4K screen recorded at its own size and 60 fps asks a lot of most PCs, and the video can skip frames. 30 fps keeps it smooth."
+        : "The encoder is set to the processor (CPU). A 2K or 4K screen at its own size asks a lot of it. The graphics card (Auto) keeps it smooth.",
+      fix: p.fps >= 60 ? { label: "Record at 30 fps", changes: { fps: 30 } } : { label: "Use Auto", changes: { encoder: "auto" } },
+      keep: "Keep it",
+    }),
+  },
+  {
+    id: "full-size-no-zoom",
+    when: (p) => p.zoomFullSize && !p.smartZoom && p.mode === "screen",
+    advice: () => ({
+      title: "Record at full size works with Smart zoom",
+      body: "Smart zoom is off, so recordings keep the resolution you chose.",
+      fix: { label: "Turn on Smart zoom", changes: { smartZoom: true } },
+      keep: "Leave it",
+    }),
+  },
+  {
+    id: "strong-zoom-soft",
+    when: (p) => p.smartZoom && !p.zoomSharp && p.smartZoomLevel >= 2.5,
+    advice: () => ({
+      title: "Strong zooms look soft without Sharper zoom",
+      body: "At 2.5× and more, small text gets blurry when it is enlarged. Sharper zoom keeps it crisp.",
+      fix: { label: "Turn on Sharper zoom", changes: { zoomSharp: true } },
+      keep: "Leave it",
+    }),
+  },
+  {
+    id: "zoom-nothing-followed",
+    when: (p) => p.smartZoom && !p.zoomTyping && !p.zoomClicks && !p.zoomOutput && !p.zoomHover,
+    advice: () => ({
+      title: "Smart zoom has nothing to follow",
+      body: "Typing, Command output, Clicks in one place and Pointing with the mouse are all off, so the video never zooms.",
+      fix: { label: "Follow typing", changes: { zoomTyping: true } },
+      keep: "Leave it",
+    }),
+  },
+  {
+    id: "dead-time-nothing",
+    when: (p) => p.cutDeadTime && !p.cutPauses && !p.speedUpWaits,
+    advice: () => ({
+      title: "Cut dead time has nothing to do",
+      body: "Silent pauses and Speed up waits are both off, so nothing is cut.",
+      fix: { label: "Cut silent pauses", changes: { cutPauses: true } },
+      keep: "Leave it",
+    }),
+  },
+  {
+    id: "dead-time-no-mic",
+    when: (p) => cutsDeadTime(p) && !p.mic && p.mode === "screen",
+    advice: () => ({
+      title: "Without the microphone, dead time comes from the screen alone",
+      body: "Rekko can't hear when you speak, so every still moment of 1.5 s or more is cut and every wait is sped up, even where you would be talking.",
+      fix: { label: "Turn on the microphone", changes: { mic: true } },
+      keep: "Keep it this way",
+    }),
+  },
+  {
+    id: "screen-tuned-format",
+    when: (p) => p.screenTuned && p.videoFormat === "wmv",
+    advice: () => ({
+      title: "Tuned for screens works with MP4 only",
+      body: "The WMV format uses another encoder, so its videos are made as before.",
+      fix: { label: "Record in MP4", changes: { videoFormat: "mp4" } },
+      keep: "Keep WMV",
+    }),
+  },
+  {
+    id: "gpu-convert-scaled",
+    when: (p) => p.gpuConvert && p.resolution !== "original" && !fullSizeZoom(p),
+    advice: (p) => ({
+      title: "Text can look a little softer when the card scales it",
+      body: `The graphics card makes the picture ${resolutionLabel(p.resolution)} with its own filter, which keeps less of very small text than the processor's. At Original size nothing is scaled.`,
+      fix: { label: "Record at Original size", changes: { resolution: "original" } },
       keep: "Keep it",
     }),
   },

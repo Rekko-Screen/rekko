@@ -177,6 +177,128 @@ pub fn silence_cuts(env: &[f32], activity: &[u64], duration_ms: u64) -> Vec<(u64
     spaced(cuts)
 }
 
+/// What "Cut dead time" does after a recording.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, serde::Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct DeadTime {
+    /// Cut pauses where nobody speaks and nothing happens.
+    pub pauses: bool,
+    /// Play faster the waits where nobody speaks but the screen moves (an
+    /// install, a build, a page loading).
+    pub waits: bool,
+    /// How much faster (2 to 8; 4 when 0).
+    pub speed: u32,
+}
+
+impl DeadTime {
+    pub fn is_on(&self) -> bool {
+        self.pauses || self.waits
+    }
+    pub fn factor(&self) -> u32 {
+        if self.speed == 0 {
+            4
+        } else {
+            self.speed.clamp(2, 8)
+        }
+    }
+}
+
+/// A wait shorter than this plays as recorded.
+pub const WAIT_MIN_MS: u64 = 3000;
+/// The screen counts as moving this long around each change.
+const BUSY_AROUND_MS: u64 = 400;
+/// Changes this close together are one moving stretch.
+const BUSY_JOIN_MS: u64 = 1200;
+/// Without a voice track, only a still screen this long is cut.
+const STILL_MIN_MS: u64 = SILENCE_MIN_MS;
+/// With a voice track, a still part of a pause must be this long to cut.
+const STILL_PART_MIN_MS: u64 = 800;
+/// A sped-up wait keeps this much at each end at normal speed.
+const WAIT_EDGE_MS: u64 = 300;
+
+/// When the voice is heard: (from, to) in ms, the loud stretches between
+/// pauses of 300 ms or more.
+pub fn voice_spans(env: &[f32]) -> Vec<(u64, u64)> {
+    if env.is_empty() {
+        return Vec::new();
+    }
+    let end = env.len() as u64 * STEP_MS;
+    subtract((0, end), &quiet_runs(env, quiet_threshold(env), 300))
+}
+
+/// Dead time to remove from a recording: the parts to cut and the parts to
+/// play `opts.factor()` times faster, in recording ms.
+///
+/// A pause is where the voice is quiet for `SILENCE_MIN_MS` or more (the
+/// whole recording when `env` is empty: no voice track). Nothing within
+/// `ACTIVITY_GUARD_MS` of a click, a key or the mouse moving (`inputs`) is
+/// touched. When the screen was watched (`screen`), a pause is cut only
+/// where the screen is still too, and where it keeps moving (output
+/// printing, a page loading) it is sped up instead. Without the screen,
+/// pauses are cut as before and none is sped up; without a voice track
+/// either, nothing is cut.
+pub fn dead_time(env: &[f32], inputs: &[u64], screen: Option<&[crate::screen_watch::Change]>, duration_ms: u64, opts: DeadTime) -> (Vec<(u64, u64)>, Vec<(u64, u64)>) {
+    let (mut cuts, mut waits) = (Vec::new(), Vec::new());
+    if !opts.is_on() || duration_ms == 0 || (env.is_empty() && screen.is_none()) {
+        return (cuts, waits);
+    }
+    let quiet = if env.is_empty() { vec![(0, duration_ms)] } else { quiet_runs(env, quiet_threshold(env), SILENCE_MIN_MS) };
+    let guards = merge(inputs.iter().map(|t| (t.saturating_sub(ACTIVITY_GUARD_MS), t + ACTIVITY_GUARD_MS)).collect());
+    let busy: Vec<(u64, u64)> = match screen {
+        Some(changes) => {
+            let times = crate::screen_watch::busy_times(changes);
+            let mut spans: Vec<(u64, u64)> = Vec::new();
+            for t in times {
+                let (a, b) = (t.saturating_sub(BUSY_AROUND_MS), t + BUSY_AROUND_MS);
+                match spans.last_mut() {
+                    Some(last) if a <= last.1 + BUSY_JOIN_MS => last.1 = last.1.max(b),
+                    _ => spans.push((a, b)),
+                }
+            }
+            spans
+        }
+        None => Vec::new(),
+    };
+    let still_min = if env.is_empty() { STILL_MIN_MS } else { STILL_PART_MIN_MS };
+    for (a, b) in quiet {
+        let b = b.min(duration_ms);
+        let a = if a == 0 { 0 } else { a + SILENCE_PAD_MS };
+        let b = if b >= duration_ms { duration_ms } else { b.saturating_sub(SILENCE_PAD_MS) };
+        if b <= a {
+            continue;
+        }
+        for piece in subtract((a, b), &guards) {
+            if screen.is_none() {
+                if opts.pauses && piece.1 - piece.0 >= MIN_CUT_MS {
+                    cuts.push(piece);
+                }
+                continue;
+            }
+            // Still parts are cut, moving parts sped up.
+            if opts.pauses {
+                let padded: Vec<(u64, u64)> = busy.iter().map(|&(x, y)| (x.saturating_sub(SILENCE_PAD_MS), y + SILENCE_PAD_MS)).collect();
+                for still in subtract(piece, &merge(padded)) {
+                    let edge = still.0 == 0 || still.1 >= duration_ms;
+                    if still.1 - still.0 >= still_min || (edge && still.1 - still.0 >= MIN_CUT_MS) {
+                        cuts.push(still);
+                    }
+                }
+            }
+            if opts.waits {
+                for &(x, y) in &busy {
+                    let (x, y) = (x.max(piece.0) + WAIT_EDGE_MS, y.min(piece.1).saturating_sub(WAIT_EDGE_MS));
+                    if y > x && y - x >= WAIT_MIN_MS {
+                        waits.push((x, y));
+                    }
+                }
+            }
+        }
+    }
+    let cuts = spaced(merge(cuts));
+    let waits = merge(waits).into_iter().filter(|w| !cuts.iter().any(|c| c.0 < w.1 && c.1 > w.0)).collect();
+    (cuts, waits)
+}
+
 /// Leaves out cuts that would follow the previous one too closely (less than
 /// `MIN_KEEP_MS` of recording between them). `cuts` are sorted.
 fn spaced(cuts: Vec<(u64, u64)>) -> Vec<(u64, u64)> {
@@ -269,11 +391,22 @@ pub struct Keep {
     pub src_start: u64,
     pub src_end: u64,
     pub out_start: u64,
+    /// 1 as recorded; 4 plays it four times faster (a wait sped up).
+    pub speed: u32,
 }
 
 impl Keep {
+    /// Length in the recording.
     pub fn len(&self) -> u64 {
         self.src_end - self.src_start
+    }
+    /// Length in the video.
+    pub fn out_len(&self) -> u64 {
+        (self.len() / self.speed.max(1) as u64).max(1)
+    }
+    /// Played faster than recorded.
+    pub fn sped_up(&self) -> bool {
+        self.speed > 1
     }
     #[allow(dead_code)] // pairs with len()
     pub fn is_empty(&self) -> bool {
@@ -326,12 +459,37 @@ pub struct Timeline {
 
 impl Timeline {
     pub fn new(source_ms: u64, cuts: &[(u64, u64)], intro_ms: u64, outro_ms: u64) -> Self {
+        Self::with_speeds(source_ms, cuts, &[], intro_ms, outro_ms)
+    }
+
+    /// Like `new`, with parts played faster: (from, to, speed) in recording
+    /// time. A part also cut stays cut.
+    pub fn with_speeds(source_ms: u64, cuts: &[(u64, u64)], speeds: &[(u64, u64, u32)], intro_ms: u64, outro_ms: u64) -> Self {
         let cuts = merge(cuts.iter().map(|&(a, b)| (a.min(source_ms), b.min(source_ms))).collect());
+        let mut fast: Vec<(u64, u64, u32)> =
+            speeds.iter().filter(|s| s.2 > 1 && s.1 > s.0).map(|&(a, b, k)| (a.min(source_ms), b.min(source_ms), k.min(16))).collect();
+        fast.sort();
         let mut keeps = Vec::new();
         let mut out = intro_ms;
+        let mut push = |a: u64, b: u64, speed: u32, keeps: &mut Vec<Keep>| {
+            if b > a {
+                let k = Keep { src_start: a, src_end: b, out_start: out, speed };
+                out += k.out_len();
+                keeps.push(k);
+            }
+        };
         for (a, b) in subtract((0, source_ms), &cuts) {
-            keeps.push(Keep { src_start: a, src_end: b, out_start: out });
-            out += b - a;
+            let mut at = a;
+            for &(fa, fb, k) in fast.iter().filter(|f| f.1 > a && f.0 < b) {
+                let (fa, fb) = (fa.max(at), fb.min(b));
+                if fb <= fa {
+                    continue;
+                }
+                push(at, fa, 1, &mut keeps);
+                push(fa, fb, k, &mut keeps);
+                at = fb;
+            }
+            push(at, b, 1, &mut keeps);
         }
         Timeline { keeps, intro_ms, outro_ms, source_ms, hold_ms: 0, dim_from: None }
     }
@@ -363,6 +521,11 @@ impl Timeline {
 
     /// Length of the recording part of the video.
     pub fn kept_ms(&self) -> u64 {
+        self.keeps.iter().map(Keep::out_len).sum()
+    }
+
+    /// How much of the recording is kept (sped-up parts at their recorded length).
+    pub fn kept_source_ms(&self) -> u64 {
         self.keeps.iter().map(Keep::len).sum()
     }
 
@@ -374,7 +537,7 @@ impl Timeline {
     /// True if nothing is cut and there is no intro or outro.
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn is_identity(&self) -> bool {
-        self.intro_ms == 0 && self.outro_ms == 0 && self.hold_ms == 0 && self.kept_ms() == self.source_ms
+        self.intro_ms == 0 && self.outro_ms == 0 && self.hold_ms == 0 && self.kept_ms() == self.source_ms && !self.keeps.iter().any(Keep::sped_up)
     }
 
     /// What the video shows at `out` ms.
@@ -393,7 +556,8 @@ impl Timeline {
         }
         let i = self.keeps.partition_point(|k| (k.out_start as f64) <= out).saturating_sub(1);
         let k = self.keeps[i];
-        At::Source(k.src_start as f64 + (out - k.out_start as f64).min(k.len() as f64))
+        let into = (out - k.out_start as f64).min(k.out_len() as f64) * k.speed.max(1) as f64;
+        At::Source(k.src_start as f64 + into.min(k.len() as f64))
     }
 
     /// Where recording time `src` lands in the video, or None if it was cut.
@@ -401,7 +565,7 @@ impl Timeline {
         let i = self.keeps.partition_point(|k| k.src_start <= src).checked_sub(1)?;
         let k = self.keeps[i];
         (src < k.src_end || (src == k.src_end && i + 1 == self.keeps.len()))
-            .then(|| k.out_start + (src - k.src_start))
+            .then(|| k.out_start + ((src - k.src_start) / k.speed.max(1) as u64).min(k.out_len()))
     }
 
     /// How long ago (ms) the video passed a cut, at `out` ms: None in the
@@ -1013,4 +1177,98 @@ mod tests {
         let cues = vec![Cue { start: 1500, end: 3_723_004, lines: vec!["a".into(), "b".into()], words: vec![] }];
         assert_eq!(srt(&cues), "1\n00:00:01,500 --> 01:02:03,004\na\nb\n\n");
     }
+
+    fn moving(from: u64, to: u64) -> Vec<crate::screen_watch::Change> {
+        (from..to)
+            .step_by(200)
+            .map(|t| crate::screen_watch::Change { t, x0: 0.1, y0: 0.4, x1: 0.6, y1: 0.8, area: 0.05, kind: crate::screen_watch::Kind::Change })
+            .collect()
+    }
+
+    const ON: DeadTime = DeadTime { pauses: true, waits: true, speed: 4 };
+
+    #[test]
+    fn dead_time_cuts_still_pauses_and_speeds_up_waits() {
+        // Speech, 12 s without a word, speech. The screen moves from 4 s to 10 s.
+        let e = env(&[(-20.0, 2000), (-70.0, 12_000), (-20.0, 3000)]);
+        let screen = moving(4000, 10_000);
+        let (cuts, waits) = dead_time(&e, &[], Some(&screen), 17_000, ON);
+        // Still from 2 s to about 3.6 s and from about 10.4 s to 14 s: cut.
+        assert!(cuts.iter().any(|c| c.0 >= 2000 && c.1 <= 4000), "{cuts:?}");
+        assert!(cuts.iter().any(|c| c.0 >= 10_000 && c.1 <= 14_000), "{cuts:?}");
+        // Nothing cut while the screen moves.
+        assert!(cuts.iter().all(|c| c.1 <= 3700 || c.0 >= 10_300), "{cuts:?}");
+        assert_eq!(waits.len(), 1, "{waits:?}");
+        assert!(waits[0].0 >= 3600 && waits[0].0 <= 4200 && waits[0].1 >= 9600 && waits[0].1 <= 10_400, "{waits:?}");
+        // Each part can be left out.
+        let (c, w) = dead_time(&e, &[], Some(&screen), 17_000, DeadTime { waits: false, ..ON });
+        assert!(w.is_empty() && !c.is_empty());
+        let (c, w) = dead_time(&e, &[], Some(&screen), 17_000, DeadTime { pauses: false, ..ON });
+        assert!(c.is_empty() && w.len() == 1);
+        assert_eq!(dead_time(&e, &[], Some(&screen), 17_000, DeadTime::default()), (vec![], vec![]));
+    }
+
+    #[test]
+    fn dead_time_leaves_activity_and_speech_alone() {
+        let e = env(&[(-20.0, 2000), (-70.0, 8000), (-20.0, 3000)]);
+        // A click in the middle of the pause, and a still screen.
+        let (cuts, waits) = dead_time(&e, &[6000], Some(&[]), 13_000, ON);
+        assert!(waits.is_empty());
+        assert!(cuts.iter().all(|c| c.1 <= 5000 || c.0 >= 7000), "{cuts:?}");
+        assert!(cuts.iter().all(|c| c.0 >= 2000 && c.1 <= 10_000), "{cuts:?}");
+        // A short wait plays as it was.
+        let (_, waits) = dead_time(&e, &[], Some(&moving(4000, 5500)), 13_000, ON);
+        assert!(waits.is_empty(), "{waits:?}");
+    }
+
+    #[test]
+    fn without_a_voice_track_only_a_still_screen_is_cut() {
+        // No microphone: the screen moves 0-3 s, is still 3-9 s, moves 9-20 s.
+        let mut screen = moving(0, 3000);
+        screen.extend(moving(9000, 20_000));
+        let (cuts, waits) = dead_time(&[], &[], Some(&screen), 20_000, ON);
+        assert_eq!(cuts.len(), 1, "{cuts:?}");
+        assert!(cuts[0].0 >= 3000 && cuts[0].1 <= 9000, "{cuts:?}");
+        assert!(!waits.is_empty());
+        // Neither voice nor screen: nothing to go by.
+        assert_eq!(dead_time(&[], &[], None, 20_000, ON), (vec![], vec![]));
+        // Old recordings (no screen): pauses cut like before, no speed-up.
+        let e = env(&[(-20.0, 2000), (-70.0, 5000), (-20.0, 3000)]);
+        let (cuts, waits) = dead_time(&e, &[], None, 10_000, ON);
+        assert_eq!(cuts, silence_cuts(&e, &[], 10_000));
+        assert!(waits.is_empty());
+    }
+
+    #[test]
+    fn sped_up_parts_are_shorter_in_the_video() {
+        let t = Timeline::with_speeds(20_000, &[(1000, 2000)], &[(5000, 13_000, 4)], 0, 0);
+        // 1 s cut, 8 s played in 2 s: 13 s of video.
+        assert_eq!(t.kept_ms(), 13_000);
+        assert_eq!(t.kept_source_ms(), 19_000);
+        assert_eq!(t.output_ms(), 13_000);
+        assert!(!t.is_identity());
+        // 5 s in the recording is 4 s into the video; 9 s is 1 s later.
+        assert_eq!(t.to_output(5000), Some(4000));
+        assert_eq!(t.to_output(9000), Some(5000));
+        assert_eq!(t.to_output(13_000), Some(6000));
+        assert_eq!(t.at(5000.0), At::Source(9000.0));
+        assert_eq!(t.at(6500.0), At::Source(13_500.0));
+        assert_eq!(t.to_output(1500), None);
+        // Words go through the same way.
+        assert_eq!(t.words_to_output(&[(14_000, 14_500, "hi".into())]), vec![(7000, 7500, "hi".into())]);
+        // A speed of 1 changes nothing.
+        let plain = Timeline::with_speeds(10_000, &[], &[(1000, 2000, 1)], 0, 0);
+        assert!(plain.is_identity());
+        // A sped-up part that is also cut stays cut.
+        let both = Timeline::with_speeds(10_000, &[(2000, 6000)], &[(1000, 8000, 2)], 0, 0);
+        assert_eq!(both.kept_ms(), 1000 + 500 + 1000 + 2000);
+    }
+
+    #[test]
+    fn voice_spans_are_the_loud_parts() {
+        let e = env(&[(-70.0, 1000), (-20.0, 2000), (-70.0, 1000), (-20.0, 1000)]);
+        assert_eq!(voice_spans(&e), vec![(1000, 3000), (4000, 5000)]);
+        assert!(voice_spans(&[]).is_empty());
+    }
+
 }

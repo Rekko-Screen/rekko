@@ -265,6 +265,45 @@ impl<'a> Canvas<'a> {
         let crows = Taps::new(crop.1 / 2.0, crop.3 / 2.0, sh / 2, dh / 2, vh / 2, false);
         scale_plane(suv, sw, 2, &ctab, &crows, &mut uvp[dy / 2 * fw..(dy + vh) / 2 * fw], fw, dx);
     }
+
+    /// Like `draw_frame`, but a part shown bigger than it was is enlarged
+    /// with a sharper filter and made a little crisper, so text stays
+    /// readable in a zoom. Shrinking works as in `draw_frame`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_frame_sharp(
+        &mut self,
+        src: &[u8],
+        sw: usize,
+        sh: usize,
+        crop: (f32, f32, f32, f32),
+        dx: usize,
+        dy: usize,
+        dw: usize,
+        dh: usize,
+        mirror: bool,
+    ) {
+        let enlarge = dw as f32 / crop.2.max(1e-3);
+        if enlarge < 1.05 || sw < 4 || sh < 4 || src.len() < sw * sh * 3 / 2 || dw < 2 || dh < 2 {
+            return self.draw_frame(src, sw, sh, crop, dx, dy, dw, dh, mirror);
+        }
+        let (dx, dy) = (dx & !1, dy & !1);
+        if dx >= self.w || dy >= self.h {
+            return;
+        }
+        let vw = (dw & !1).min(self.w - dx);
+        let vh = (dh & !1).min(self.h - dy);
+        let fw = self.w;
+        let (yp, uvp) = self.data[..self.w * self.h * 3 / 2].split_at_mut(self.w * self.h);
+        let (sy, suv) = src[..sw * sh * 3 / 2].split_at(sw * sh);
+        let cols = cubic_taps(crop.0, crop.2, sw, dw, vw, mirror);
+        let rows = cubic_taps(crop.1, crop.3, sh, dh, vh, false);
+        // Crisper the more it is enlarged, never harsh.
+        let amount = ((enlarge - 1.0) * 0.35).clamp(0.0, 0.55);
+        scale_luma_sharp(sy, sw, &cols, &rows, &mut yp[dy * fw..(dy + vh) * fw], fw, dx, amount);
+        let ctab = Taps::new(crop.0 / 2.0, crop.2 / 2.0, sw / 2, dw / 2, vw / 2, mirror);
+        let crows = Taps::new(crop.1 / 2.0, crop.3 / 2.0, sh / 2, dh / 2, vh / 2, false);
+        scale_plane(suv, sw, 2, &ctab, &crows, &mut uvp[dy / 2 * fw..(dy + vh) / 2 * fw], fw, dx);
+    }
 }
 
 /// Bilinear sample positions along one axis: for output index `o`, the two
@@ -293,6 +332,90 @@ impl Taps {
             t.f.push(f);
         }
         t
+    }
+}
+
+/// Catmull-Rom weights for a sample `t` (0 to 1) past the second of four
+/// pixels: sharp edges without the ringing of stronger filters.
+fn catmull_rom(t: f32) -> [f32; 4] {
+    let (t2, t3) = (t * t, t * t * t);
+    [
+        0.5 * (-t3 + 2.0 * t2 - t),
+        0.5 * (3.0 * t3 - 5.0 * t2 + 2.0),
+        0.5 * (-3.0 * t3 + 4.0 * t2 + t),
+        0.5 * (t3 - t2),
+    ]
+}
+
+/// The four source pixels and their weights for each output pixel.
+fn cubic_taps(start: f32, len: f32, src_len: usize, n: usize, visible: usize, mirror: bool) -> Vec<([u32; 4], [f32; 4])> {
+    let last = src_len.saturating_sub(1) as i64;
+    let step = len / n.max(1) as f32;
+    (0..visible)
+        .map(|o| {
+            let k = if mirror { n - 1 - o } else { o };
+            let s = (start + (k as f32 + 0.5) * step - 0.5).clamp(0.0, last as f32);
+            let i = s.floor() as i64;
+            let idx = [i - 1, i, i + 1, i + 2].map(|v| v.clamp(0, last) as u32);
+            (idx, catmull_rom(s - i as f32))
+        })
+        .collect()
+}
+
+/// Luma of `src` (`sw` wide) scaled up with Catmull-Rom, then made a
+/// little crisper (`amount` of unsharp masking), into `dst` rows (`dp` apart)
+/// from column `dx`.
+#[allow(clippy::too_many_arguments)]
+fn scale_luma_sharp(src: &[u8], sw: usize, cols: &[([u32; 4], [f32; 4])], rows: &[([u32; 4], [f32; 4])], dst: &mut [u8], dp: usize, dx: usize, amount: f32) {
+    let (vw, vh) = (cols.len(), rows.len());
+    if vw == 0 || vh == 0 {
+        return;
+    }
+    let r0 = rows.iter().map(|r| r.0[0]).min().unwrap_or(0) as usize;
+    let r1 = rows.iter().map(|r| r.0[3]).max().unwrap_or(0) as usize;
+    // Rows across, once each.
+    let mut across = vec![0f32; (r1 - r0 + 1) * vw];
+    for (ry, line) in across.chunks_exact_mut(vw).enumerate() {
+        let row = &src[(r0 + ry) * sw..(r0 + ry + 1) * sw];
+        for (o, (idx, wt)) in cols.iter().enumerate() {
+            line[o] = row[idx[0] as usize] as f32 * wt[0]
+                + row[idx[1] as usize] as f32 * wt[1]
+                + row[idx[2] as usize] as f32 * wt[2]
+                + row[idx[3] as usize] as f32 * wt[3];
+        }
+    }
+    // Then down.
+    let mut out = vec![0u8; vw * vh];
+    for (y, (idx, wt)) in rows.iter().enumerate() {
+        let lines = idx.map(|i| &across[(i as usize - r0) * vw..(i as usize - r0 + 1) * vw]);
+        for x in 0..vw {
+            let v = lines[0][x] * wt[0] + lines[1][x] * wt[1] + lines[2][x] * wt[2] + lines[3][x] * wt[3];
+            out[y * vw + x] = v.round().clamp(0.0, 255.0) as u8;
+        }
+    }
+    // Unsharp mask on a 3 × 3 average.
+    let amount = amount.clamp(0.0, 1.0);
+    for y in 0..vh {
+        let line = &mut dst[y * dp + dx..y * dp + dx + vw];
+        if amount <= 0.0 || y == 0 || y + 1 == vh {
+            line.copy_from_slice(&out[y * vw..(y + 1) * vw]);
+            continue;
+        }
+        for x in 0..vw {
+            let v = out[y * vw + x] as f32;
+            if x == 0 || x + 1 == vw {
+                line[x] = v as u8;
+                continue;
+            }
+            let mut sum = 0u32;
+            for yy in y - 1..=y + 1 {
+                for xx in x - 1..=x + 1 {
+                    sum += out[yy * vw + xx] as u32;
+                }
+            }
+            let blur = sum as f32 / 9.0;
+            line[x] = (v + (v - blur) * amount).round().clamp(0.0, 255.0) as u8;
+        }
     }
 }
 
@@ -613,4 +736,34 @@ mod tests {
         assert_eq!(fit_box(1080, 1920, 100, 0, 400, 400), (188, 0, 224, 400));
         assert_eq!(fit_box(0, 10, 4, 4, 10, 10), (4, 4, 0, 0));
     }
+
+    #[test]
+    fn sharp_zoom_keeps_edges_crisper() {
+        // A hard black/white edge in the middle, enlarged 3 times.
+        let (w, h) = (64, 32);
+        let mut src = frame(w, h, BLACK);
+        for y in 0..h {
+            for x in w / 2..w {
+                src[y * w + x] = 235;
+            }
+        }
+        let crop = (24.0, 8.0, 16.0, 16.0);
+        let mut soft = frame(48, 48, BLACK);
+        Canvas::new(&mut soft, 48, 48).unwrap().draw_frame(&src, w, h, crop, 0, 0, 48, 48, false);
+        let mut sharp = frame(48, 48, BLACK);
+        Canvas::new(&mut sharp, 48, 48).unwrap().draw_frame_sharp(&src, w, h, crop, 0, 0, 48, 48, false);
+        // The edge is steeper: a bigger step between neighbours.
+        let step = |f: &[u8]| (1..48).map(|x| f[24 * 48 + x].abs_diff(f[24 * 48 + x - 1])).max().unwrap();
+        assert!(step(&sharp) > step(&soft), "{} {}", step(&sharp), step(&soft));
+        // Flat areas stay flat.
+        assert_eq!(y(&sharp, 48, 2, 24), y(&soft, 48, 2, 24));
+        assert_eq!(y(&sharp, 48, 45, 24), 235);
+        // Not enlarged: the same as draw_frame.
+        let mut a = frame(w, h, BLACK);
+        let mut b = frame(w, h, BLACK);
+        Canvas::new(&mut a, w, h).unwrap().draw_frame(&src, w, h, (0.0, 0.0, w as f32, h as f32), 0, 0, w, h, false);
+        Canvas::new(&mut b, w, h).unwrap().draw_frame_sharp(&src, w, h, (0.0, 0.0, w as f32, h as f32), 0, 0, w, h, false);
+        assert_eq!(a, b);
+    }
+
 }

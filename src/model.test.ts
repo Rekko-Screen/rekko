@@ -452,8 +452,11 @@ test("effects sent with a recording match the backend's fields", () => {
   const body = /pub struct Effects \{([\s\S]*?)\n\}/.exec(rust)?.[1] ?? "";
   const fields = [...body.matchAll(/pub (\w+):/g)].map((x) => x[1].replace(/_(\w)/g, (_, c: string) => c.toUpperCase()));
   assert.ok(fields.length >= 10);
-  // Set by Studio itself from the plan, not by the app.
-  const internal = ["chapters", "redo"];
+  // Set by Studio itself from the plan, not by the app; and the ones only
+  // the copy made after recording sets (recordFinish).
+  const internal = ["chapters", "redo", "smartZoom", "deadTime", "sharpZoom", "smoothCursor", "screenTuned"];
+  const finish = recordFinish(DEFAULT_PREFS);
+  for (const k of internal.slice(2)) assert.ok(finish && k in finish, `recordFinish sets ${k}`);
   assert.deepEqual(Object.keys(effectsOf(DEFAULT_PREFS)).sort(), fields.filter((f) => !internal.includes(f)).sort());
 });
 
@@ -743,7 +746,7 @@ test("smart zoom and cursor highlight from Settings: only those two, after a scr
   assert.equal(fx.autoZoom, true);
   assert.equal(fx.zoomLevel, 1.5);
   assert.equal(fx.cursorHighlight, false);
-  for (const [k, v] of Object.entries(fx)) if (typeof v === "boolean" && k !== "autoZoom") assert.equal(v, false, `${k} stays off`);
+  for (const [k, v] of Object.entries(fx)) if (typeof v === "boolean" && !["autoZoom", "sharpZoom"].includes(k)) assert.equal(v, false, `${k} stays off`);
   const c = recordFinish(prefs({ smartZoom: false, recordCursor: true, cursorStyle: "both", cursorColor: "#30d158", autoZoom: true }));
   assert.ok(c);
   assert.equal(c.cursorHighlight, true);
@@ -758,6 +761,38 @@ test("smart zoom and cursor highlight from Settings: only those two, after a scr
   assert.equal(r.smartZoom, true);
   assert.equal(r.smartZoomLevel, 1.25);
   assert.equal(r.recordCursor, false);
+});
+
+test("0.25: smart zoom rules, dead time and smooth video reach the editing after recording", () => {
+  const d = normalizePrefs({});
+  assert.equal(d.zoomTyping && d.zoomClicks && d.zoomReadScreen && d.zoomOutput && d.zoomHover && d.zoomSharp, true, "the smart zoom's rules start on");
+  assert.equal(d.zoomFullSize || d.cutDeadTime || d.smooth60 || d.smoothCursor || d.screenTuned || d.gpuConvert, false, "the rest starts off");
+  assert.equal(d.waitSpeed, 4);
+  assert.equal(normalizePrefs({ waitSpeed: 5 }).waitSpeed, 4);
+  const fx = recordFinish(prefs({ zoomHover: false, cutDeadTime: true, speedUpWaits: false, waitSpeed: 8, smoothCursor: true, screenTuned: true }));
+  assert.ok(fx);
+  assert.deepEqual(fx.smartZoom, { typing: true, clicks: true, screen: true, output: true, hover: false });
+  assert.deepEqual(fx.deadTime, { pauses: true, waits: false, speed: 8 });
+  assert.equal(fx.sharpZoom, true);
+  assert.equal(fx.smoothCursor, true);
+  assert.equal(fx.screenTuned, true);
+  assert.equal(recordFinish(prefs({ smartZoom: false }))?.deadTime, undefined, "nothing at all when everything is off");
+  assert.ok(recordFinish(prefs({ smartZoom: false, cutDeadTime: true })), "dead time alone makes the copy");
+  assert.ok(recordFinish(prefs({ smartZoom: false, smooth60: true })), "60 fps alone makes the copy");
+  assert.equal(recordFinish(prefs({ smartZoom: false, cutDeadTime: true, cutPauses: false, speedUpWaits: false })), null);
+  // Full size: recorded at Original, the copy at the chosen height.
+  const full = prefs({ zoomFullSize: true, resolution: "1080", smooth60: true, screenTuned: true });
+  assert.equal(recordOptions(full, null, null).resolution, "original");
+  assert.deepEqual(recordFinishPlan(full).finish, { height: 1080, fps: 60, boost: true });
+  assert.equal(recordOptions(prefs({ zoomFullSize: true, smartZoom: false, resolution: "1080" }), null, null).resolution, "1080");
+  assert.equal(recordFinishPlan().finish, null);
+  // What the recorder is asked for.
+  const o = recordOptions(prefs({ smoothCursor: true, gpuConvert: true }), null, null);
+  assert.equal(o.watch_screen, true);
+  assert.equal(o.smooth_cursor, true);
+  assert.equal(o.gpu_convert, true);
+  assert.equal(recordOptions(prefs({ smartZoom: false }), null, null).watch_screen, false, "nothing uses the screen");
+  assert.equal(recordOptions(prefs({ mode: "audio", smoothCursor: true }), null, null).smooth_cursor, false);
 });
 
 test("the zoom circle: empty at the lowest zoom, full at the highest, dragged clockwise from the top", () => {
