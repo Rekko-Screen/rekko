@@ -297,8 +297,9 @@ impl<'a> Canvas<'a> {
         let (sy, suv) = src[..sw * sh * 3 / 2].split_at(sw * sh);
         let cols = cubic_taps(crop.0, crop.2, sw, dw, vw, mirror);
         let rows = cubic_taps(crop.1, crop.3, sh, dh, vh, false);
-        // Crisper the more it is enlarged, never harsh.
-        let amount = ((enlarge - 1.0) * 0.35).clamp(0.0, 0.55);
+        // Crisper the more it is enlarged, never harsh: stronger sharpening
+        // draws light and dark halos around letters.
+        let amount = ((enlarge - 1.0) * 0.25).clamp(0.0, 0.3);
         scale_luma_sharp(sy, sw, &cols, &rows, &mut yp[dy * fw..(dy + vh) * fw], fw, dx, amount);
         let ctab = Taps::new(crop.0 / 2.0, crop.2 / 2.0, sw / 2, dw / 2, vw / 2, mirror);
         let crows = Taps::new(crop.1 / 2.0, crop.3 / 2.0, sh / 2, dh / 2, vh / 2, false);

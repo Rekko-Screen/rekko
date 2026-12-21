@@ -74,6 +74,16 @@ pub fn rgb_to_yuv(m: Matrix, r: u8, g: u8, b: u8) -> [u8; 3] {
 /// `y` / `uv` are the destination planes for `w × rows` pixels starting at
 /// source row `y0`. Pixels outside the source are black. `w`, `rows` and
 /// `y0` must be even.
+///
+/// Colour is kept at half size (NV12), one value for each 2 × 2 block. On
+/// text drawn with ClearType, black letters have orange edges on one side
+/// and blue edges on the other, which the eye blends back to black on the
+/// screen. A plain 2 × 2 average keeps one of the two colours, so letters
+/// in the video get orange, brown or blue patches. Where the colours
+/// around a block disagree like that (see `CohesiveChroma`), the colour is
+/// taken from six columns instead of two, so the two edges cancel out as
+/// they do on the screen. Flat areas and coloured text, whose colours
+/// agree, keep the plain average.
 #[allow(clippy::too_many_arguments)]
 fn bgra_to_nv12_band(
     src: &[u8],
@@ -97,39 +107,92 @@ fn bgra_to_nv12_band(
         }
     };
     const Y_OFF: i32 = (16 << 16) + 32768;
-    const C_OFF: i32 = (128 << 18) + (1 << 17);
     let luma = |p: [i32; 3]| -> u8 { ((c.yr * p[0] + c.yg * p[1] + c.yb * p[2] + Y_OFF) >> 16) as u8 };
+    // Colour of each column of the row pair (two pixels, 16.16 fixed
+    // point, without the 128 offset).
+    let mut cu = vec![0i32; w];
+    let mut cv = vec![0i32; w];
 
     for r in (0..rows).step_by(2) {
         let sy = y0 + r;
         let (row0, row1) = y[r * w..(r + 2) * w].split_at_mut(w);
         let uv_row = &mut uv[(r / 2) * w..(r / 2 + 1) * w];
         let fast_rows = sy + 1 < src_h;
-        for x in (0..w).step_by(2) {
-            let (a, b, d, e) = if fast_rows && x + 1 < src_w {
+        for x in 0..w {
+            let (a, d) = if fast_rows && x < src_w {
                 let o0 = sy * src_pitch + x * 4;
                 let o1 = o0 + src_pitch;
-                let s0 = &src[o0..o0 + 8];
-                let s1 = &src[o1..o1 + 8];
                 (
-                    [s0[2] as i32, s0[1] as i32, s0[0] as i32],
-                    [s0[6] as i32, s0[5] as i32, s0[4] as i32],
-                    [s1[2] as i32, s1[1] as i32, s1[0] as i32],
-                    [s1[6] as i32, s1[5] as i32, s1[4] as i32],
+                    [src[o0 + 2] as i32, src[o0 + 1] as i32, src[o0] as i32],
+                    [src[o1 + 2] as i32, src[o1 + 1] as i32, src[o1] as i32],
                 )
             } else {
-                (px(x, sy), px(x + 1, sy), px(x, sy + 1), px(x + 1, sy + 1))
+                (px(x, sy), px(x, sy + 1))
             };
             row0[x] = luma(a);
-            row0[x + 1] = luma(b);
             row1[x] = luma(d);
-            row1[x + 1] = luma(e);
-            let sr = a[0] + b[0] + d[0] + e[0];
-            let sg = a[1] + b[1] + d[1] + e[1];
-            let sb = a[2] + b[2] + d[2] + e[2];
-            uv_row[x] = ((c.ur * sr + c.ug * sg + c.ub * sb + C_OFF) >> 18).clamp(16, 240) as u8;
-            uv_row[x + 1] = ((c.vr * sr + c.vg * sg + c.vb * sb + C_OFF) >> 18).clamp(16, 240) as u8;
+            let (sr, sg, sb) = (a[0] + d[0], a[1] + d[1], a[2] + d[2]);
+            cu[x] = c.ur * sr + c.ug * sg + c.ub * sb;
+            cv[x] = c.vr * sr + c.vg * sg + c.vb * sb;
         }
+        let chroma = CohesiveChroma { cu: &cu, cv: &cv };
+        for x in (0..w).step_by(2) {
+            let (u, v) = chroma.at(x);
+            uv_row[x] = u;
+            uv_row[x + 1] = v;
+        }
+    }
+}
+
+/// The colour of 2 × 2 blocks from the colour of the columns of a row pair
+/// (see `bgra_to_nv12_band`).
+struct CohesiveChroma<'a> {
+    cu: &'a [i32],
+    cv: &'a [i32],
+}
+
+impl CohesiveChroma<'_> {
+    /// Weights of the six columns around a block (they sum to 12).
+    const WIDE: [i64; 6] = [1, 2, 3, 3, 2, 1];
+
+    /// U and V of the block whose left column is `x` (even).
+    fn at(&self, x: usize) -> (u8, u8) {
+        let n = self.cu.len();
+        let (u2, v2) = (self.cu[x] as i64 + self.cu[x + 1] as i64, self.cv[x] as i64 + self.cv[x + 1] as i64);
+        let to = |c: i64| -> u8 {
+            let one = 24i64 << 16;
+            ((c + 128 * one + one / 2).div_euclid(one)).clamp(16, 240) as u8
+        };
+        // Both columns alike: part of a flat area or of a wider shape (a
+        // colour edge stays sharp).
+        if self.cu[x] == self.cu[x + 1] && self.cv[x] == self.cv[x + 1] {
+            return (to(u2 * 6), to(v2 * 6));
+        }
+        let col = |k: usize| -> usize { (x + k).saturating_sub(2).min(n - 1) };
+        let (mut u6, mut v6, mut m6) = (0i64, 0i64, 0i64);
+        for (k, &wt) in Self::WIDE.iter().enumerate() {
+            let (u, v) = (self.cu[col(k)] as i64, self.cv[col(k)] as i64);
+            u6 += wt * u;
+            v6 += wt * v;
+            m6 += wt * (u.abs() + v.abs());
+        }
+        let agree = u6.abs() + v6.abs();
+        // Units of 24 pixels (2 rows × 12): the plain average of the four
+        // pixels counts six times.
+        let (u, v) = if agree >= m6 {
+            // The colours all go the same way (or there is none): the
+            // plain average, as for any flat area.
+            (u2 * 6, v2 * 6)
+        } else {
+            // How much they agree (0 to 256). Above 0.9 the plain average,
+            // below 0.6 the wide one, faded by how much the colours cancel.
+            let coh = agree * 256 / m6.max(1);
+            let keep = ((coh - 154) * 256 / 77).clamp(0, 256);
+            let fade = (coh * 3 / 2).min(256);
+            let wide = |c6: i64| c6 * fade / 256;
+            ((keep * u2 * 6 + (256 - keep) * wide(u6)) / 256, (keep * v2 * 6 + (256 - keep) * wide(v6)) / 256)
+        };
+        (to(u), to(v))
     }
 }
 
@@ -148,7 +211,7 @@ pub fn bgra_to_nv12(
 ) {
     let c = Coeffs::new(m);
     let (yp, uvp) = dst[..w * h * 3 / 2].split_at_mut(w * h);
-    let threads = if w * h >= 1_500_000 {
+    let threads = if w * h >= 1_000_000 {
         std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1).clamp(1, 4)
     } else {
         1
@@ -209,7 +272,7 @@ mod tests {
         assert_eq!(dst[3 * 6], 16);
 
         // Large frame (threaded path) matches the single-threaded result.
-        let (w, h) = (1922, 1082);
+        let (w, h) = (1602, 902);
         let mut src = vec![0u8; w * h * 4];
         for (i, b) in src.iter_mut().enumerate() {
             *b = (i * 31 % 251) as u8;
@@ -220,6 +283,58 @@ mod tests {
         let (yp, uvp) = b.split_at_mut(w * h);
         bgra_to_nv12_band(&src, w * 4, w, h, 0, w, yp, uvp, Coeffs::new(Matrix::Bt709));
         assert!(a == b);
+    }
+
+    /// One row of text-like pixels repeated over 2 rows, as BGRA.
+    fn row_picture(row: &[[u8; 3]]) -> Vec<u8> {
+        let mut v = Vec::new();
+        for _ in 0..2 {
+            for p in row {
+                v.extend_from_slice(&[p[2], p[1], p[0], 255]);
+            }
+        }
+        v
+    }
+
+    fn chroma_of(row: &[[u8; 3]]) -> Vec<(i32, i32)> {
+        let w = row.len();
+        let src = row_picture(row);
+        let mut dst = vec![0u8; w * 2 * 3 / 2];
+        bgra_to_nv12(&src, w * 4, w, 2, w, 2, &mut dst, Matrix::Bt709);
+        dst[w * 2..].chunks_exact(2).map(|p| (p[0] as i32 - 128, p[1] as i32 - 128)).collect()
+    }
+
+    #[test]
+    fn cleartype_letters_stay_neutral() {
+        // Black strokes with ClearType's orange edge on the left and blue
+        // edge on the right, on white, at every position.
+        let (bg, orange, black, blue) = ([248, 248, 248], [250, 170, 90], [20, 20, 30], [90, 150, 250]);
+        for start in 2..8 {
+            let mut row = vec![bg; 24];
+            row[start] = orange;
+            row[start + 1] = black;
+            row[start + 2] = blue;
+            let worst = chroma_of(&row).iter().map(|&(u, v)| u.abs().max(v.abs())).max().unwrap();
+            assert!(worst <= 8, "stroke at {start}: colour off by {worst}");
+        }
+    }
+
+    #[test]
+    fn coloured_text_and_flat_colours_keep_their_colour() {
+        // A blue stroke two pixels wide on white keeps its colour.
+        let mut row = vec![[255, 255, 255]; 16];
+        row[6] = [30, 90, 210];
+        row[7] = [30, 90, 210];
+        let blue = rgb_to_yuv(Matrix::Bt709, 30, 90, 210);
+        let (u, v) = chroma_of(&row)[3];
+        assert!((u - (blue[1] as i32 - 128)).abs() <= 1 && (v - (blue[2] as i32 - 128)).abs() <= 1, "{u},{v}");
+        // A colour edge between two flat areas stays where it was.
+        let mut row = vec![[220, 40, 40]; 8];
+        row.extend(vec![[40, 180, 70]; 8]);
+        let got = chroma_of(&row);
+        let (red, green) = (rgb_to_yuv(Matrix::Bt709, 220, 40, 40), rgb_to_yuv(Matrix::Bt709, 40, 180, 70));
+        assert_eq!(got[3], (red[1] as i32 - 128, red[2] as i32 - 128));
+        assert_eq!(got[4], (green[1] as i32 - 128, green[2] as i32 - 128));
     }
 
     #[test]

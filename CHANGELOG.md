@@ -4,6 +4,26 @@ All notable changes to Rekko are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [0.25.1] - 2026-12-21
+
+Download `Rekko_0.25.1_x64_Setup.exe` (installer) or `Rekko_0.25.1_x64_portable.zip` (unzip and
+run `Rekko.exe`, no installation). Windows 10 1903+ or Windows 11 (64-bit) with WebView2.
+
+### Fixed
+- **Black text no longer gets orange, brown or blue patches in videos.** Windows draws text
+  with ClearType: thin orange and blue edges that the eye blends back to black on the screen.
+  Videos keep colour at half size, and the old conversion kept one of the two edges, so letters
+  looked coloured and the picture less true to the screen. Rekko now lets the two edges cancel
+  out as they do on the screen, while flat colours, colour edges and coloured text keep their
+  colour. Applies to recordings converted on the processor (the default).
+- **The edited copy ("- Edited") is sharper and truer in colour.** It is made from pictures
+  that were already compressed once, so it now gets half as much bitrate again as the
+  recording, instead of the same.
+- **Sharper zoom** sharpens less, so letters get no light or dark halos when zoomed in.
+- Reading a recording back for editing finds the colour part of each picture from the
+  decoder's own picture height, so colours can't slide out of place when Windows hands over
+  pictures with extra space at the end.
+
 ## [0.25.0] - 2026-12-20
 
 Download `Rekko_0.25.0_x64_Setup.exe` (installer) or `Rekko_0.25.0_x64_portable.zip` (unzip and

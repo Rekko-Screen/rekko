@@ -764,6 +764,12 @@ struct Rendered {
     moments: Vec<PathBuf>,
 }
 
+/// The bitrate of a video made again from a recording at `bitrate`: half
+/// as much again, so the second compression keeps what the first kept.
+pub(crate) fn reencode_bitrate(bitrate: u32) -> u32 {
+    (bitrate as u64 * 3 / 2).min(80_000_000) as u32
+}
+
 /// The writer settings of a vertical video of `sw × sh` made from `cfg`:
 /// always MP4, with a bitrate that keeps it sharp.
 fn short_config(cfg: WriterConfig, sw: usize, sh: usize) -> WriterConfig {
@@ -1167,7 +1173,10 @@ fn render(
     progress: &mut dyn FnMut(u32, &str),
 ) -> Result<Rendered, String> {
     let fx = &job.effects;
-    let cfg = job.config;
+    // The edited copy is made from the recording's pictures, already
+    // compressed once: at the recording's own bitrate the second pass blurs
+    // text and dulls colours, so it gets more.
+    let cfg = WriterConfig { bitrate: reencode_bitrate(job.config.bitrate), ..job.config };
     let (w, h) = (cfg.width as usize, cfg.height as usize);
     if w < 2 || h < 2 || w % 2 != 0 || h % 2 != 0 {
         return Err(format!("unexpected video size {w}×{h}"));
