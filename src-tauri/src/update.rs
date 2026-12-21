@@ -371,20 +371,23 @@ fn install(ready: &Ready) -> Result<(), String> {
                 .map_err(|e| format!("Couldn't start the installer: {e}"))?;
         }
         Kind::Msi => {
-            // msiexec asks for the administrator's OK (the MSI installs for everyone), then
-            // Rekko starts again.
+            // msiexec installs for everyone (Rekko already runs as administrator), then
+            // Rekko starts again, the new one or, if the install failed, the old one.
             let script = format!(
-                "msiexec /i \"{}\" /passive /norestart && start \"\" \"{}\"",
+                "/C msiexec /i \"{}\" /passive /norestart & start \"\" \"{}\"",
                 ready.file.display(),
                 exe.display()
             );
             let mut cmd = std::process::Command::new("cmd");
-            cmd.args(["/C", &script]);
             #[cfg(windows)]
             {
                 use std::os::windows::process::CommandExt;
+                // cmd reads its own quotes: the line goes as written.
+                cmd.raw_arg(&script);
                 cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
             }
+            #[cfg(not(windows))]
+            cmd.arg(&script);
             cmd.spawn().map_err(|e| format!("Couldn't start the installer: {e}"))?;
         }
         Kind::WinPortable => {

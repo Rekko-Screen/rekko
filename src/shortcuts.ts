@@ -59,7 +59,7 @@ export function parseShortcut(text: string): { combo: Combo } | { error: string 
       case "super":
       case "meta":
       case "cmd":
-        return { error: "The Windows key can't be used in shortcuts." };
+        return { error: "The Windows or Command key can't be used in shortcuts." };
       default: {
         if (combo.key) return { error: "A shortcut can have only one key besides Ctrl, Alt and Shift." };
         const key = canonicalKey(part);
@@ -74,7 +74,7 @@ export function parseShortcut(text: string): { combo: Combo } | { error: string 
 }
 
 function validate(c: Combo): string | null {
-  if (c.key === "F12") return "Windows reserves F12, so it can't be a shortcut.";
+  if (c.key === "F12") return "F12 can't be a shortcut, since Windows keeps it for debuggers.";
   if (c.alt && !c.ctrl && c.key === "F4") return "Alt+F4 closes windows, so it can't be a shortcut.";
   if (c.ctrl && !c.alt && !c.shift && EDITING_KEYS.includes(c.key)) return `Ctrl+${c.key} is used by every app, so it can't be a shortcut.`;
   const loneOk = functionKey(c.key) !== null || c.key === "PrintScreen";
@@ -116,7 +116,7 @@ export type KeyPress = { code: string; ctrlKey: boolean; altKey: boolean; shiftK
 export function fromKeyPress(e: KeyPress): { pending: string } | { done: string } | { error: string } {
   const mods = { ctrl: e.ctrlKey, alt: e.altKey, shift: e.shiftKey };
   const modifier = /^(Control|Alt|Shift|Meta|OS)(Left|Right)?$/.test(e.code);
-  if (e.metaKey || e.code.startsWith("Meta") || e.code.startsWith("OS")) return { error: "The Windows key can't be used in shortcuts." };
+  if (e.metaKey || e.code.startsWith("Meta") || e.code.startsWith("OS")) return { error: "The Windows or Command key can't be used in shortcuts." };
   if (modifier) {
     const held = label({ ...mods, key: "" }).replace(/\+$/, "");
     return { pending: held ? `${held}+…` : "" };

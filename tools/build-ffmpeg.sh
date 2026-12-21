@@ -83,9 +83,10 @@ case "$TARGET" in
         -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DENABLE_SHARED=OFF -DENABLE_CLI=OFF -DENABLE_PIC=ON \
         -DENABLE_LIBNUMA=OFF "$@" && cmake --build x265/out -j"$JOBS" && cmake --install x265/out
     }
-    # Its hand-written assembly makes it several times faster; a compiler that
-    # can't build it still gets a working, slower x265.
-    build_x265 || build_x265 -DENABLE_ASSEMBLY=OFF
+    # Its hand-written assembly makes it several times faster. An older
+    # compiler that doesn't know SVE2 (ARM) builds the rest of it, and one
+    # that can't build any of it still gets a working, slower x265.
+    build_x265 || build_x265 -DENABLE_SVE2=OFF || build_x265 -DENABLE_ASSEMBLY=OFF
 
     lame
     extra=(--enable-gpl --enable-libx264 --enable-libx265 --enable-encoder=libx264,libx265

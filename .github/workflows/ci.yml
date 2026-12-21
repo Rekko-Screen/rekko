@@ -231,6 +231,13 @@ jobs:
             nasm cmake pkg-config zlib1g-dev patchelf file \
             xvfb pulseaudio pulseaudio-utils x11-apps xdotool imagemagick
 
+      # 22.04's PipeWire (0.3.48) is too old for the bindings to compile, so
+      # they get newer headers; Rekko still links to 22.04's own library.
+      - name: Newer PipeWire headers
+        run: |
+          tools/pipewire-headers.sh "$RUNNER_TEMP/pipewire"
+          echo "PKG_CONFIG_PATH=$RUNNER_TEMP/pipewire/pkgconfig" >> "$GITHUB_ENV"
+
       # rekko-ffmpeg: built once per version of tools/build-ffmpeg.sh.
       - uses: actions/cache@v4
         id: ffmpeg
@@ -363,7 +370,7 @@ jobs:
   macos:
     name: macOS (universal)
     needs: check
-    runs-on: macos-14
+    runs-on: macos-latest
     env:
       VERSION: ${{ needs.check.outputs.version }}
       APP: src-tauri/target/universal-apple-darwin/release/bundle/macos/Rekko.app

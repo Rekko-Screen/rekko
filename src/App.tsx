@@ -3101,7 +3101,7 @@ export default function App() {
                     ? platform() === "windows"
                       ? "Needs Windows 10 version 2004 or newer."
                       : platform() === "macos"
-                        ? "macOS draws the pointer into the picture itself, so the edited copy keeps it as recorded."
+                        ? "The smooth cursor isn't on macOS yet: the edited copy keeps the pointer as recorded."
                         : "Needs an X11 desktop (Wayland draws the pointer itself)."
                     : !prefs.cursor
                       ? "Turn on Mouse pointer in Recording first."

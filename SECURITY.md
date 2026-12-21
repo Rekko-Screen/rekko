@@ -7,8 +7,8 @@ and included in the next release.
 
 | Version | Supported |
 | ------- | --------- |
-| 0.2.x (latest) | Yes |
-| < 0.2   | No |
+| The latest release, on Windows, Linux and macOS | Yes |
+| Older releases | No: update from Settings → Updates |
 
 ## Reporting a vulnerability
 
@@ -26,7 +26,8 @@ get in touch, without any details of the vulnerability.
 Please include as much of the following as you can:
 
 - The type of problem and its possible impact.
-- The Rekko version and Windows version affected.
+- The Rekko version, the system (Windows, Linux or macOS) and its version, and how Rekko was
+  installed (installer, MSI, portable, `.deb`, `.rpm`, AppImage or the Mac app).
 - Step-by-step instructions to reproduce it.
 - A proof of concept, if you have one.
 

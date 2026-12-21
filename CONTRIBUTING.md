@@ -8,9 +8,11 @@ By taking part in this project you agree to follow the [Code of Conduct](CODE_OF
 ## Ways to contribute
 
 - **Report a bug:** open an [issue](https://github.com/toscani-tenekeu/rekko/issues) with your
-  Windows version, Rekko version, what you recorded (screen or window, audio settings, encoder),
-  what you expected and what happened. Please attach `rekko.log`
-  (Settings → Show log file, or `%LOCALAPPDATA%\Rekko\rekko.log`).
+  system and its version (Windows, Linux distribution and X11 or Wayland, or macOS), your processor
+  (x64, x86, ARM64, Apple silicon), the Rekko version and how you installed it, what you recorded
+  (screen or window, audio settings, encoder), what you expected and what happened. Please attach
+  `rekko.log` (Settings → About → open the log file; it is in `%LOCALAPPDATA%\Rekko` on Windows,
+  `~/.local/share/Rekko` on Linux and `~/Library/Application Support/Rekko` on macOS).
 - **Suggest a feature:** open an issue describing the problem it solves. Check the
   [roadmap](README.md#roadmap-and-known-limitations) first.
 - **Improve the docs:** typo fixes and clearer explanations are always welcome.
@@ -21,22 +23,45 @@ Security problems should **not** be reported in public issues. See [SECURITY.md]
 
 ## Development setup
 
-Rekko is a Tauri v2 app (Rust backend, SolidJS + TypeScript UI) and is developed on Windows.
-The full list of prerequisites (Rust 1.85+, Microsoft C++ Build Tools, WebView2, Node.js 20.19+ or
-22.12+) is in the [README](README.md#prerequisites).
+Rekko is a Tauri v2 app (Rust backend, SolidJS + TypeScript UI) that builds on Windows, Linux and
+macOS. The prerequisites for each system (Rust 1.88+, Node.js 20.19+ or 22.12+, and the system's
+build tools and libraries) are in the [README](README.md#build-from-source). On Linux and macOS,
+build `rekko-ffmpeg` once with `tools/build-ffmpeg.sh` as the README shows: the build refuses to
+start without it.
 
-```powershell
+```sh
 git clone https://github.com/<your-username>/rekko.git
 cd rekko
 npm install
 npm run tauri dev
 ```
 
+## Code layout
+
+The interface (`src/`) and most of the Rust core (`src-tauri/src/`) are the same on every system:
+settings, the audio mixer and voice processing, the edited copy (smart zoom, ripples, dead time),
+recovery, updates, the recordings list. Everything that talks to the system lives in
+`src-tauri/src/platform/`, one folder per system, behind the same functions and types:
+
+| Folder | What it holds |
+| --- | --- |
+| `platform/mod.rs` | The interface every system provides, and which folder is used where |
+| `platform/windows/` | Windows: Windows Graphics Capture, Media Foundation, WASAPI, the camera, Win32 overlays |
+| `platform/posix/` | What Linux and macOS share: the recorder, the FFmpeg writer and reader, screenshots, area picking, the countdown, input polling |
+| `platform/linux/` | Linux only: X11 and PipeWire capture, the X11 pointer and keyboard, PulseAudio / PipeWire sound |
+| `platform/macos/` | macOS only: ScreenCaptureKit capture, Core Graphics input, Core Audio sound |
+| `rec_types.rs` | The types the recorder of every system takes and returns |
+
+To change how one system records, work in its folder: the others don't see it. A feature a
+system can't offer is reported through `PlatformNotes` (in `rec_types.rs`), and the interface
+greys it out with a reason (`src/platform.ts`), so a change never has to guess the system in the
+UI. New shared logic goes in the core, with its tests, so every system gets it.
+
 ## Making a change
 
 1. Fork the repository and create a branch from `master`:
 
-   ```powershell
+   ```sh
    git checkout -b fix/short-description
    ```
 
@@ -45,7 +70,7 @@ npm run tauri dev
 4. Commit with a clear message that says what changed and why, for example
    `Fix audio drift when the microphone starts late`.
 5. Push your branch and open a pull request against `master`. Describe what changed, how you
-   tested it (Windows version, GPU or CPU encoder), and link the related issue.
+   tested it (system, version and processor, GPU or CPU encoder), and link the related issue.
 
 ## Versions and releases
 
@@ -63,15 +88,17 @@ A pull request that should ship sets the new version in `package.json`, `package
 release (docs, CI, tests) keeps the version as it is.
 
 Releases are automatic. When a push to `master` carries a version that has no `vX.Y.Z` tag yet,
-GitHub Actions builds the app, creates the tag and the release "Rekko X.Y.Z" with that version's
-changelog section as notes, attaches `Rekko_X.Y.Z_x64_Setup.exe` (the installer) and `Rekko_X.Y.Z_x64_portable.zip`, and
-marks it as the latest release. CI fails when the version numbers differ between files or the
-changelog has no section for the current version.
+GitHub Actions builds and tests Rekko on every system, creates the tag and the release "Rekko
+Screen Recorder X.Y.Z" with that version's changelog section as notes, attaches every file (see
+the [README](README.md#download)) and marks it as the latest release. The 64-bit Windows installer
+and portable zip are attached first, because Rekko 0.28 and older update to the first `.exe` and
+the first `_portable.zip` of a release; the workflow checks it. CI fails when the version
+numbers differ between files or the changelog has no section for the current version.
 
 ## Checks before you open a pull request
 
-```powershell
-# from src-tauri/
+```sh
+# from src-tauri/ (on Linux and macOS, with rekko-ffmpeg built first)
 cargo fmt
 cargo clippy
 cargo test
@@ -82,16 +109,23 @@ npm run check
 npm run tauri build
 ```
 
-GitHub Actions runs the tests, the type check and a Windows build on every pull request.
+On every pull request, GitHub Actions runs the type check and the UI tests, then on Windows
+(x64, x86, ARM64), Linux (x64, ARM64) and macOS (Apple silicon, and the same app on Intel) it
+runs the Rust tests, builds every package, and starts the built app: an editing run on all of
+them, a real recording with sound on Linux (on a virtual screen), the installer and the MSI
+installed and uninstalled on Windows, the `.deb` installed on Ubuntu and the `.rpm` on Fedora.
+Recording tests on Windows and macOS runners are reported but can't fail the build, since those
+runners may not allow screen capture.
 
-Please also test your change by hand in `npm run tauri dev`, ideally with both a screen and a
-window as the source, and with audio on.
+Please also test your change by hand in `npm run tauri dev` on the systems it touches, ideally
+with both a screen and a window as the source, and with audio on.
 
 ## Code guidelines
 
-- **Rust:** format with `cargo fmt` and keep `cargo clippy` clean. Windows-only code goes behind
-  `#[cfg(windows)]`, like the existing modules. Explain *why* in comments for anything non-obvious,
-  especially around Media Foundation, COM and threading.
+- **Rust:** format with `cargo fmt` and keep `cargo clippy` clean. Code for one system goes in
+  its folder under `src-tauri/src/platform/` (see [Code layout](#code-layout)), not behind
+  `#[cfg]` in the shared core. Explain *why* in comments for anything non-obvious, especially
+  around Media Foundation, COM, ScreenCaptureKit, PipeWire and threading.
 - **TypeScript / SolidJS:** keep the code type-safe (`strict` is on) and match the existing style.
 - **Tests:** add unit tests for pure logic where you can (see `src-tauri/src/overlay.rs`,
   `src-tauri/src/hotkey.rs`, `src/model.test.ts` and `src/shortcuts.test.ts`). Rules about which
