@@ -10,16 +10,14 @@ import type {
   CameraPosition,
   CameraSize,
   CursorStyle,
+  EditPlan,
   Effects,
   EncoderPref,
   FormatStatus,
-  Insert,
-  Layout,
   PcSpecs,
   RecordOptions,
   Resolution,
   ShortcutAction,
-  Sound,
   SourceSel,
   Sources,
   VideoFormat,
@@ -376,7 +374,6 @@ export type LogoPlace = (typeof LOGO_PLACES)[number];
 /** Card lengths the sliders offer, in ms. */
 export const INTRO_MS = { min: 1500, max: 8000, def: 3000 } as const;
 export const OUTRO_MS = { min: 2000, max: 10000, def: 4000 } as const;
-export const END_SCREEN_MS = 20000;
 
 /** Countdown choices before recording, in seconds; 0 is off. */
 export const COUNTDOWNS = [0, 3, 5, 10] as const;
@@ -1115,10 +1112,10 @@ export function cutsDeadTime(p: Prefs): boolean {
  * retakes, the voice) is done in Studio from what the recording saves.
  */
 export function recordEffects(p: Prefs): Effects {
-  return { ...effectsOf(p), cursorHighlight: false, keystrokes: false, cutRetakes: false };
+  return { ...effectsOf(p), cursorHighlight: false, keystrokes: false };
 }
 
-/** The steps and their settings, for Studio. */
+/** The effects as Settings has them (see the Rust `Effects`). */
 export function effectsOf(p: Prefs): Effects {
   return {
     cursorHighlight: p.cursorHighlight,
@@ -1126,40 +1123,9 @@ export function effectsOf(p: Prefs): Effects {
     cursorColor: p.cursorColor,
     keystrokes: p.keystrokes,
     drawing: p.drawing,
-    cutRetakes: p.cutRetakes,
     autoZoom: p.autoZoom,
     zoomLevel: p.zoomLevel,
     removeSilences: p.removeSilences,
-    subtitles: p.subtitles,
-    subtitleLanguage: p.subtitleLanguage,
-    subtitleWords: p.subtitleWords,
-    subtitleTarget: p.subtitleTarget,
-    cutFillers: p.cutFillers,
-    autoChapters: p.autoChapters,
-    autoShorts: p.autoShorts,
-    youtubeText: p.youtubeText,
-    subtitleFiles: p.subtitleFiles,
-    subtitleFileSpoken: p.subtitleFileSpoken,
-    subtitleFileEnglish: p.subtitleFileEnglish,
-    intro: p.intro,
-    introTitle: p.introTitle.trim(),
-    introName: p.introName.trim(),
-    introLogo: p.introLogo,
-    introMs: p.introMs,
-    outro: p.outro,
-    outroText: p.outroText.trim(),
-    outroMs: p.outroMs,
-    endScreen: p.endScreen,
-    subscribe: p.subscribe,
-    cardLook: p.cardLook,
-    cardMotion: p.cardMotion,
-    cardColor: p.cardColor,
-    cardAccent: p.cardAccent,
-    logoSize: p.logoSize,
-    logoPlace: p.logoPlace,
-    cardMusic: p.cardMusic,
-    musicVolume: p.musicVolume,
-    shortExport: p.shortExport,
   };
 }
 
@@ -1190,7 +1156,7 @@ export function recordFinish(p: Prefs): Effects | null {
 
 /** The plan for that: the whole recording, its sound as it is; the size,
  *  frame rate and quality from Settings (the full-size zoom, 60 fps). */
-export function recordFinishPlan(p?: Prefs): StudioPlan {
+export function recordFinishPlan(p?: Prefs): EditPlan {
   const finish = p
     ? {
         height: fullSizeZoom(p) ? Number(p.resolution) : 0,
@@ -1204,11 +1170,6 @@ export function recordFinishPlan(p?: Prefs): StudioPlan {
     trimEndMs: 0,
     removed: [],
     export: "original",
-    music: "",
-    musicVolume: 0,
-    layouts: [],
-    chapters: null,
-    inserts: [],
     sound: { gainDb: 0, mono: false, enhance: false, regions: [] },
   };
 }
@@ -1278,70 +1239,6 @@ export function presetOf(p: Prefs): StudioPreset | null {
   const same = (k: StudioPreset) => STEP_KEYS.every((s) => p[s] === PRESET_STEPS[k][s]) && p.studioExport === PRESET_STEPS[k].studioExport;
   if (same(p.studioPreset)) return p.studioPreset;
   return STUDIO_PRESETS.find(same) ?? null;
-}
-
-/** Steps that need the speech model. */
-export function needsWords(p: Prefs): boolean {
-  return p.subtitles || p.cutFillers || p.cutRetakes || p.autoChapters || p.autoShorts || p.youtubeText || p.subtitleFiles;
-}
-
-/** What Studio is asked to do besides the steps (see `studio::Plan`). */
-export type StudioPlan = {
-  trimStartMs: number;
-  trimEndMs: number;
-  removed: [number, number][];
-  export: StudioExport;
-  music: string;
-  musicVolume: number;
-  layouts: [number, Layout][];
-  chapters: number[] | null;
-  inserts: Insert[];
-  sound: Sound;
-  /** The copy made right after a recording: its height and frame rate (0 keeps the recording's) and a higher bitrate. */
-  finish?: { height: number; fps: number; boost: boolean } | null;
-};
-
-/** One word heard: start and end (ms in the recording) and the word. */
-export type Word = [number, number, string];
-
-/**
- * The plan for a video: `trim` the part kept ([0, 0] keeps it all), and the
- * words struck out by their sentence and word index ("3:7").
- */
-export function studioPlan(p: Prefs, trim: [number, number], words: Word[][] | null, struck: ReadonlySet<string>): StudioPlan {
-  const removed: [number, number][] = [];
-  if (words)
-    words.forEach((sentence, i) =>
-      sentence.forEach(([a, b], j) => {
-        if (struck.has(`${i}:${j}`)) removed.push([a, b]);
-      }),
-    );
-  return {
-    trimStartMs: Math.max(0, Math.round(trim[0])),
-    trimEndMs: Math.max(0, Math.round(trim[1])),
-    removed,
-    export: p.studioExport,
-    music: p.studioMusic,
-    musicVolume: p.studioMusicVolume,
-    layouts: [],
-    chapters: null,
-    inserts: [],
-    sound: { gainDb: 0, mono: false, enhance: p.cleanVoice, regions: [] },
-  };
-}
-
-/** The time a video made with these cuts lasts, roughly (the steps can shorten it more). */
-export function keptMs(durationMs: number, trim: [number, number], removed: [number, number][]): number {
-  const start = trim[0];
-  const end = trim[1] > start ? Math.min(trim[1], durationMs) : durationMs;
-  let ms = Math.max(0, end - start);
-  for (const [a, b] of removed) ms -= Math.max(0, Math.min(b, end) - Math.max(a, start));
-  return Math.max(0, ms);
-}
-
-/** The recordings Studio edits: videos Rekko recorded, not ones made from them. */
-export function studioRecordings<T extends { kind: string; made?: boolean }>(items: T[]): T[] {
-  return items.filter((r) => r.kind === "video" && !r.made);
 }
 
 /**

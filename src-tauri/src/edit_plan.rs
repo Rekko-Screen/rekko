@@ -417,21 +417,6 @@ impl Keep {
 /// After the last word, the picture dims slowly into the outro over this long.
 pub const END_FADE_MS: u64 = 5000;
 
-/// When the last word ends (recording ms): the end of the last loud stretch
-/// that is more than a click or a breath. None if nobody speaks.
-pub fn last_voice_ms(env: &[f32]) -> Option<u64> {
-    if env.is_empty() {
-        return None;
-    }
-    let end = env.len() as u64 * STEP_MS;
-    let quiet = quiet_runs(env, quiet_threshold(env), 0);
-    match quiet.last() {
-        Some(&(0, b)) if b >= end => None,
-        Some(&(a, b)) if b >= end => Some(a),
-        _ => Some(end),
-    }
-}
-
 /// What is shown at a moment of the edited video.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum At {
@@ -494,20 +479,6 @@ impl Timeline {
         Timeline { keeps, intro_ms, outro_ms, source_ms, hold_ms: 0, dim_from: None }
     }
 
-    /// Dims the picture slowly for `END_FADE_MS` from the last word
-    /// (recording ms), holding the last picture if the recording ends sooner.
-    /// Without a word, the last `END_FADE_MS` dim.
-    pub fn with_end_fade(mut self, last_voice: Option<u64>) -> Self {
-        let body_end = self.intro_ms + self.kept_ms();
-        let from = match last_voice {
-            Some(v) => self.to_output_clamped(v.min(self.source_ms)),
-            None => body_end.saturating_sub(END_FADE_MS).max(self.intro_ms),
-        };
-        self.hold_ms = (from + END_FADE_MS).saturating_sub(body_end);
-        self.dim_from = Some(from);
-        self
-    }
-
     /// How dim the picture is at `out` ms: 0 (as recorded) to 1 (gone), with
     /// a gentle start and end.
     pub fn dim_at(&self, out: f64) -> f32 {
@@ -522,11 +493,6 @@ impl Timeline {
     /// Length of the recording part of the video.
     pub fn kept_ms(&self) -> u64 {
         self.keeps.iter().map(Keep::out_len).sum()
-    }
-
-    /// How much of the recording is kept (sped-up parts at their recorded length).
-    pub fn kept_source_ms(&self) -> u64 {
-        self.keeps.iter().map(Keep::len).sum()
     }
 
     /// Length of the whole video.
@@ -578,32 +544,6 @@ impl Timeline {
         (i > 0).then(|| out - self.keeps[i].out_start as f64)
     }
 
-    /// Recording time of `t` ms into the kept sound (all kept parts end to
-    /// end, as the speech model hears them).
-    pub fn kept_to_source(&self, t: u64) -> u64 {
-        let mut left = t;
-        for k in &self.keeps {
-            if left < k.len() {
-                return k.src_start + left;
-            }
-            left -= k.len();
-        }
-        self.keeps.last().map_or(0, |k| k.src_end)
-    }
-
-    /// Words heard in the recording (recording ms) placed in the video:
-    /// a word that starts in a cut part is left out.
-    pub fn words_to_output(&self, words: &[Timed]) -> Vec<Timed> {
-        words
-            .iter()
-            .filter_map(|(a, b, t)| {
-                let start = self.to_output(*a)?;
-                let end = self.to_output_clamped(*b).max(start + 1);
-                Some((start, end, t.clone()))
-            })
-            .collect()
-    }
-
     /// Like `to_output`, but a cut time moves to where the video goes on.
     pub fn to_output_clamped(&self, src: u64) -> u64 {
         if let Some(t) = self.to_output(src) {
@@ -630,203 +570,6 @@ pub fn edge_gain(t: f64, len: f64, fade_in: bool, fade_out: bool) -> f32 {
         g = g.min((len - t) / FADE_MS);
     }
     g.clamp(0.0, 1.0) as f32
-}
-
-/// A time as YouTube wants it in a description: 1:05, or 1:02:03 for a
-/// video of an hour or more.
-pub fn timestamp(ms: u64, long: bool) -> String {
-    let s = ms / 1000;
-    if long {
-        format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
-    } else {
-        format!("{}:{:02}", s / 60, s % 60)
-    }
-}
-
-/// Chapters are at least this far apart (YouTube's own rule).
-pub const CHAPTER_MIN_MS: u64 = 10_000;
-
-/// The chapter list for a video description: "0:00 Start", then one line
-/// per mark (recording ms), moved through the cuts and the intro. Marks
-/// less than 10 s after the previous chapter or before the end are left out.
-pub fn chapters_text(marks: &[u64], timeline: &Timeline) -> String {
-    let end = timeline.output_ms();
-    let long = end >= 3_600_000;
-    let mut times = vec![0u64];
-    let mut sorted = marks.to_vec();
-    sorted.sort();
-    for m in sorted {
-        let t = timeline.to_output_clamped(m);
-        if t >= times.last().unwrap() + CHAPTER_MIN_MS && t + CHAPTER_MIN_MS <= end {
-            times.push(t);
-        }
-    }
-    let mut out = String::new();
-    for (i, t) in times.iter().enumerate() {
-        let name = if i == 0 { "Start".to_string() } else { format!("Chapter {i}") };
-        out.push_str(&format!("{} {}\n", timestamp(*t, long), name));
-    }
-    out
-}
-
-/// One subtitle on screen.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Cue {
-    pub start: u64,
-    pub end: u64,
-    /// One or two lines.
-    pub lines: Vec<String>,
-    /// When each word of the lines starts and ends, in order.
-    pub words: Vec<(u64, u64)>,
-}
-
-/// Longest subtitle line, in characters.
-pub const LINE_CHARS: usize = 42;
-
-/// A word heard and its time (start, end, text).
-pub type Timed = (u64, u64, String);
-
-/// Splits what the speech model heard (`start`, `end`, text) into cues of at
-/// most two lines of 42 characters, sharing the time by length of text.
-#[cfg_attr(not(test), allow(dead_code))]
-pub fn split_cues(segments: &[(u64, u64, String)]) -> Vec<Cue> {
-    let timed: Vec<Vec<Timed>> = segments.iter().map(|(a, b, t)| spread_words(*a, *b, t)).collect();
-    cues_from_words(&timed)
-}
-
-/// The words of `text`, sharing `start..end` by their length (for text
-/// heard without times per word).
-pub fn spread_words(start: u64, end: u64, text: &str) -> Vec<Timed> {
-    let end = end.max(start);
-    let words: Vec<&str> = text.split_whitespace().collect();
-    let total = words.iter().map(|w| w.chars().count()).sum::<usize>().max(1) as f64;
-    let span = (end - start) as f64;
-    let mut done = 0usize;
-    words
-        .into_iter()
-        .map(|w| {
-            let a = start + (span * done as f64 / total).round() as u64;
-            done += w.chars().count();
-            let b = start + (span * done as f64 / total).round() as u64;
-            (a, b, w.to_string())
-        })
-        .collect()
-}
-
-/// Puts timed words into cues of at most two lines of 42 characters. Each
-/// list is one passage the model heard; a cue never mixes two. A cue shows
-/// from its first word to the end of its last.
-pub fn cues_from_words(segments: &[Vec<Timed>]) -> Vec<Cue> {
-    let mut cues: Vec<Cue> = Vec::new();
-    for seg in segments {
-        // A word longer than a line is cut, its pieces sharing its time.
-        let mut words: Vec<Timed> = Vec::new();
-        for (a, b, w) in seg {
-            for w in w.split_whitespace() {
-                let chars: Vec<char> = w.chars().collect();
-                let n = chars.len().div_ceil(LINE_CHARS) as u64;
-                let span = b.saturating_sub(*a);
-                for (i, piece) in chars.chunks(LINE_CHARS).enumerate() {
-                    let i = i as u64;
-                    words.push((a + span * i / n, a + span * (i + 1) / n, piece.iter().collect()));
-                }
-            }
-        }
-        let mut lines: Vec<Vec<Timed>> = Vec::new();
-        let mut len = 0;
-        for w in words {
-            let n = w.2.chars().count();
-            match lines.last_mut() {
-                Some(line) if len + 1 + n <= LINE_CHARS => {
-                    len += 1 + n;
-                    line.push(w);
-                }
-                _ => {
-                    len = n;
-                    lines.push(vec![w]);
-                }
-            }
-        }
-        for pair in lines.chunks(2) {
-            let all: Vec<&Timed> = pair.iter().flatten().collect();
-            let (Some(first), Some(last)) = (all.first(), all.last()) else { continue };
-            cues.push(Cue {
-                start: first.0,
-                end: last.1.max(first.0),
-                lines: pair.iter().map(|l| l.iter().map(|w| w.2.as_str()).collect::<Vec<_>>().join(" ")).collect(),
-                words: all.iter().map(|w| (w.0, w.1.max(w.0))).collect(),
-            });
-        }
-    }
-    for i in 1..cues.len() {
-        let next = cues[i].start;
-        let c = &mut cues[i - 1];
-        if c.end > next {
-            c.end = next.max(c.start);
-        }
-    }
-    cues
-}
-
-/// The word of `cue` being said at `t`: the last one started (it stays
-/// marked through the pause after it).
-pub fn word_at(cue: &Cue, t: u64) -> Option<usize> {
-    cue.words.partition_point(|w| w.0 <= t).checked_sub(1)
-}
-
-/// Words into lines of at most `max` characters; a longer word (or text
-/// without spaces) is broken.
-#[cfg_attr(not(test), allow(dead_code))]
-pub fn wrap_chars(text: &str, max: usize) -> Vec<String> {
-    let max = max.max(1);
-    let mut lines = Vec::new();
-    let mut line = String::new();
-    for word in text.split_whitespace() {
-        let mut word: Vec<char> = word.chars().collect();
-        while word.len() > max {
-            if !line.is_empty() {
-                lines.push(std::mem::take(&mut line));
-            }
-            lines.push(word[..max].iter().collect());
-            word.drain(..max);
-        }
-        if word.is_empty() {
-            continue;
-        }
-        let w: String = word.iter().collect();
-        let need = line.chars().count() + usize::from(!line.is_empty()) + word.len();
-        if need > max && !line.is_empty() {
-            lines.push(std::mem::take(&mut line));
-        }
-        if !line.is_empty() {
-            line.push(' ');
-        }
-        line.push_str(&w);
-    }
-    if !line.is_empty() {
-        lines.push(line);
-    }
-    lines
-}
-
-/// The cue on screen at `t` ms.
-pub fn cue_at(cues: &[Cue], t: u64) -> Option<&Cue> {
-    let i = cues.partition_point(|c| c.start <= t).checked_sub(1)?;
-    let c = &cues[i];
-    (t < c.end).then_some(c)
-}
-
-fn srt_time(ms: u64) -> String {
-    format!("{:02}:{:02}:{:02},{:03}", ms / 3_600_000, ms / 60_000 % 60, ms / 1000 % 60, ms % 1000)
-}
-
-/// Subtitles as an .srt file.
-pub fn srt(cues: &[Cue]) -> String {
-    let mut out = String::new();
-    for (i, c) in cues.iter().enumerate() {
-        out.push_str(&format!("{}\n{} --> {}\n{}\n\n", i + 1, srt_time(c.start), srt_time(c.end), c.lines.join("\n")));
-    }
-    out
 }
 
 #[cfg(test)]
@@ -996,54 +739,6 @@ mod tests {
     }
 
     #[test]
-    fn the_end_dims_slowly_after_the_last_word() {
-        // 20 s recording, last word at 12 s: 5 s of it dim, the rest goes.
-        let t = Timeline::new(20_000, &[(17_000, 20_000)], 2500, 4000).with_end_fade(Some(12_000));
-        assert_eq!(t.hold_ms, 0);
-        assert_eq!(t.dim_from, Some(14_500));
-        assert_eq!(t.output_ms(), 2500 + 17_000 + 4000);
-        assert_eq!(t.dim_at(14_000.0), 0.0);
-        assert!((t.dim_at(17_000.0) - 0.5).abs() < 1e-6);
-        assert_eq!(t.dim_at(19_500.0), 1.0);
-        assert_eq!(t.at(19_600.0), At::Outro(100.0));
-        let mut last = 0.0;
-        for out in (14_500..19_500).step_by(40) {
-            let d = t.dim_at(out as f64);
-            assert!(d >= last && d - last < 0.02, "{out}: {last} → {d}");
-            last = d;
-        }
-
-        // Speaking to the very end: the last picture is held while it dims.
-        let t = Timeline::new(8000, &[], 2500, 4000).with_end_fade(Some(8000));
-        assert_eq!(t.hold_ms, 5000);
-        assert_eq!(t.output_ms(), 2500 + 8000 + 5000 + 4000);
-        assert_eq!(t.at(12_000.0), At::Source(8000.0));
-        assert_eq!(t.at(15_499.0), At::Source(8000.0));
-        assert_eq!(t.at(15_500.0), At::Outro(0.0));
-        assert_eq!(t.since_cut(12_000.0), None);
-        assert!(t.dim_at(13_000.0) > 0.0 && t.dim_at(13_000.0) < 1.0);
-
-        // Nobody speaks: the last 5 s dim, or a short recording and a hold.
-        let t = Timeline::new(20_000, &[], 0, 4000).with_end_fade(None);
-        assert_eq!((t.dim_from, t.hold_ms), (Some(15_000), 0));
-        let t = Timeline::new(3000, &[], 1000, 4000).with_end_fade(None);
-        assert_eq!((t.dim_from, t.hold_ms), (Some(1000), 2000));
-
-        // Without the end fade nothing dims.
-        assert_eq!(Timeline::new(5000, &[], 0, 0).dim_at(4000.0), 0.0);
-    }
-
-    #[test]
-    fn finds_the_last_word() {
-        assert_eq!(last_voice_ms(&[]), None);
-        assert_eq!(last_voice_ms(&env(&[(-80.0, 5000)])), None);
-        assert_eq!(last_voice_ms(&env(&[(-80.0, 1000), (-15.0, 3000), (-80.0, 4000)])), Some(4000));
-        assert_eq!(last_voice_ms(&env(&[(-80.0, 1000), (-15.0, 3000)])), Some(4000));
-        // A click after the last word is not a word.
-        assert_eq!(last_voice_ms(&env(&[(-80.0, 1000), (-15.0, 3000), (-80.0, 2000), (-15.0, 40), (-80.0, 2000)])), Some(4000));
-    }
-
-    #[test]
     fn timeline_without_edits_is_identity() {
         let t = Timeline::new(5000, &[], 0, 0);
         assert!(t.is_identity());
@@ -1066,116 +761,6 @@ mod tests {
         assert!((edge_gain(995.0, 1000.0, true, true) - 0.5).abs() < 1e-6);
         // A piece shorter than two fades never gets loud, and never jumps.
         assert!(edge_gain(5.0, 10.0, true, true) <= 0.5);
-    }
-
-    #[test]
-    fn kept_time_and_words_go_back_and_forth() {
-        let t = Timeline::new(10_000, &[(2000, 5000)], 3000, 0);
-        assert_eq!(t.kept_to_source(0), 0);
-        assert_eq!(t.kept_to_source(1999), 1999);
-        assert_eq!(t.kept_to_source(2000), 5000);
-        assert_eq!(t.kept_to_source(6500), 9500);
-        assert_eq!(t.kept_to_source(99_999), 10_000);
-        let w = vec![(1000, 1500, "a".to_string()), (3000, 3500, "cut".to_string()), (1800, 5200, "over".to_string()), (6000, 6400, "b".to_string())];
-        assert_eq!(
-            t.words_to_output(&w),
-            vec![(4000, 4500, "a".to_string()), (4800, 5200, "over".to_string()), (6000, 6400, "b".to_string())]
-        );
-    }
-
-    #[test]
-    fn timestamps() {
-        assert_eq!(timestamp(0, false), "0:00");
-        assert_eq!(timestamp(65_999, false), "1:05");
-        assert_eq!(timestamp(3_723_000, true), "1:02:03");
-        assert_eq!(timestamp(5_000, true), "0:00:05");
-    }
-
-    #[test]
-    fn chapters_follow_the_edit() {
-        let t = Timeline::new(120_000, &[(10_000, 20_000)], 2500, 0);
-        let text = chapters_text(&[30_000, 35_000, 60_000, 15_000, 115_000], &t);
-        // 15 s was cut: it moves to 12.5 s. 35 s is too close to 30 s; 115 s too close to the end.
-        assert_eq!(text, "0:00 Start\n0:12 Chapter 1\n0:22 Chapter 2\n0:52 Chapter 3\n");
-        assert_eq!(chapters_text(&[], &t), "0:00 Start\n");
-        let long = Timeline::new(4_000_000, &[], 0, 0);
-        assert_eq!(chapters_text(&[3_700_000], &long), "0:00:00 Start\n1:01:40 Chapter 1\n");
-    }
-
-    #[test]
-    fn wrapping_keeps_words_whole() {
-        let l = wrap_chars("the quick brown fox jumps over the lazy dog and keeps running far away", 20);
-        assert!(l.iter().all(|x| x.chars().count() <= 20), "{l:?}");
-        assert_eq!(l.join(" "), "the quick brown fox jumps over the lazy dog and keeps running far away");
-        let cjk = wrap_chars("这是一个没有空格的很长的句子这是一个没有空格的很长的句子", 10);
-        assert!(cjk.iter().all(|x| x.chars().count() <= 10));
-        assert_eq!(cjk.concat(), "这是一个没有空格的很长的句子这是一个没有空格的很长的句子");
-        assert!(wrap_chars("   ", 10).is_empty());
-    }
-
-    #[test]
-    fn cues_are_two_lines_at_most_and_share_time() {
-        let text = "Bonjour à tous, aujourd'hui on va voir comment enregistrer son écran facilement avec Rekko sur Windows.";
-        let cues = split_cues(&[(1000, 7000, text.to_string()), (8000, 9000, "  ".into()), (9000, 10_000, "Ok.".into())]);
-        assert!(cues.len() >= 2);
-        for c in &cues {
-            assert!(!c.lines.is_empty() && c.lines.len() <= 2);
-            assert!(c.lines.iter().all(|l| l.chars().count() <= LINE_CHARS));
-            assert!(c.end >= c.start);
-        }
-        assert_eq!(cues[0].start, 1000);
-        assert_eq!(cues[cues.len() - 2].end, 7000);
-        for w in cues.windows(2) {
-            assert!(w[0].end <= w[1].start);
-        }
-        let last = cues.last().unwrap();
-        assert_eq!((last.start, last.end, last.lines.clone()), (9000, 10_000, vec!["Ok.".to_string()]));
-        assert_eq!(cue_at(&cues, 9500).unwrap().lines[0], "Ok.");
-        assert!(cue_at(&cues, 7500).is_none());
-        assert!(cue_at(&cues, 0).is_none());
-    }
-
-    #[test]
-    fn cues_follow_the_words() {
-        let w = |a, b, t: &str| (a, b, t.to_string());
-        let seg = vec![
-            w(1000, 1300, "Bonjour"),
-            w(1300, 1500, "à"),
-            w(1500, 2000, "tous,"),
-            w(2000, 2600, "aujourd'hui"),
-            w(2600, 2800, "on"),
-            w(2800, 3000, "va"),
-            w(3000, 3400, "enregistrer"),
-            w(3400, 3700, "l'écran"),
-            w(3700, 4000, "avec"),
-            w(4000, 4600, "KmerHosting"),
-            w(4600, 4900, "et"),
-            w(4900, 5600, "Rekko."),
-        ];
-        let cues = cues_from_words(&[seg.clone(), vec![w(5500, 6000, "Merci.")]]);
-        assert_eq!(cues[0].lines, ["Bonjour à tous, aujourd'hui on va", "enregistrer l'écran avec KmerHosting et"]);
-        assert_eq!((cues[0].start, cues[0].end), (1000, 4900));
-        assert_eq!(cues[0].words.len(), 12 - 1);
-        assert_eq!(cues[1].lines, ["Rekko."]);
-        // The second passage starts before the first ended: no overlap.
-        assert_eq!((cues[1].start, cues[1].end, cues[2].start), (4900, 5500, 5500));
-        // The word being said.
-        assert_eq!(word_at(&cues[0], 1000), Some(0));
-        assert_eq!(word_at(&cues[0], 2100), Some(3));
-        assert_eq!(word_at(&cues[0], 4700), Some(10));
-        assert_eq!(word_at(&cues[0], 999), None);
-        // A word longer than a line is cut and its time shared.
-        let long = "a".repeat(LINE_CHARS + 8);
-        let c = cues_from_words(&[vec![w(0, 1000, &long)]]);
-        assert_eq!(c[0].lines.iter().map(|l| l.len()).collect::<Vec<_>>(), [LINE_CHARS, 8]);
-        assert_eq!(c[0].words, [(0, 500), (500, 1000)]);
-        assert!(cues_from_words(&[vec![], vec![w(0, 1, "  ")]]).is_empty());
-    }
-
-    #[test]
-    fn srt_format() {
-        let cues = vec![Cue { start: 1500, end: 3_723_004, lines: vec!["a".into(), "b".into()], words: vec![] }];
-        assert_eq!(srt(&cues), "1\n00:00:01,500 --> 01:02:03,004\na\nb\n\n");
     }
 
     fn moving(from: u64, to: u64) -> Vec<crate::screen_watch::Change> {
@@ -1244,7 +829,6 @@ mod tests {
         let t = Timeline::with_speeds(20_000, &[(1000, 2000)], &[(5000, 13_000, 4)], 0, 0);
         // 1 s cut, 8 s played in 2 s: 13 s of video.
         assert_eq!(t.kept_ms(), 13_000);
-        assert_eq!(t.kept_source_ms(), 19_000);
         assert_eq!(t.output_ms(), 13_000);
         assert!(!t.is_identity());
         // 5 s in the recording is 4 s into the video; 9 s is 1 s later.
@@ -1254,8 +838,6 @@ mod tests {
         assert_eq!(t.at(5000.0), At::Source(9000.0));
         assert_eq!(t.at(6500.0), At::Source(13_500.0));
         assert_eq!(t.to_output(1500), None);
-        // Words go through the same way.
-        assert_eq!(t.words_to_output(&[(14_000, 14_500, "hi".into())]), vec![(7000, 7500, "hi".into())]);
         // A speed of 1 changes nothing.
         let plain = Timeline::with_speeds(10_000, &[], &[(1000, 2000, 1)], 0, 0);
         assert!(plain.is_identity());

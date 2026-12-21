@@ -90,20 +90,6 @@ impl VideoIn {
         Ok(())
     }
 
-    /// Goes to `hns` (100 ns units): the next frames start at the key frame
-    /// before it.
-    pub fn seek(&mut self, hns: i64) -> Result<(), String> {
-        use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
-        let mut v = PROPVARIANT::default();
-        unsafe {
-            (*v.Anonymous.Anonymous).vt = windows::Win32::System::Variant::VT_I8;
-            (*v.Anonymous.Anonymous).Anonymous.hVal = hns.max(0);
-            self.reader.SetCurrentPosition(&windows::core::GUID::zeroed(), &v).map_err(err("couldn't go to that moment"))?;
-        }
-        self.done = false;
-        Ok(())
-    }
-
     /// The next frame into `out` (tight `width × height` NV12) and its time
     /// in 100 ns units; None at the end.
     pub fn next(&mut self, out: &mut Vec<u8>) -> Result<Option<i64>, String> {

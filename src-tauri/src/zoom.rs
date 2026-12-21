@@ -587,57 +587,6 @@ impl ZoomTrack {
     }
 }
 
-/// The horizontal path of a narrow window (`width` as a share of the frame)
-/// that follows the mouse.
-pub struct FollowTrack {
-    xs: Vec<f32>,
-    width: f32,
-}
-
-impl FollowTrack {
-    /// `moves`: mouse positions over time (`t` in ms, `x` as a share).
-    pub fn build(moves: &[Focus], duration_ms: u64, width: f32) -> Self {
-        let width = width.clamp(0.01, 1.0);
-        let half = width / 2.0;
-        let mut mv: Vec<Focus> = moves.iter().filter(|m| m.x.is_finite()).copied().collect();
-        mv.sort_by_key(|m| m.t);
-        let n = (duration_ms / STEP_MS + 1) as usize;
-        let start = mv.first().map_or(0.5, |m| m.x.clamp(0.0, 1.0));
-        let mut anchor = start;
-        let mut spring = Spring { x: start.clamp(half, 1.0 - half), v: 0.0, omega: 3.5 };
-        let mut next = 0;
-        let mut xs = Vec::with_capacity(n);
-        let dt = STEP_MS as f32 / 1000.0;
-        for i in 0..n {
-            let t = i as u64 * STEP_MS;
-            while next < mv.len() && mv[next].t <= t {
-                let x = mv[next].x.clamp(0.0, 1.0);
-                // Move only when the mouse leaves the middle of the window.
-                if (x - anchor).abs() > width * 0.3 {
-                    anchor = x;
-                }
-                next += 1;
-            }
-            spring.step(anchor.clamp(half, 1.0 - half), dt);
-            xs.push(spring.x.clamp(half, 1.0 - half));
-        }
-        FollowTrack { xs, width }
-    }
-
-    /// Left edge and width of the window at `t_ms`, as shares of the frame.
-    pub fn at(&self, t_ms: f64) -> (f32, f32) {
-        if self.xs.is_empty() {
-            return (0.5 - self.width / 2.0, self.width);
-        }
-        let pos = (t_ms.max(0.0) / STEP_MS as f64).min((self.xs.len() - 1) as f64);
-        let i = pos.floor() as usize;
-        let f = (pos - i as f64) as f32;
-        let a = self.xs[i];
-        let b = self.xs[(i + 1).min(self.xs.len() - 1)];
-        (a + (b - a) * f - self.width / 2.0, self.width)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -868,35 +817,6 @@ mod tests {
     #[test]
     fn crop_of_full_view_is_the_frame() {
         assert_eq!(View::FULL.crop(1280, 720), (0.0, 0.0, 1280.0, 720.0));
-    }
-
-    #[test]
-    fn follow_moves_only_when_the_mouse_leaves_the_middle() {
-        let w = 0.3;
-        let moves = [
-            click(0, 0.5, 0.5),
-            click(1000, 0.55, 0.5), // inside: stays
-            click(3000, 0.95, 0.5), // out: follows to the right edge
-        ];
-        let f = FollowTrack::build(&moves, 10_000, w);
-        let (x, width) = f.at(2000.0);
-        assert!((x + width / 2.0 - 0.5).abs() < 1e-3);
-        let (x, width) = f.at(9000.0);
-        assert!((x + width - 1.0).abs() < 0.01, "{x}");
-        for t in (0..10_000).step_by(10) {
-            let (x, width) = f.at(t as f64);
-            assert!(x >= -1e-4 && x + width <= 1.0 + 1e-4);
-        }
-        // Smooth.
-        let mut prev = f.at(0.0).0;
-        for t in (0..10_000).step_by(10) {
-            let x = f.at(t as f64).0;
-            assert!((x - prev).abs() < 0.01);
-            prev = x;
-        }
-        // No mouse: centred.
-        let f = FollowTrack::build(&[], 1000, w);
-        assert!((f.at(500.0).0 - 0.35).abs() < 1e-4);
     }
 
     fn change(t: u64, x0: f32, y0: f32, x1: f32, y1: f32, kind: Kind) -> Change {

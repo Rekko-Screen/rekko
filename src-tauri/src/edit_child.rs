@@ -57,9 +57,11 @@ pub enum Outcome {
 
 /// The editing `req` asks for.
 pub fn job_of(req: &EditRequest) -> Result<post::Job, String> {
-    let effects: Effects = serde_json::from_value(req.effects.clone()).map_err(|e| format!("The editing settings can't be read ({e})."))?;
-    let plan: Plan = serde_json::from_value(req.plan.clone()).map_err(|e| format!("The editing settings can't be read ({e})."))?;
-    let mut job = crate::studio_run::make_job(Path::new(&req.path), effects, &plan, req.data_dir.clone())?;
+    let effects: Effects = serde_json::from_value(req.effects.clone())
+        .map_err(|e| format!("The editing settings can't be read ({e})."))?;
+    let plan: Plan = serde_json::from_value(req.plan.clone())
+        .map_err(|e| format!("The editing settings can't be read ({e})."))?;
+    let mut job = crate::studio_run::make_job(Path::new(&req.path), effects, &plan)?;
     if !req.hardware {
         job.config.hardware = false;
     }
@@ -339,7 +341,6 @@ fn self_test_in(dir: &Path) -> Result<String, String> {
         path: path.to_string_lossy().into_owned(),
         effects: serde_json::json!({ "autoZoom": true, "zoomLevel": 1.5, "cursorHighlight": true, "cursorStyle": "clicks" }),
         plan: serde_json::json!({ "export": "original", "finish": { "height": 0, "fps": 0, "boost": false } }),
-        data_dir: dir.to_path_buf(),
         hardware: false,
     };
     let target = dir.join("Self test - Edited.mp4");

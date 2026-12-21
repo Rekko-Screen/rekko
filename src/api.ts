@@ -111,41 +111,9 @@ export type Effects = {
   cursorColor: string;
   keystrokes: boolean;
   drawing: boolean;
-  /** Sentences said again: the first try is cut (Studio). */
-  cutRetakes: boolean;
   autoZoom: boolean;
   zoomLevel: number;
   removeSilences: boolean;
-  subtitles: boolean;
-  subtitleLanguage: string;
-  subtitleWords: string;
-  subtitleTarget: string;
-  cutFillers: boolean;
-  autoChapters: boolean;
-  autoShorts: boolean;
-  youtubeText: boolean;
-  subtitleFiles: boolean;
-  subtitleFileSpoken: boolean;
-  subtitleFileEnglish: boolean;
-  intro: boolean;
-  introTitle: string;
-  introName: string;
-  introLogo: string;
-  introMs: number;
-  outro: boolean;
-  outroText: string;
-  outroMs: number;
-  endScreen: boolean;
-  subscribe: boolean;
-  cardLook: string;
-  cardMotion: string;
-  cardColor: string;
-  cardAccent: string;
-  logoSize: string;
-  logoPlace: string;
-  cardMusic: string;
-  musicVolume: number;
-  shortExport: boolean;
   /** What the smart zoom follows (Settings → Tools); missing does what it did before 0.25. */
   smartZoom?: { typing: boolean; clicks: boolean; screen: boolean; output: boolean; hover: boolean };
   /** Cut dead time: silent pauses cut, waits sped up `speed` times. */
@@ -183,22 +151,10 @@ export type Finished = {
 /** What the editing after a recording made. */
 export type Edited = {
   path: string;
-  /** The video itself was changed (not only a chapter list written). */
+  /** The video itself was changed. */
   edited: boolean;
   sizeBytes: number;
   durationMs: number;
-  shortPath: string | null;
-  /** Chapter list for a YouTube description. */
-  chapters: string | null;
-  chaptersPath: string | null;
-  subtitlesPath: string | null;
-  /** Subtitle files saved next to the video (Wizard). */
-  subtitleFiles: string[];
-  /** The best moments as vertical Shorts (Wizard), in time order. */
-  shortPaths: string[];
-  /** Title, description and tags for YouTube (Wizard). */
-  youtube: { title: string; description: string; tags: string[] } | null;
-  youtubePath: string | null;
   /** What didn't work while the rest did. */
   warnings: string[];
 };
@@ -230,10 +186,6 @@ export type UnfinishedEdit = {
 };
 /** A recording saved at start after Rekko closed during it. */
 export type Recovered = { path: string; durationMs: number; sizeBytes: number; video: boolean; editable: boolean; saved: boolean };
-export type ModelStatus = { ready: boolean; downloading: boolean; supported: boolean };
-export type ModelProgress = { done: number; total: number };
-export type ModelDone = { ok: boolean; error: string | null };
-
 export type Status = {
   state: "idle" | "starting" | "recording" | "ended";
   elapsed_ms: number;
@@ -261,43 +213,8 @@ export type Recording = {
   /** Seconds since the Unix epoch. */
   modified: number;
   duration_ms: number | null;
-  /** Made from another recording by Studio (a YouTube video, a Short…). */
+  /** Made from another recording (the "- Edited" copy, or by Studio before 0.23). */
   made?: boolean;
-};
-
-/** A file Studio made from a recording. */
-export type Made = {
-  kind: "youtube" | "vertical" | "light" | "edited" | "thumbnail" | "short" | "chapters" | "text" | "subtitles";
-  path: string;
-  name: string;
-  sizeBytes: number;
-  modified: number;
-};
-
-/** What Studio shows of a recording. */
-export type StudioInfo = {
-  width: number;
-  height: number;
-  fps: number;
-  durationMs: number;
-  audio: boolean;
-  /** Mouse and clicks were saved with it. */
-  hasEvents: boolean;
-  /** Words already heard (for this language and these custom words). */
-  transcript: [number, number, string][][] | null;
-  made: Made[];
-  /** Chapter marks made while recording (ms). */
-  chapters: number[];
-  /** The camera bubble was in the video (Studio can make layouts from it). */
-  camera: boolean;
-  /** Layouts were switched while recording (they are in the picture already). */
-  liveLayouts: boolean;
-  /** "Redo" marks made while recording. */
-  redos: number;
-  /** The mouse was saved (for the cursor highlight). */
-  hasMouse: boolean;
-  /** Shortcuts were drawn into the picture while recording. */
-  keysLive: boolean;
 };
 
 /** How the screen and the camera share the frame. */
@@ -307,24 +224,12 @@ export type Layout = "screen" | "camera" | "sideBySide";
 export type SoundRegion = { startMs: number; endMs: number; gainDb: number };
 export type Sound = { gainDb: number; mono: boolean; enhance: boolean; regions: SoundRegion[] };
 
-/** A picture or video put on the video track (recording time). */
-export type Insert = { path: string; kind: "image" | "video"; startMs: number; lenMs: number; fromMs: number };
-
-/** The recording's sound drawn for the audio track: 0 to 255 per slice, each side. */
-export type Wave = { durationMs: number; stereo: boolean; left: number[]; right: number[]; peakDb: number };
-export type Media = { kind: "image" | "video"; width: number; height: number; durationMs: number };
-export type Hearing = { path: string; percent: number; detail: string };
-
-export type StudioPlanArg = {
+/** How the edited copy is made (see `studio::Plan`). */
+export type EditPlan = {
   trimStartMs: number;
   trimEndMs: number;
   removed: [number, number][];
-  export: "youtube" | "vertical" | "light" | "original";
-  music: string;
-  musicVolume: number;
-  layouts: [number, Layout][];
-  chapters: number[] | null;
-  inserts: Insert[];
+  export: "youtube" | "light" | "original";
   sound: Sound;
   finish?: { height: number; fps: number; boost: boolean } | null;
 };
@@ -370,11 +275,6 @@ export const api = {
   setShortcuts: (shortcuts: Record<ShortcutAction, string | null>) => call<ShortcutsResult>("set_shortcuts", { shortcuts }),
   /** Shows or hides the notes window (hidden from recordings). */
   openNotes: () => call<void>("open_notes"),
-  subtitleModelStatus: () => call<ModelStatus>("subtitle_model_status"),
-  /** Downloads the speech model. Progress: "model-progress", then "model-done". */
-  downloadSubtitleModel: () => call<void>("download_subtitle_model"),
-  cancelModelDownload: () => call<void>("cancel_model_download"),
-  /** Stops the editing after a recording; the recording stays as recorded. */
   /** Stops the editing of `path` (waiting or running), or the one running now. */
   cancelEditing: (path?: string) => call<void>("cancel_editing", { path: path ?? null }),
   /** Camera background: "off", "blur", or "silhouette" (the person alone). */
@@ -411,15 +311,10 @@ export const api = {
   listRecordings: (dirs: string[]) => call<Recording[]>("list_recordings", { dirs }),
   deleteRecordings: (paths: string[]) => call<void>("delete_recordings", { paths }),
   openPath: (path: string) => call<void>("open_path", { path }),
-  /** Opens a page of the Rekko or Rekko Editor GitHub repository in the browser. */
+  /** Opens a page of the Rekko GitHub repository in the browser. */
   openUrl: (url: string) => call<void>("open_url", { url }),
   /** This PC's memory, video memory and processor (for the camera notice). */
   pcSpecs: () => call<PcSpecs>("pc_specs"),
-  /** Where Rekko Editor is on this PC, or null. `picked`: the copy the user pointed to. */
-  editorStatus: (picked: string | null) => call<string | null>("editor_status", { picked }),
-  /** Opens `path` (or just the app) in Rekko Editor with these settings and the Studio projects kept here. Fails with "not installed". */
-  openEditor: (path: string | null, picked: string | null, settings: unknown, projects: { path: string; project: unknown }[]) =>
-    call<void>("open_editor", { path, picked, settings, projects }),
   /** Rekko's newest release on GitHub: its tag and download. */
   checkUpdate: () => call<Latest>("check_update"),
   /** Every version Rekko can be changed to, newest first (0.10.0 and later). */
@@ -431,31 +326,13 @@ export const api = {
   revealPath: (path: string) => call<void>("reveal_path", { path }),
   openLogFolder: () => call<void>("open_log_folder"),
   setExcludeFromCapture: (exclude: boolean) => call<boolean>("set_exclude_from_capture", { exclude }),
-  /** What Studio shows of a recording. */
-  studioInfo: (path: string, language: string, words: string) => call<StudioInfo>("studio_info", { path, language, words }),
-  /** The words of a recording, by sentence (heard once, then kept). Progress: "studio-hearing". */
-  studioTranscript: (path: string, effects: Effects) => call<[number, number, string][][]>("studio_transcript", { path, effects }),
-  /** A picture of the recording at `atMs`, `width` wide (JPEG data URL). */
-  studioFrame: (path: string, atMs: number, width: number) => call<string>("studio_frame", { path, atMs: Math.max(0, Math.round(atMs)), width }),
   /** Records `secs` of the microphone (its switch must be on) and cleans a copy up with `voice`. */
   micTest: async (secs: number, voice: VoiceSel) => {
     const t = await call<MicTest>("mic_test", { secs, voice });
     return { ...t, beforeUrl: convertFileSrc(t.before), afterUrl: convertFileSrc(t.after) };
   },
-  /** The address Studio's player plays a recording from (MP4 only), or an error. */
-  studioPlayUrl: async (path: string) => {
-    await call<void>("studio_allow_play", { path });
-    return convertFileSrc(path);
-  },
-  /** The recording's sound drawn for the audio track (worked out once, then kept). */
-  studioWave: (path: string) => call<Wave>("studio_wave", { path }),
-  /** What a picture or video for the video track is (an error if Rekko can't read it). */
-  studioMedia: (path: string) => call<Media>("studio_media", { path }),
-  /** A 1280 × 720 thumbnail from the picture at `atMs`; saved next to the recording when `save`. */
-  studioThumbnail: (path: string, atMs: number, title: string, accent: string, save: boolean) =>
-    call<{ path: string; preview: string }>("studio_thumbnail", { path, atMs: Math.max(0, Math.round(atMs)), title, accent, save }),
-  /** Starts making a new video from a recording (the recording stays). Progress: "post-progress", then "post-done" for `path`. Returns the new video's path. */
-  studioMake: (path: string, effects: Effects, plan: StudioPlanArg) => call<string>("studio_make", { path, effects, plan }),
+  /** Starts making the edited copy of a recording (the recording stays). Progress: "post-progress", then "post-done" for `path`. Returns the new video's path. */
+  studioMake: (path: string, effects: Effects, plan: EditPlan) => call<string>("studio_make", { path, effects, plan }),
   /** Editings that failed, or that Rekko closed before they were done. */
   unfinishedEdits: () => call<UnfinishedEdit[]>("unfinished_edits"),
   /** Starts an editing again (on the processor after a first try). Returns the recording it edits. */
@@ -464,8 +341,6 @@ export const api = {
   forgetEdit: (target: string) => call<void>("forget_edit", { target }),
   /** Saves what recordings cut short by Rekko closing or crashing hold, and lists them. */
   recoverRecordings: () => call<Recovered[]>("recover_recordings"),
-  /** A picture of the intro (or outro) as these settings make it: a PNG data URL, or null when it has nothing to show. */
-  cardPreview: (effects: Effects, outro: boolean) => call<string | null>("card_preview", { effects, outro }),
 };
 
 export function formatTimecode(ms: number) {

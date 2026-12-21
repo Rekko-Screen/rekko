@@ -25,8 +25,6 @@ pub struct EditRequest {
     /// The settings of the editing, as the UI sent them.
     pub effects: serde_json::Value,
     pub plan: serde_json::Value,
-    /// Where the speech model lives.
-    pub data_dir: PathBuf,
     /// False: the processor encodes, even if the recording used the
     /// graphics card (a second try).
     pub hardware: bool,

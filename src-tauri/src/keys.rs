@@ -218,19 +218,6 @@ impl KeyFeed {
     }
 }
 
-/// Replays a list of (time, label) to what shows at `t` (for editing after
-/// the recording, where shortcuts are drawn from the log).
-pub fn feed_at(log: &[(u64, String)], t: u64, show_ms: u64) -> Option<(String, u64)> {
-    let mut feed = KeyFeed::default();
-    // Only the last few seconds matter (the log is in time order).
-    let window = show_ms + 1500 * MAX_SHOWN as u64;
-    let from = log.partition_point(|k| k.0 + window <= t);
-    for (at, label) in log[from..].iter().take_while(|k| k.0 <= t) {
-        feed.push(*at, label);
-    }
-    feed.line(t, show_ms)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -296,14 +283,5 @@ mod tests {
         // A repeat after a pause starts over.
         f.push(9000, "D");
         assert_eq!(f.line(9010, 1200).unwrap().0, "D");
-    }
-
-    #[test]
-    fn replay_matches_live() {
-        let log: Vec<(u64, String)> =
-            vec![(0, "Ctrl + Z".into()), (300, "Ctrl + Z".into()), (900, "Ctrl + S".into()), (20_000, "Enter".into())];
-        assert_eq!(feed_at(&log, 1000, 1200).unwrap().0, "Ctrl + Z ×2   Ctrl + S");
-        assert_eq!(feed_at(&log, 5000, 1200), None);
-        assert_eq!(feed_at(&log, 20_100, 1200), Some(("Enter".into(), 100)));
     }
 }

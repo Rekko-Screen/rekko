@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { adviceFor, listOf, needsMic } from "./advice.ts";
+import { adviceFor, listOf } from "./advice.ts";
 import { DEFAULT_PREFS, type Prefs } from "./model.ts";
 
 const base = (o: Partial<Prefs> = {}): Prefs => ({ ...DEFAULT_PREFS, ...o });
@@ -33,12 +33,7 @@ test("the processor with 4K at 60 fps", () => {
   assert.deepEqual(a.map((x) => x.id), ["processor-heavy"]);
 });
 
-test("features that need the microphone", () => {
-  assert.deepEqual(needsMic(base({ cutRetakes: true })), []);
-  assert.deepEqual(needsMic(base({ subtitles: true, removeSilences: true })), [], "Studio steps only count when they run after recording");
-  const after = needsMic(base({ editAfterRecording: true, subtitles: true, removeSilences: true, cutRetakes: true }));
-  assert.ok(after.includes("cutting retakes"));
-  assert.ok(after.includes("subtitles") && after.includes("silence removal"));
+test("lists read plainly", () => {
   assert.equal(listOf(["a"]), "a");
   assert.equal(listOf(["a", "b", "c"]), "a, b and c");
 });
@@ -97,12 +92,6 @@ test("a steady voice without noise removal", () => {
   // Strong: one warning, not two.
   const strong = adviceFor(base({ mic: true, steadyVoice: true }), base({ mic: true, steadyVoice: true, steadyStrength: "strong" }));
   assert.deepEqual(strong.map((x) => x.id), ["strong-steady-breaths"]);
-});
-
-test("the voice cleaned twice", () => {
-  const a = adviceFor(base({ mic: true, cleanVoice: true }), base({ mic: true, cleanVoice: true, noiseRemoval: true }));
-  assert.deepEqual(a.map((x) => x.id), ["voice-cleaned-twice"]);
-  assert.deepEqual(a[0].fix.changes, { cleanVoice: false });
 });
 
 test("strong noise removal", () => {
