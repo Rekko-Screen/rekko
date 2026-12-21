@@ -3186,3 +3186,21 @@ html[data-keyboard] .source:has(select:focus) {
   padding-left: 12px;
   border-left: 2px solid var(--line);
 }
+
+/* Settings → Audio: the microphone test's two players. */
+.mic-test {
+  display: grid;
+  gap: 6px;
+  padding: 6px 12px 10px;
+}
+.mic-test-row {
+  display: grid;
+  grid-template-columns: minmax(110px, auto) 1fr;
+  align-items: center;
+  gap: 10px;
+  font-size: 12px;
+}
+.mic-test-row audio {
+  width: 100%;
+  height: 32px;
+}

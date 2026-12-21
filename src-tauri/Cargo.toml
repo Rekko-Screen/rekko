@@ -1,6 +1,6 @@
 [package]
 name = "rekko"
-version = "0.25.1"
+version = "0.26.0"
 description = "Screen recorder for Windows 10/11"
 license = "AGPL-3.0-or-later"
 repository = "https://github.com/toscani-tenekeu/rekko"
@@ -29,6 +29,8 @@ ab_glyph = "0.2"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 tract-onnx = "0.23"
 sha2 = "0.11"
+# Background noise removal on the microphone (RNNoise, pure Rust).
+nnnoiseless = { version = "0.5", default-features = false }
 
 [features]
 default = ["subtitles"]
@@ -75,6 +77,13 @@ strip = true
 opt-level = 3
 
 [profile.release.package.tract-core]
+opt-level = 3
+
+# Noise removal runs on every 10 ms of the microphone while recording.
+[profile.release.package.nnnoiseless]
+opt-level = 3
+
+[profile.release.package.rustfft]
 opt-level = 3
 
 # Patched copy of windows-capture 2.0.1: see vendor/windows-capture/README.md.

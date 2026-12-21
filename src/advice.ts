@@ -1,4 +1,4 @@
-import { type Prefs, cutsDeadTime, editsAfterRecording, fullSizeZoom, resolutionLabel } from "./model.ts";
+import { type Prefs, cleansVoice, cutsDeadTime, editsAfterRecording, fullSizeZoom, resolutionLabel } from "./model.ts";
 
 /** A warning about settings that get in each other's way, with a way out. */
 export type Advice = {
@@ -191,6 +191,46 @@ const RULES: Rule[] = [
       body: `The graphics card makes the picture ${resolutionLabel(p.resolution)} with its own filter, which keeps less of very small text than the processor's. At Original size nothing is scaled.`,
       fix: { label: "Record at Original size", changes: { resolution: "original" } },
       keep: "Keep it",
+    }),
+  },
+  {
+    id: "steady-voice-raises-noise",
+    when: (p) => p.steadyVoice && p.steadyStrength !== "strong" && !p.noiseRemoval && p.mic,
+    advice: () => ({
+      title: "A steady voice also raises the room noise",
+      body: "When your voice is raised, the noise behind it (a fan, the street, the PC) comes up with it. Remove background noise keeps it down.",
+      fix: { label: "Remove background noise", changes: { noiseRemoval: true } },
+      keep: "Leave it",
+    }),
+  },
+  {
+    id: "voice-cleaned-twice",
+    when: (p) => cleansVoice(p) && p.cleanVoice,
+    advice: () => ({
+      title: "Your voice would be cleaned twice",
+      body: "Clean voice (in Rekko Editor) cleans the voice again after the recording. On a voice already cleaned while recording, it can sound flat and the pauses too quiet.",
+      fix: { label: "Turn off Clean voice", changes: { cleanVoice: false } },
+      keep: "Keep both",
+    }),
+  },
+  {
+    id: "strong-noise-music",
+    when: (p) => p.noiseRemoval && p.noiseStrength === "strong" && p.mic,
+    advice: () => ({
+      title: "Strong noise removal keeps only speech",
+      body: "Music, an instrument or a sound you make on purpose near the microphone can be removed too, and a soft voice can sound a little metallic. Medium keeps a trace of the room and sounds more natural.",
+      fix: { label: "Use Medium", changes: { noiseStrength: "medium" } },
+      keep: "Keep Strong",
+    }),
+  },
+  {
+    id: "strong-steady-breaths",
+    when: (p) => p.steadyVoice && p.steadyStrength === "strong" && !p.noiseRemoval && p.mic,
+    advice: () => ({
+      title: "Strong steady volume brings up breaths and clicks",
+      body: "It raises a soft voice by up to 22 dB, and everything around it comes up too. With Remove background noise on, the pauses stay quiet.",
+      fix: { label: "Remove background noise", changes: { noiseRemoval: true } },
+      keep: "Leave it",
     }),
   },
 ];

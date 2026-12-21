@@ -30,8 +30,12 @@ export type AreaSel = { kind: "area"; monitor: string; x: number; y: number; wid
 export type SourceSel = { kind: "monitor"; id: string } | { kind: "window"; id: string } | AreaSel;
 /** Video resolution: the source's own, or a preset height (width follows the source's shape, never upscaled). */
 export type Resolution = "original" | "2160" | "1440" | "1080" | "720" | "480" | "360" | "240" | "144";
-/** `enhance`: microphone clean-up (filtering, noise reduction, level control). */
-export type AudioSel = { mic: boolean; system: boolean; enhance: boolean };
+/** Background noise removal and steady voice level on the microphone, while recording (0.26). */
+export type VoiceSel = { noise: "off" | "light" | "medium" | "strong"; level: "off" | "gentle" | "normal" | "strong" };
+/** `enhance`: the microphone clean-up before 0.21 (always off now); `voice`: what replaced it in 0.26. */
+export type AudioSel = { mic: boolean; system: boolean; enhance: boolean; voice: VoiceSel };
+/** The microphone test: the same seconds as they came in and cleaned up, and what was measured (dBFS). */
+export type MicTest = { before: string; after: string; room_before: number; room_after: number; voice_before: number; voice_after: number };
 /** Live input levels (0..1) for the meters; `mic_ready`: the microphone is open and really capturing. */
 export type Levels = {
   mic: number;
@@ -419,6 +423,11 @@ export const api = {
   studioTranscript: (path: string, effects: Effects) => call<[number, number, string][][]>("studio_transcript", { path, effects }),
   /** A picture of the recording at `atMs`, `width` wide (JPEG data URL). */
   studioFrame: (path: string, atMs: number, width: number) => call<string>("studio_frame", { path, atMs: Math.max(0, Math.round(atMs)), width }),
+  /** Records `secs` of the microphone (its switch must be on) and cleans a copy up with `voice`. */
+  micTest: async (secs: number, voice: VoiceSel) => {
+    const t = await call<MicTest>("mic_test", { secs, voice });
+    return { ...t, beforeUrl: convertFileSrc(t.before), afterUrl: convertFileSrc(t.after) };
+  },
   /** The address Studio's player plays a recording from (MP4 only), or an error. */
   studioPlayUrl: async (path: string) => {
     await call<void>("studio_allow_play", { path });

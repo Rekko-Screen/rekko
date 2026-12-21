@@ -23,6 +23,8 @@ import type {
   SourceSel,
   Sources,
   VideoFormat,
+  VoiceSel,
+  MicTest,
 } from "./api";
 import { DEFAULT_SHORTCUTS, normalizeShortcut } from "./shortcuts.ts";
 
@@ -226,7 +228,22 @@ export type Prefs = {
   screenTuned: boolean;
   /** The picture is converted on the graphics card. */
   gpuConvert: boolean;
+
+  // Voice while recording (0.26), on the microphone only.
+  /** Fans, hum, keyboard and room noise removed from the microphone. */
+  noiseRemoval: boolean;
+  noiseStrength: NoiseStrength;
+  /** The voice raised when it gets quieter and lowered when it gets louder. */
+  steadyVoice: boolean;
+  steadyStrength: SteadyStrength;
 };
+
+/** How much background noise is removed. */
+export const NOISE_STRENGTHS = ["light", "medium", "strong"] as const;
+export type NoiseStrength = (typeof NOISE_STRENGTHS)[number];
+/** How firmly the voice is held at one volume. */
+export const STEADY_STRENGTHS = ["gentle", "normal", "strong"] as const;
+export type SteadyStrength = (typeof STEADY_STRENGTHS)[number];
 
 /** How much faster a wait plays. */
 export const WAIT_SPEEDS = [2, 4, 8] as const;
@@ -473,6 +490,10 @@ export const DEFAULT_PREFS: Prefs = {
   smoothCursor: false,
   screenTuned: false,
   gpuConvert: false,
+  noiseRemoval: false,
+  noiseStrength: "medium",
+  steadyVoice: false,
+  steadyStrength: "normal",
 };
 
 type FormatInfo<T> = { id: T; label: string; note: string };
@@ -744,6 +765,10 @@ export function normalizePrefs(raw: unknown): Prefs {
     smoothCursor: bool(o.smoothCursor, d.smoothCursor),
     screenTuned: bool(o.screenTuned, d.screenTuned),
     gpuConvert: bool(o.gpuConvert, d.gpuConvert),
+    noiseRemoval: bool(o.noiseRemoval, d.noiseRemoval),
+    noiseStrength: oneOf(o.noiseStrength, NOISE_STRENGTHS, d.noiseStrength),
+    steadyVoice: bool(o.steadyVoice, d.steadyVoice),
+    steadyStrength: oneOf(o.steadyStrength, STEADY_STRENGTHS, d.steadyStrength),
   };
   // Two actions can't share a shortcut: any clash puts every shortcut back to its default.
   const seen = new Set<string>();
@@ -983,8 +1008,9 @@ export function recordOptions(p: Prefs, source: SourceSel | null, cameras: numbe
     source: audio ? null : source,
     fps: p.fps,
     resolution: recordResolution(p),
-    // The voice is cleaned up in Studio now: the recording keeps it as it was.
-    audio: { mic: p.mic, system: p.system, enhance: false },
+    // Studio's old clean-up stays off; noise removal and the steady level
+    // work on the microphone while recording.
+    audio: { mic: p.mic, system: p.system, enhance: false, voice: voiceOptions(p) },
     cursor: audio ? false : p.cursor,
     camera: cameraInUse(p, cameras) ? cameraOptions(p) : null,
     output_dir: folderFor(p, audio ? "audio" : "video"),
@@ -999,6 +1025,63 @@ export function recordOptions(p: Prefs, source: SourceSel | null, cameras: numbe
     screen_tuned: !audio && p.screenTuned,
     gpu_convert: !audio && p.gpuConvert,
   };
+}
+
+/** What the microphone gets while recording (nothing without the microphone). */
+export function voiceOptions(p: Prefs): VoiceSel {
+  return {
+    noise: p.mic && p.noiseRemoval ? p.noiseStrength : "off",
+    level: p.mic && p.steadyVoice ? p.steadyStrength : "off",
+  };
+}
+
+/** Names of the noise removal strengths. */
+export const NOISE_NAMES: Record<NoiseStrength, { label: string; title: string }> = {
+  light: { label: "Light", title: "Takes out most of the noise and keeps a little of the room" },
+  medium: { label: "Medium", title: "Takes out nearly all the noise, the voice stays natural" },
+  strong: { label: "Strong", title: "Takes out all it can: only speech is left" },
+};
+/** Names of the steady volume strengths. */
+export const STEADY_NAMES: Record<SteadyStrength, { label: string; title: string }> = {
+  gentle: { label: "Gentle", title: "Follows slowly and changes the voice by 10 dB at most" },
+  normal: { label: "Normal", title: "Evens out the voice in a second or two" },
+  strong: { label: "Strong", title: "Catches up fast, for a voice that moves around a lot" },
+};
+
+/** Seconds the microphone test records. */
+export const MIC_TEST_SECS = 6;
+
+/** Where the microphone test is at. */
+export type MicTestState = {
+  step: "idle" | "opening" | "listening" | "done" | "error";
+  /** Seconds left while listening. */
+  left?: number;
+  result?: MicTest & { beforeUrl: string; afterUrl: string };
+  /** The test used the suggested settings (both options were off). */
+  suggested?: boolean;
+  error?: string;
+};
+
+/** What the microphone test cleans with: the settings as they are, or the
+ *  suggested ones (Medium, Normal) when both are off, to hear them first. */
+export function micTestVoice(p: Prefs): { voice: VoiceSel; suggested: boolean } {
+  if (!cleansVoice(p)) return { voice: { noise: "medium", level: "normal" }, suggested: true };
+  return { voice: { noise: p.noiseRemoval ? p.noiseStrength : "off", level: p.steadyVoice ? p.steadyStrength : "off" }, suggested: false };
+}
+
+/** One line on what the test measured. */
+export function micTestSummary(t: MicTest, suggested: boolean): string {
+  const r = (v: number) => `${Math.round(v)} dB`;
+  const lowered = Math.round(t.room_before - t.room_after);
+  const room = lowered >= 3 ? `Room noise ${r(t.room_before)} → ${r(t.room_after)} (${lowered} dB quieter).` : `Room noise ${r(t.room_before)}, about the same.`;
+  const voice = `Voice ${r(t.voice_before)} → ${r(t.voice_after)}.`;
+  const tip = suggested ? " Turn on the options above to record like this." : "";
+  return `${room} ${voice}${tip}`;
+}
+
+/** The voice is cleaned up while recording. */
+export function cleansVoice(p: Prefs): boolean {
+  return p.noiseRemoval || p.steadyVoice;
 }
 
 /** The size recordings are made at: the screen's own with the full-size

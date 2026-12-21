@@ -4,6 +4,33 @@ All notable changes to Rekko are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [0.26.0] - 2026-12-21
+
+Download `Rekko_0.26.0_x64_Setup.exe` (installer) or `Rekko_0.26.0_x64_portable.zip` (unzip and
+run `Rekko.exe`, no installation). Windows 10 1903+ or Windows 11 (64-bit) with WebView2.
+
+### Added
+- **Your voice, cleaned while you record** (Settings → Audio → Your voice). Both work on the
+  microphone only, before it is mixed with system sound, and are off by default:
+  - **Remove background noise:** fans, hum, the keyboard, the street and the room are taken out
+    of the microphone (RNNoise, about 1 % of the processor), after an 80 Hz rumble filter, and
+    the pauses between sentences go quiet (they open 10 ms before each word, so nothing is cut).
+    **Light**, **Medium** or **Strong**: Light and Medium keep a trace of the room so the voice
+    sounds natural, Strong keeps only speech.
+  - **Keep my voice at a steady volume:** raises the voice when you move away from the
+    microphone or speak softly, lowers it when you come close or speak up, and a gentle
+    compressor evens out loud and soft words. It only moves while you speak, so pauses are
+    never pushed up. **Gentle**, **Normal** or **Strong**.
+  - **Test my microphone:** speak for 6 seconds, then listen to it as it came in and cleaned
+    up, with how much quieter the room got. With both options off it plays the suggested
+    settings (Medium, Normal) so you can hear them first. Nothing is saved.
+  - Noise removal holds the voice back 10 to 20 ms; the recorder takes that into account, so
+    the voice stays in time with the picture.
+- Four warnings when these get in the way of something: a steady volume without noise removal
+  (the room comes up with the voice), Strong steady volume (breaths and clicks come up too),
+  Strong noise removal (music or an instrument near the microphone can go too), and Clean voice
+  in Rekko Editor on a voice already cleaned (it would be cleaned twice).
+
 ## [0.25.1] - 2026-12-21
 
 Download `Rekko_0.25.1_x64_Setup.exe` (installer) or `Rekko_0.25.1_x64_portable.zip` (unzip and
