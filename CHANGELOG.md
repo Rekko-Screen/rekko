@@ -18,7 +18,6 @@ run `Rekko.exe`, no installation). Windows 10 1903+ or Windows 11 (64-bit) with 
   at 1.5× the recording's bitrate.
 - Two warnings: Lowest with Smart zoom (or Low with a zoom of 2× and more), since the zoom
   enlarges the soft text too, and Lowest or Low at 4K or 2K, which looks no sharper than Full HD.
-
 - **Edited copies that failed can be made again.** Under the recording, **Try again** makes the
   edited copy once more; an edited copy that wasn't made for another recording is listed with
   **Try again** and **Dismiss**. When the copy fails with the graphics card's encoder, Rekko tries
@@ -47,6 +46,19 @@ run `Rekko.exe`, no installation). Windows 10 1903+ or Windows 11 (64-bit) with 
 ### Fixed
 - When an editing finished, "Video edited." and **Play the edited video** only showed after
   opening Recordings and coming back. They show as soon as it is done.
+## [0.26.1] - 2026-12-21
+
+Download `Rekko_0.26.1_x64_Setup.exe` (installer) or `Rekko_0.26.1_x64_portable.zip` (unzip and
+run `Rekko.exe`, no installation). Windows 10 1903+ or Windows 11 (64-bit) with WebView2.
+
+### Fixed
+- **Sharper text with the graphics card's encoder.** A graphics card's encoder (AMD, Intel,
+  Nvidia) needs more bits than the processor's for the same picture: at the same bitrate, text
+  came out grainy and colour bled past the letters. On the graphics card, Rekko now gives it
+  half as much bitrate again and the settings made for screens (High profile, its best quality,
+  more bits for busy moments), which cost the processor nothing. If the encoder refuses those
+  settings, the usual ones are used, still with the higher bitrate. The processor's encoder is
+  unchanged.
 
 ## [0.26.0] - 2026-12-21
 

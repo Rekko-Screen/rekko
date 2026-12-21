@@ -323,6 +323,23 @@ pub struct WriterConfig {
     pub tuned: bool,
 }
 
+impl WriterConfig {
+    /// The settings the encoder gets. A graphics card's encoder (AMD, Intel,
+    /// Nvidia) is fast but needs more bits than the processor's for the same
+    /// picture: at the processor's bitrate and its default speed setting,
+    /// text gets grainy and colour bleeds past letters. So on the graphics
+    /// card it gets half as much bitrate again and the settings made for
+    /// screens (High profile, its best quality, more bits for busy moments),
+    /// which cost the processor nothing there.
+    fn for_encoder(&self) -> WriterConfig {
+        let codec = self.encoding.video.unwrap_or(VideoCodec::H264);
+        if !self.hardware || !self.video || codec == VideoCodec::Wmv9 {
+            return *self;
+        }
+        WriterConfig { bitrate: (self.bitrate as u64 * 3 / 2).min(80_000_000) as u32, tuned: true, ..*self }
+    }
+}
+
 /// Snapshot of the video stream's progress inside the sink writer.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct VideoStats {
@@ -505,6 +522,7 @@ impl Mp4Writer {
     }
 
     fn create_inner(path: &Path, cfg: &WriterConfig, fragmented: bool) -> windows::core::Result<Self> {
+        let cfg = &cfg.for_encoder();
         match Self::create_once(path, cfg, fragmented) {
             Err(e) if cfg.tuned => {
                 log::warn!("screen-tuned encoder settings refused ({e}); using the usual ones");
@@ -851,4 +869,39 @@ pub fn format_test(encoding: Encoding, path: &Path) -> Result<(), String> {
         w.write_audio(&silence)?;
     }
     w.finish(Some(HNS_PER_SEC / 2))
+}
+
+#[cfg(test)]
+mod encoder_settings_tests {
+    use super::*;
+
+    fn cfg(hardware: bool, format: VideoFormat) -> WriterConfig {
+        WriterConfig {
+            width: 1600,
+            height: 900,
+            fps: 30,
+            bitrate: 5_000_000,
+            audio_kbps: 0,
+            audio: true,
+            video: true,
+            hardware,
+            encoding: format.encoding(),
+            tuned: false,
+        }
+    }
+
+    #[test]
+    fn graphics_card_encoder_gets_more_bits_and_screen_settings() {
+        let gpu = cfg(true, VideoFormat::Mp4).for_encoder();
+        assert_eq!(gpu.bitrate, 7_500_000);
+        assert!(gpu.tuned);
+        let cpu = cfg(false, VideoFormat::Mp4).for_encoder();
+        assert_eq!(cpu.bitrate, 5_000_000);
+        assert!(!cpu.tuned);
+        let wmv = cfg(true, VideoFormat::Wmv).for_encoder();
+        assert_eq!(wmv.bitrate, 5_000_000);
+        assert!(!wmv.tuned);
+        let top = WriterConfig { bitrate: 70_000_000, ..cfg(true, VideoFormat::Mp4) }.for_encoder();
+        assert_eq!(top.bitrate, 80_000_000);
+    }
 }
