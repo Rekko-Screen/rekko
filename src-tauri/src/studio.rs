@@ -1,18 +1,16 @@
-//! Studio: turns a finished recording into new videos (the recording itself
-//! is never changed). What it needs from the recording (its size, the mouse
-//! and clicks, the camera's place) is saved next to it when recording stops,
-//! in `.rekko/<file name>.json`, with the words heard once they are.
+//! The "- Edited" copy of a recording (the recording itself is never
+//! changed). What it needs from the recording (its size, the mouse and
+//! clicks, the camera's place) is saved next to it when recording stops, in
+//! `.rekko/<file name>.json`.
 //!
 //! This file holds the parts that don't touch Windows: the saved details,
-//! what to cut, the export sizes, file names and the thumbnail picture.
+//! what to cut, the export sizes and file names.
 
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::compose::Layout;
 use crate::edit_audio::Sound;
-use crate::edit_plan::Timed;
 use crate::events::EventLog;
 
 /// Version of the saved details (older or newer ones are still read: every
@@ -38,24 +36,6 @@ pub struct Sidecar {
     pub keys_live: bool,
     /// Mouse, clicks, shortcuts, layouts and the camera's place.
     pub log: EventLog,
-    /// The words heard, once Studio has listened.
-    pub transcript: Option<Transcript>,
-}
-
-/// The words of a recording, by sentence, in recording time.
-#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
-#[serde(rename_all = "camelCase", default)]
-pub struct Transcript {
-    /// The language and custom words it was heard with.
-    pub key: String,
-    pub sentences: Vec<Vec<Timed>>,
-}
-
-/// The key a transcript is kept under: a new language or new custom words
-/// mean listening again.
-pub fn transcript_key(language: &str, custom_words: &str) -> String {
-    let words: Vec<&str> = custom_words.split([',', '\n', ';']).map(str::trim).filter(|w| !w.is_empty()).collect();
-    format!("v1|{}|{}", language.trim(), words.join(","))
 }
 
 /// The details of a recording made with `config`, `duration_ms` long.
@@ -73,7 +53,6 @@ pub fn details_of(config: &crate::mf_writer::WriterConfig, duration_ms: u64, key
         duration_ms,
         keys_live,
         log,
-        transcript: None,
     }
 }
 
@@ -121,8 +100,6 @@ pub enum Export {
     /// Up to 1080p, at the recording's frame rate, sharp for YouTube.
     #[default]
     Youtube,
-    /// 9:16 for Shorts, Reels and TikTok, following the mouse.
-    Vertical,
     /// Small enough to send: 720p, 30 fps.
     Light,
     /// The recording's own size and frame rate.
@@ -140,18 +117,6 @@ pub struct Plan {
     /// Passages removed by striking their words, in recording time.
     pub removed: Vec<(u64, u64)>,
     pub export: Export,
-    /// Music under the whole video, lowered while someone speaks.
-    pub music: String,
-    /// 0 to 100.
-    pub music_volume: u32,
-    /// The layout from each time on (recording time); empty keeps the
-    /// recording's own.
-    pub layouts: Vec<(u64, Layout)>,
-    /// Chapter starts (recording time); None keeps the marks made while
-    /// recording.
-    pub chapters: Option<Vec<u64>>,
-    /// Pictures and videos put on the video track.
-    pub inserts: Vec<Insert>,
     /// Volume, parts made louder or silent, one side, voice clean-up.
     pub sound: Sound,
     /// The edited copy made right after a recording: its own height and
@@ -191,34 +156,6 @@ impl Finish {
         out
     }
 }
-
-/// What an insert on the video track is.
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
-#[serde(rename_all = "lowercase")]
-pub enum InsertKind {
-    Image,
-    Video,
-}
-
-/// A picture or a video shown over the recording for a while; the
-/// recording's sound goes on under it.
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct Insert {
-    pub path: String,
-    pub kind: InsertKind,
-    /// When it starts, in recording time.
-    pub start_ms: u64,
-    pub len_ms: u64,
-    /// A video starts this far into itself.
-    #[serde(default)]
-    pub from_ms: u64,
-}
-
-/// At most this many inserts in one video.
-pub const MAX_INSERTS: usize = 50;
-/// Inserts are at least this long.
-pub const INSERT_MIN_MS: u64 = 300;
 
 /// Struck words closer together than this are cut as one passage, so the
 /// pause between them goes too.
@@ -262,126 +199,6 @@ impl Plan {
             (start, end)
         }
     }
-
-    /// The layout Studio was told to use at `t`, or None to keep the
-    /// recording's own.
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub fn layout_at(&self, t: u64) -> Option<Layout> {
-        if self.layouts.is_empty() {
-            return None;
-        }
-        Some(self.layouts.iter().filter(|l| l.0 <= t).max_by_key(|l| l.0).map(|l| l.1).unwrap_or_default())
-    }
-
-    /// The inserts that can be shown in a `dur` ms recording: inside it, long
-    /// enough, in order of their start, at most [`MAX_INSERTS`].
-    pub fn inserts(&self, dur: u64) -> Vec<Insert> {
-        let mut v: Vec<Insert> = self
-            .inserts
-            .iter()
-            .filter(|i| !i.path.trim().is_empty() && i.start_ms < dur)
-            .map(|i| Insert { len_ms: i.len_ms.min(dur - i.start_ms), ..i.clone() })
-            .filter(|i| i.len_ms >= INSERT_MIN_MS)
-            .take(MAX_INSERTS)
-            .collect();
-        v.sort_by_key(|i| i.start_ms);
-        v
-    }
-
-    /// The background music and its level (0 to 1), if any.
-    pub fn bed(&self) -> Option<(&str, f32)> {
-        let p = self.music.trim();
-        (!p.is_empty() && self.music_volume > 0).then(|| (p, self.music_volume.min(100) as f32 / 100.0))
-    }
-}
-
-/// The insert showing at `t` (recording time) and how far into it `t` is.
-/// The one that starts last is on top.
-pub fn insert_at(inserts: &[Insert], t: u64) -> Option<(usize, u64)> {
-    inserts.iter().enumerate().rev().find(|(_, i)| t >= i.start_ms && t < i.start_ms + i.len_ms).map(|(k, i)| (k, t - i.start_ms))
-}
-
-/// The recording's sound drawn on the audio track: the loudest sample of
-/// each slice of time, for each side.
-#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
-#[serde(rename_all = "camelCase", default)]
-pub struct Wave {
-    pub duration_ms: u64,
-    /// The two sides differ (true stereo); false when both carry the same.
-    pub stereo: bool,
-    /// 0 to 255 per slice.
-    pub left: Vec<u8>,
-    pub right: Vec<u8>,
-    /// Loudest moment of the whole sound, in dBFS.
-    pub peak_db: f32,
-}
-
-/// Slices of a [`Wave`] per second of sound (one per 25 ms), so the waves
-/// stay sharp when the timeline is stretched.
-pub const WAVE_PER_SEC: u64 = 40;
-/// A wave holds at least and at most this many slices (an hour and a quarter
-/// at 40 a second; longer recordings get wider slices).
-pub const WAVE_MIN_SLICES: usize = 400;
-pub const WAVE_MAX_SLICES: usize = 180_000;
-
-/// How many slices the wave of a `duration_ms` recording has.
-pub fn wave_slices(duration_ms: u64) -> usize {
-    ((duration_ms * WAVE_PER_SEC / 1000) as usize).clamp(WAVE_MIN_SLICES, WAVE_MAX_SLICES)
-}
-
-/// Builds a [`Wave`] from 48 kHz stereo pieces, in order.
-pub struct WaveBuilder {
-    frames: u64,
-    slices: usize,
-    left: Vec<u8>,
-    right: Vec<u8>,
-    /// How much the sides differ, against how loud they are.
-    diff: f64,
-    level: f64,
-    peak: f32,
-    duration_ms: u64,
-}
-
-impl WaveBuilder {
-    pub fn new(duration_ms: u64) -> Self {
-        let slices = wave_slices(duration_ms);
-        WaveBuilder {
-            frames: (duration_ms.max(1) * 48).max(1),
-            slices,
-            left: vec![0; slices],
-            right: vec![0; slices],
-            diff: 0.0,
-            level: 0.0,
-            peak: 0.0,
-            duration_ms,
-        }
-    }
-
-    /// Interleaved stereo starting at frame `at`.
-    pub fn push(&mut self, at: u64, pcm: &[i16]) {
-        for (j, f) in pcm.chunks_exact(2).enumerate() {
-            let i = (((at + j as u64) as u128 * self.slices as u128 / self.frames as u128) as usize).min(self.slices - 1);
-            let (l, r) = (f[0].unsigned_abs(), f[1].unsigned_abs());
-            let v = |x: u16| ((x as u32 * 255 + 16_383) / 32_768).min(255) as u8;
-            self.left[i] = self.left[i].max(v(l));
-            self.right[i] = self.right[i].max(v(r));
-            self.peak = self.peak.max(l.max(r) as f32 / 32_768.0);
-            self.diff += (f[0] as f64 - f[1] as f64).abs();
-            self.level += l as f64 + r as f64;
-        }
-    }
-
-    pub fn finish(self) -> Wave {
-        let stereo = self.level > 0.0 && self.diff / self.level > 0.03;
-        let peak_db = if self.peak > 0.0 { (20.0 * self.peak.log10()).max(-90.0) } else { -90.0 };
-        Wave { duration_ms: self.duration_ms, stereo, left: self.left, right: self.right, peak_db }
-    }
-}
-
-/// Where the drawn sound of `video` is kept.
-pub fn wave_path(video: &Path) -> PathBuf {
-    let name = video.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    video.with_file_name(".rekko").join(format!("{name}.wave.json"))
 }
 
 /// How the video Studio makes is written.
@@ -432,12 +249,6 @@ pub fn out_size(kind: Export, w: u32, h: u32, fps: u32, bitrate: u32) -> OutSize
             let b = rate(ow, oh, fps, 2_600_000.0).clamp(600_000, 1_200_000);
             OutSize { width: ow, height: oh, fps, bitrate: b, audio_kbps: 128, vertical: false }
         }
-        Export::Vertical => {
-            let (sw, sh) = short_size(h as usize);
-            let (sw, sh) = (sw as u32, sh as u32);
-            let b = rate(sw, sh, fps, 8_000_000.0).max(2_500_000);
-            OutSize { width: sw, height: sh, fps, bitrate: b, audio_kbps: 192, vertical: true }
-        }
         Export::Original => {
             let b = if bitrate > 0 { bitrate } else { rate(w, h, fps, 8_000_000.0) };
             OutSize { width: w, height: h, fps, bitrate: b.max(1_000_000), audio_kbps: 192, vertical: false }
@@ -445,55 +256,14 @@ pub fn out_size(kind: Export, w: u32, h: u32, fps: u32, bitrate: u32) -> OutSize
     }
 }
 
-/// Size of the vertical video for a recording `h` pixels high.
-pub fn short_size(h: usize) -> (usize, usize) {
-    let sh = h.min(1920) & !1;
-    ((sh * 9 / 16) & !1, sh)
-}
-
 /// The file name of a `kind` export of the recording called `stem`.
 pub fn output_name(stem: &str, kind: Export) -> String {
     let tag = match kind {
         Export::Youtube => "YouTube",
-        Export::Vertical => "Vertical",
         Export::Light => "Light",
         Export::Original => "Edited",
     };
     format!("{stem} - {tag}.mp4")
-}
-
-/// The file name of a recording's thumbnail.
-pub fn thumbnail_name(stem: &str) -> String {
-    format!("{stem} - Thumbnail.png")
-}
-
-/// What a file next to recording `stem` is, if Studio or the editing made
-/// it: "youtube", "vertical", "light", "edited", "short", "thumbnail",
-/// "subtitles", "chapters", "text".
-pub fn output_kind(stem: &str, file: &str) -> Option<&'static str> {
-    let rest = file.strip_prefix(stem)?;
-    let lower = rest.to_lowercase();
-    let kind = match lower.as_str() {
-        " - youtube.mp4" => "youtube",
-        " - vertical.mp4" => "vertical",
-        " - light.mp4" => "light",
-        " - edited.mp4" | " (edited).mp4" | " (edited).wmv" => "edited",
-        " - thumbnail.png" => "thumbnail",
-        " (short).mp4" => "vertical",
-        " chapters.txt" => "chapters",
-        " youtube.txt" => "text",
-        _ if lower.ends_with(".srt") && (lower == ".srt" || (lower.starts_with('.') && lower.len() <= 8)) => "subtitles",
-        _ if lower.starts_with(" (short ") && lower.ends_with(").mp4") => {
-            let n = &lower[" (short ".len()..lower.len() - ").mp4".len()];
-            if !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()) {
-                "short"
-            } else {
-                return None;
-            }
-        }
-        _ => return None,
-    };
-    Some(kind)
 }
 
 /// Whether a file Rekko lists is something made from another recording
@@ -504,88 +274,6 @@ pub fn is_made_file(name: &str) -> bool {
     let base = &lower[..dot];
     [" - youtube", " - vertical", " - light", " - edited", " - thumbnail", " (edited)", " (short)"].iter().any(|t| base.ends_with(t))
         || (base.ends_with(')') && base.rfind(" (short ").is_some_and(|i| base[i + 8..base.len() - 1].chars().all(|c| c.is_ascii_digit())))
-}
-
-// ---------------------------------------------------------------------------
-// The thumbnail
-// ---------------------------------------------------------------------------
-
-pub const THUMB_W: usize = 1280;
-pub const THUMB_H: usize = 720;
-
-/// Draws a thumbnail into `buf` (NV12, `THUMB_W × THUMB_H`): the frame
-/// `src` (`sw × sh`) filling it, darker towards the bottom, and `title` in
-/// big white letters at the bottom left under a coloured bar.
-pub fn draw_thumbnail(
-    buf: &mut [u8],
-    src: &[u8],
-    (sw, sh): (usize, usize),
-    title: &str,
-    accent: (u8, u8, u8),
-    fonts: Option<&crate::text::Fonts>,
-) {
-    use crate::paint::{self, Canvas, Yuv};
-    let (w, h) = (THUMB_W, THUMB_H);
-    let m = crate::nv12::Matrix::for_height(h as u32);
-    let Some(mut c) = Canvas::new(buf, w, h) else { return };
-    c.clear(Yuv::rgb(m, 18, 18, 22));
-    c.draw_frame(src, sw, sh, paint::cover_crop(sw, sh, w, h), 0, 0, w, h, false);
-    let title = title.trim();
-    if title.is_empty() {
-        return;
-    }
-    shade_bottom(buf, w, h, 0.38, 0.82);
-    let Some(fonts) = fonts else { return };
-    let max_w = w as f32 * 0.86;
-    let mut px = 104.0;
-    let mut lines = fonts.wrap(title, px, max_w);
-    while lines.len() > 3 && px > 54.0 {
-        px -= 6.0;
-        lines = fonts.wrap(title, px, max_w);
-    }
-    lines.truncate(3);
-    let masks: Vec<_> = lines.iter().map(|l| fonts.render(l, px)).collect();
-    let line_h = (px * 1.12).max(masks.iter().map(|k| k.h).max().unwrap_or(0) as f32);
-    let left = (w as f32 * 0.06) as i64;
-    let bottom = h as f32 * 0.92;
-    let top = bottom - line_h * masks.len() as f32;
-    let Some(mut c) = Canvas::new(buf, w, h) else { return };
-    let bar_h = (px * 0.14).max(8.0);
-    c.round_rect(left as f32, top - bar_h * 2.6, px * 1.6, bar_h, bar_h / 2.0, Yuv::rgb(m, accent.0, accent.1, accent.2), 1.0);
-    let shadow = Yuv::rgb(m, 0, 0, 0);
-    let white = Yuv::rgb(m, 255, 255, 255);
-    let off = (px * 0.05).max(3.0) as i64;
-    for (i, k) in masks.iter().enumerate() {
-        let y = (top + line_h * i as f32 + (line_h - k.h as f32) / 2.0) as i64;
-        c.mask(left + off, y + off, &k.data, k.w, k.h, shadow, 0.65);
-        c.mask(left, y, &k.data, k.w, k.h, white, 1.0);
-    }
-}
-
-/// Darkens the rows below `from` (0 to 1 of the height) more and more, up
-/// to `most` at the bottom.
-fn shade_bottom(buf: &mut [u8], w: usize, h: usize, from: f32, most: f32) {
-    if buf.len() < w * h * 3 / 2 {
-        return;
-    }
-    let y0 = (h as f32 * from) as usize;
-    let k_at = |y: usize| -> u32 {
-        let t = ((y.saturating_sub(y0)) as f32 / (h - y0).max(1) as f32).clamp(0.0, 1.0);
-        (t.powf(1.3) * most * 256.0) as u32
-    };
-    let (luma, chroma) = buf.split_at_mut(w * h);
-    for y in y0..h {
-        let k = k_at(y);
-        for p in &mut luma[y * w..(y + 1) * w] {
-            *p = ((*p as u32 * (256 - k) + 16 * k) >> 8) as u8;
-        }
-    }
-    for cy in y0 / 2..h / 2 {
-        let k = k_at(cy * 2);
-        for p in &mut chroma[cy * w..(cy + 1) * w] {
-            *p = ((*p as u32 * (256 - k) + 128 * k) >> 8) as u8;
-        }
-    }
 }
 
 #[cfg(test)]
@@ -640,8 +328,6 @@ mod tests {
         assert!(light.bitrate <= 1_200_000);
         let odd = out_size(Export::Light, 1366, 768, 30, 0);
         assert_eq!((odd.width % 2, odd.height), (0, 720));
-        let v = out_size(Export::Vertical, 1920, 1080, 30, 0);
-        assert!(v.vertical && v.height > v.width && v.width % 2 == 0);
         let o = out_size(Export::Original, 2560, 1440, 30, 20_000_000);
         assert_eq!((o.width, o.height, o.bitrate), (2560, 1440, 20_000_000));
     }
@@ -649,19 +335,15 @@ mod tests {
     #[test]
     fn outputs_are_named_and_recognised() {
         let s = "Rekko 2026-12-18 10-00";
-        for kind in [Export::Youtube, Export::Vertical, Export::Light, Export::Original] {
+        for kind in [Export::Youtube, Export::Light, Export::Original] {
             let name = output_name(s, kind);
             assert!(is_made_file(&name), "{name}");
-            assert!(output_kind(s, &name).is_some(), "{name}");
         }
-        assert_eq!(output_kind(s, &format!("{s} (Short 2).mp4")), Some("short"));
-        assert_eq!(output_kind(s, &format!("{s}.fr.srt")), Some("subtitles"));
-        assert_eq!(output_kind(s, &format!("{s}.srt")), Some("subtitles"));
-        assert_eq!(output_kind(s, &format!("{s} chapters.txt")), Some("chapters"));
-        assert_eq!(output_kind(s, &format!("{s} YouTube.txt")), Some("text"));
-        assert_eq!(output_kind(s, &thumbnail_name(s)), Some("thumbnail"));
-        assert_eq!(output_kind(s, &format!("{s}.mp4")), None);
-        assert_eq!(output_kind(s, &format!("{s} 2.mp4")), None);
+        // Made by older versions: still not listed as recordings.
+        assert!(
+            is_made_file(&format!("{s} - Vertical.mp4"))
+                && is_made_file(&format!("{s} - Thumbnail.png"))
+        );
         assert!(is_made_file("A (Short 3).mp4"));
         assert!(!is_made_file("A (Short x).mp4"));
         assert!(!is_made_file("Rekko 1.mp4"));
@@ -672,14 +354,15 @@ mod tests {
     fn details_survive_a_round_trip_and_old_files() {
         let mut sc = Sidecar { version: SIDECAR_VERSION, width: 1920, height: 1080, fps: 30, audio: true, duration_ms: 5_000, ..Default::default() };
         sc.log.click(100, 0.5, 0.5, false);
-        sc.transcript = Some(Transcript { key: transcript_key("fr", "Rekko, Tauri"), sentences: vec![vec![(0, 400, "Bonjour".into())]] });
         let text = serde_json::to_string(&sc).unwrap();
         let back: Sidecar = serde_json::from_str(&text).unwrap();
         assert_eq!(back.width, 1920);
         assert_eq!(back.log.clicks.len(), 1);
-        assert_eq!(back.transcript, sc.transcript);
-        let old: Sidecar = serde_json::from_str(r#"{"width":1280,"height":720}"#).unwrap();
-        assert_eq!((old.width, old.fps, old.transcript), (1280, 0, None));
+        let old: Sidecar = serde_json::from_str(
+            r#"{"width":1280,"height":720,"transcript":{"key":"fr","sentences":[]}}"#,
+        )
+        .unwrap();
+        assert_eq!((old.width, old.fps), (1280, 0));
     }
 
     #[test]
@@ -701,79 +384,11 @@ mod tests {
     }
 
     #[test]
-    fn transcript_key_ignores_spacing() {
-        assert_eq!(transcript_key("fr", " Rekko ,Tauri\n"), transcript_key("fr", "Rekko,Tauri"));
-        assert_ne!(transcript_key("fr", ""), transcript_key("en", ""));
-    }
-
-    #[test]
-    fn thumbnail_shows_the_frame_and_darkens_the_bottom() {
-        let (sw, sh) = (64usize, 36usize);
-        let src = vec![200u8; sw * sh * 3 / 2];
-        let mut buf = vec![0u8; THUMB_W * THUMB_H * 3 / 2];
-        draw_thumbnail(&mut buf, &src, (sw, sh), "A title", (64, 156, 255), None);
-        let top = buf[10 * THUMB_W + 10];
-        let bottom = buf[(THUMB_H - 4) * THUMB_W + 10];
-        assert!(top > 150, "top {top}");
-        assert!(bottom < top, "bottom {bottom} top {top}");
-        // No title: the frame alone.
-        let mut plain = vec![0u8; THUMB_W * THUMB_H * 3 / 2];
-        draw_thumbnail(&mut plain, &src, (sw, sh), "  ", (0, 0, 0), None);
-        assert!(plain[(THUMB_H - 4) * THUMB_W + 10] > 150);
-    }
-
-    #[test]
-    fn layouts_inserts_and_sound_in_the_plan() {
-        let plan: Plan = serde_json::from_str(
-            r#"{"layouts": [[0, "screen"], [5000, "sideBySide"], [9000, "camera"]],
-                "inserts": [{"path": "C:\\a.png", "kind": "image", "startMs": 2000, "lenMs": 3000},
-                            {"path": "C:\\b.mp4", "kind": "video", "startMs": 3000, "lenMs": 99000, "fromMs": 500},
-                            {"path": "", "kind": "image", "startMs": 0, "lenMs": 1000},
-                            {"path": "C:\\c.png", "kind": "image", "startMs": 9800, "lenMs": 100}],
-                "sound": {"gainDb": -3, "mono": true, "regions": [{"startMs": 1, "endMs": 900, "gainDb": -60}]}}"#,
-        )
-        .unwrap();
-        assert_eq!(plan.layout_at(4000), Some(Layout::Screen));
-        assert_eq!(plan.layout_at(6000), Some(Layout::SideBySide));
-        assert_eq!(plan.layout_at(9500), Some(Layout::Camera));
-        assert_eq!(Plan::default().layout_at(100), None, "the recording's own layout");
-        let ins = plan.inserts(10_000);
-        assert_eq!(ins.len(), 2, "empty and too short ones are left out");
-        assert_eq!(ins[1].len_ms, 7000, "cut at the end of the recording");
-        assert_eq!(insert_at(&ins, 2500), Some((0, 500)));
-        assert_eq!(insert_at(&ins, 4000), Some((1, 1000)), "the later one is on top");
-        assert_eq!(insert_at(&ins, 1000), None);
+    fn sound_in_the_plan_and_older_plans() {
+        let plan: Plan = serde_json::from_str(r#"{"sound": {"gainDb": -3, "mono": true, "regions": [{"startMs": 1, "endMs": 900, "gainDb": -60}]}}"#).unwrap();
         assert!(plan.sound.mono && plan.sound.gain_db == -3.0);
-        assert_eq!(plan.chapters, None);
-        // Plans from 0.20 still read.
-        let old: Plan = serde_json::from_str(r#"{"trimStartMs": 10, "export": "youtube"}"#).unwrap();
-        assert!(old.layouts.is_empty() && old.inserts.is_empty() && old.sound.is_plain());
-    }
-
-    #[test]
-    fn the_wave_shows_each_side_and_finds_stereo() {
-        let mut b = WaveBuilder::new(1000);
-        // Same on both sides, louder in the second half.
-        let pcm: Vec<i16> = (0..48_000).flat_map(|i| {
-            let v = if i < 24_000 { 3000 } else { 16000 };
-            [v, v]
-        }).collect();
-        b.push(0, &pcm[..48_000]);
-        b.push(24_000, &pcm[48_000..]);
-        let w = b.finish();
-        assert!(!w.stereo, "both sides alike");
-        assert_eq!(w.left.len(), wave_slices(1000));
-        assert!(w.left[10] < 30 && w.left[w.left.len() - 10] > 120);
-        assert_eq!(wave_slices(9 * 60_000), 21_600, "25 ms slices");
-        assert_eq!(wave_slices(100), WAVE_MIN_SLICES);
-        assert_eq!(wave_slices(10 * 3_600_000), WAVE_MAX_SLICES);
-        assert!((w.peak_db - -6.24).abs() < 0.1, "{}", w.peak_db);
-        let mut b = WaveBuilder::new(500);
-        let pcm: Vec<i16> = (0..24_000).flat_map(|i| [((i % 100) * 200) as i16, 0]).collect();
-        b.push(0, &pcm);
-        let w = b.finish();
-        assert!(w.stereo, "only the left side");
-        assert!(w.right.iter().all(|&v| v == 0));
-        assert_eq!(WaveBuilder::new(10).finish().peak_db, -90.0);
+        // Plans from Studio still read (what it no longer does is left out).
+        let old: Plan = serde_json::from_str(r#"{"trimStartMs": 10, "export": "youtube", "music": "C:\\a.mp3", "layouts": [[0, "screen"]], "inserts": []}"#).unwrap();
+        assert!(old.trim_start_ms == 10 && old.sound.is_plain());
     }
 }

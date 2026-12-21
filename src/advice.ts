@@ -1,4 +1,4 @@
-import { type Prefs, cleansVoice, cutsDeadTime, editsAfterRecording, fullSizeZoom, lowQuality, qualityLabel, resolutionLabel } from "./model.ts";
+import { type Prefs, cutsDeadTime, fullSizeZoom, lowQuality, qualityLabel, resolutionLabel } from "./model.ts";
 
 /** A warning about settings that get in each other's way, with a way out. */
 export type Advice = {
@@ -194,16 +194,6 @@ const RULES: Rule[] = [
     }),
   },
   {
-    id: "voice-cleaned-twice",
-    when: (p) => cleansVoice(p) && p.cleanVoice,
-    advice: () => ({
-      title: "Your voice would be cleaned twice",
-      body: "Clean voice (in Rekko Editor) cleans the voice again after the recording. On a voice already cleaned while recording, it can sound flat and the pauses too quiet.",
-      fix: { label: "Turn off Clean voice", changes: { cleanVoice: false } },
-      keep: "Keep both",
-    }),
-  },
-  {
     id: "strong-noise-music",
     when: (p) => p.noiseRemoval && p.noiseStrength === "strong" && p.mic,
     advice: () => ({
@@ -249,21 +239,6 @@ const RULES: Rule[] = [
  *  that were already there). */
 export function adviceFor(before: Prefs, after: Prefs): Advice[] {
   return RULES.filter((r) => r.when(after) && !r.when(before)).map((r) => ({ id: r.id, ...r.advice(after) }));
-}
-
-/** Features that use the microphone and do nothing without it: the Studio
- *  steps, when Studio edits right after recording. */
-export function needsMic(p: Prefs): string[] {
-  const out: string[] = [];
-  if (!editsAfterRecording(p)) return out;
-  if (p.subtitles) out.push("subtitles");
-  if (p.removeSilences) out.push("silence removal");
-  if (p.cutFillers) out.push("cutting filler words");
-  if (p.cutRetakes) out.push("cutting retakes");
-  if (p.autoChapters) out.push("chapters found by themselves");
-  if (p.autoShorts) out.push("best moments as Shorts");
-  if (p.youtubeText) out.push("the YouTube title and description");
-  return out;
 }
 
 /** "a", "a and b", "a, b and c". */

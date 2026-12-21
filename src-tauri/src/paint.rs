@@ -169,25 +169,6 @@ impl<'a> Canvas<'a> {
         self.blend_blocks(x, y, mw, mh, |px, py| (at(px, py), c));
     }
 
-    /// Blends an RGBA picture (`rw × rh`, straight alpha) with its top-left
-    /// corner at `x, y`, at `alpha` overall.
-    #[allow(clippy::too_many_arguments)]
-    pub fn rgba(&mut self, x: i64, y: i64, rgba: &[u8], rw: usize, rh: usize, m: Matrix, alpha: f32) {
-        if rgba.len() < rw * rh * 4 || alpha <= 0.0 {
-            return;
-        }
-        let k = to_a(alpha);
-        self.blend_blocks(x, y, rw, rh, |px, py| {
-            let (mx, my) = (px - x, py - y);
-            if mx < 0 || my < 0 || mx >= rw as i64 || my >= rh as i64 {
-                return (0, Yuv([16, 128, 128]));
-            }
-            let o = (my as usize * rw + mx as usize) * 4;
-            let p = &rgba[o..o + 4];
-            ((p[3] as u32 * k + 127) / 255, Yuv::rgb(m, p[0], p[1], p[2]))
-        });
-    }
-
     /// Shared loop of `mask` and `rgba`: `pixel(x, y)` gives the coverage
     /// (0..=256) and colour of each frame pixel in the box.
     fn blend_blocks(&mut self, x: i64, y: i64, bw: usize, bh: usize, pixel: impl Fn(i64, i64) -> (u32, Yuv)) {
@@ -599,7 +580,6 @@ mod tests {
         c.disc(-5.0, -5.0, 30.0, WHITE, 1.0);
         c.round_rect(15.0, 15.0, 100.0, 100.0, 4.0, WHITE, 1.0);
         c.mask(18, 18, &[255; 16], 4, 4, WHITE, 1.0);
-        c.rgba(-3, -3, &[255; 64], 4, 4, Matrix::Bt601, 1.0);
         assert_eq!(y(&f, w, 0, 0), 235);
     }
 
@@ -613,21 +593,6 @@ mod tests {
         assert_eq!(y(&f, w, 4, 3), 16);
         assert!((y(&f, w, 3, 4) as i32 - 126).abs() <= 2);
         assert_eq!(y(&f, w, 2, 3), 16);
-    }
-
-    #[test]
-    fn rgba_uses_colour_and_alpha() {
-        let (w, h) = (8, 8);
-        let mut f = frame(w, h, BLACK);
-        let red = Yuv::rgb(Matrix::Bt709, 255, 0, 0);
-        let pic = [255, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255];
-        Canvas::new(&mut f, w, h).unwrap().rgba(2, 2, &pic, 2, 2, Matrix::Bt709, 1.0);
-        assert_eq!(y(&f, w, 2, 2), red.0[0]);
-        assert_eq!(&f[w * h + w..w * h + w + 4], &[128, 128, red.0[1], red.0[2]]);
-        // Transparent pictures change nothing.
-        let mut g = frame(w, h, BLACK);
-        Canvas::new(&mut g, w, h).unwrap().rgba(2, 2, &[255, 255, 255, 0].repeat(4), 2, 2, Matrix::Bt709, 1.0);
-        assert_eq!(g, frame(w, h, BLACK));
     }
 
     /// A frame whose luma is its column number and chroma its row number.

@@ -4,6 +4,28 @@ All notable changes to Rekko are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [0.28.0] - 2026-12-21
+
+Download `Rekko_0.28.0_x64_Setup.exe` (installer) or `Rekko_0.28.0_x64_portable.zip` (unzip and
+run `Rekko.exe`, no installation). Windows 10 1903+ or Windows 11 (64-bit) with WebView2.
+
+### Removed
+- **Rekko Editor:** the Editor button at the top, **Edit in Rekko Editor** next to a recording,
+  the Rekko Editor line in Settings → About and the offer to download it. Rekko no longer looks
+  for the add-on or hands it settings. The Record / Editor switch at the top is gone with it.
+- **The old Studio**, which no button opened since 0.23, and everything only it used: the
+  automatic subtitles (the speech engine and its 190 MB model download), cutting filler words
+  and retakes, chapters found by themselves, the best moments as Shorts, the vertical export,
+  the YouTube title and description, the intro and outro cards, the music, pictures and videos on
+  the timeline, the thumbnails and the drawn sound. Settings saved by older versions still load.
+- The warning about the voice being cleaned twice, which was about Rekko Editor's Clean voice.
+
+### Kept
+- Everything you use while recording, and the "- Edited" copy made right after a screen
+  recording with Settings → Tools → After recording: smart zoom, click ripples, cutting dead time,
+  60 fps and the smooth cursor, with Try again when a copy fails. Updates and Other versions work
+  as before.
+
 ## [0.27.0] - 2026-12-21
 
 Download `Rekko_0.27.0_x64_Setup.exe` (installer) or `Rekko_0.27.0_x64_portable.zip` (unzip and

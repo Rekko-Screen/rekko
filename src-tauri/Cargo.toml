@@ -1,6 +1,6 @@
 [package]
 name = "rekko"
-version = "0.27.0"
+version = "0.28.0"
 description = "Screen recorder for Windows 10/11"
 license = "AGPL-3.0-or-later"
 repository = "https://github.com/toscani-tenekeu/rekko"
@@ -28,21 +28,12 @@ ureq = "2"
 ab_glyph = "0.2"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 tract-onnx = "0.23"
-sha2 = "0.11"
 # Background noise removal on the microphone (RNNoise, pure Rust).
 nnnoiseless = { version = "0.5", default-features = false }
-
-[features]
-default = ["subtitles"]
-# Automatic subtitles (whisper.cpp, compiled in). Needs CMake, a C++ compiler
-# and LLVM (libclang, for the bindings) to build. Build without it with
-# --no-default-features.
-subtitles = ["dep:whisper-rs"]
 
 [target.'cfg(windows)'.dependencies]
 windows-capture = "2.0.1"
 cpal = "0.18.2"
-whisper-rs = { version = "0.16", optional = true }
 windows = { version = "0.62", features = [
     "Win32_Foundation",
     "Win32_UI_WindowsAndMessaging",

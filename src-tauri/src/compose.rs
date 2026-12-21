@@ -1,7 +1,6 @@
 //! Drawing the extras into a video frame (NV12): the camera layouts, the
-//! highlighted cursor and click ripples, shortcut captions and subtitles
-//! (the intro and outro cards are in `cards`). Used both while recording
-//! and by the editing pass after it. Platform independent.
+//! highlighted cursor and click ripples and shortcut captions. Used both
+//! while recording and by the editing pass after it. Platform independent.
 
 use serde::{Deserialize, Serialize};
 
@@ -115,47 +114,6 @@ pub fn draw_layout(
             }
             if let (Some(c), Some((x, y, pw, ph))) = (camera, camera_rect(layout, w, h)) {
                 canvas.draw_frame(c.data, c.w, c.h, cover_crop(c.w, c.h, pw, ph), x, y, pw, ph, mirror);
-            }
-        }
-    }
-}
-
-/// The camera's own picture inside its bubble at `x, y` (diameter `d`) of a
-/// recorded frame: the square inside the circle, or the middle of a
-/// silhouette's portrait frame (its sides and bottom fade out). x, y,
-/// width, height in pixels of the frame.
-pub fn bubble_picture(x: usize, y: usize, d: usize, silhouette: bool) -> (f32, f32, f32, f32) {
-    let d = d as f32;
-    let side = if silhouette { d * 0.8 } else { d * std::f32::consts::FRAC_1_SQRT_2 };
-    let left = x as f32 + (d - side) / 2.0;
-    let top = if silhouette { y as f32 + d * 0.04 } else { y as f32 + (d - side) / 2.0 };
-    (left, top, side, side)
-}
-
-/// A Studio layout made from a recorded frame `frame` (screen with the
-/// camera bubble burned in): the camera is the part `cam` of it, shown big.
-/// `crop` is the part of the screen shown (the zoom). Camera: the camera
-/// fitted in the middle on the backdrop. Side by side: the screen on the
-/// left, the camera filling the panel on the right.
-pub fn draw_from_bubble(canvas: &mut Canvas, layout: Layout, frame: Nv12, crop: (f32, f32, f32, f32), cam: (f32, f32, f32, f32), m: Matrix) {
-    let (w, h) = (canvas.w, canvas.h);
-    match layout {
-        Layout::Screen => canvas.draw_frame(frame.data, frame.w, frame.h, crop, 0, 0, w, h, false),
-        Layout::Camera => {
-            canvas.clear(rgb(m, BACKDROP));
-            let side = ((w.min(h) as f32 * 0.86) as usize & !1).max(2);
-            let (x, y) = (((w - side) / 2) & !1, ((h - side) / 2) & !1);
-            canvas.draw_frame(frame.data, frame.w, frame.h, cam, x, y, side, side, false);
-        }
-        Layout::SideBySide => {
-            canvas.clear(rgb(m, BACKDROP));
-            let (x, y, sw, sh) = fit_box(crop.2.round() as usize, crop.3.round() as usize, 0, 0, w - panel_width(w), h);
-            canvas.draw_frame(frame.data, frame.w, frame.h, crop, x, y, sw, sh, false);
-            if let Some((px, py, pw, ph)) = camera_rect(layout, w, h) {
-                // The panel is taller than wide: the middle of the camera's square.
-                let k = (pw as f32 / ph as f32).min(1.0);
-                let part = (cam.0 + cam.2 * (1.0 - k) / 2.0, cam.1, cam.2 * k, cam.3);
-                canvas.draw_frame(frame.data, frame.w, frame.h, part, px, py, pw, ph, false);
             }
         }
     }
@@ -317,11 +275,6 @@ pub fn key_alpha(age_ms: u64) -> f32 {
     }
 }
 
-/// Subtitle text size for a `w × h` frame.
-pub fn subtitle_px(w: usize, h: usize) -> f32 {
-    (44.0 * unit(w, h)).max(16.0)
-}
-
 /// Shortcut caption text size.
 pub fn key_px(w: usize, h: usize) -> f32 {
     (34.0 * unit(w, h)).max(14.0)
@@ -332,61 +285,13 @@ pub fn caption_margin(h: usize) -> f32 {
     h as f32 * 0.06
 }
 
-/// Draws a subtitle at the bottom of the frame, made to fit its width, with
-/// word number `said` (the one being spoken) in blue.
-/// Returns the top of the subtitle box (where a shortcut caption can go).
-pub fn draw_subtitle(canvas: &mut Canvas, fonts: &Fonts, text: &str, said: Option<usize>, m: Matrix) -> f32 {
-    let (w, h) = (canvas.w, canvas.h);
-    let bottom = h as f32 - caption_margin(h);
-    if text.trim().is_empty() {
-        return bottom;
-    }
-    let max_w = w as f32 * 0.88;
-    let mut px = subtitle_px(w, h);
-    let mut lines = fonts.wrap(text, px, max_w);
-    for _ in 0..4 {
-        if lines.len() <= 2 {
-            break;
-        }
-        px *= 0.85;
-        lines = fonts.wrap(text, px, max_w);
-    }
-    draw_caption_marked(canvas, fonts, &lines, px, w as f32 / 2.0, bottom, 1.0, said, m)
-}
-
-/// A subtitle of size `px` (shrunk to two lines at most) with its bottom
-/// edge at `bottom`, for layouts that place it themselves (the Shorts).
-#[allow(clippy::too_many_arguments)]
-pub fn draw_subtitle_at(canvas: &mut Canvas, fonts: &Fonts, text: &str, said: Option<usize>, px: f32, bottom: f32, m: Matrix) -> f32 {
-    if text.trim().is_empty() {
-        return bottom;
-    }
-    let max_w = canvas.w as f32 * 0.9;
-    let mut px = px;
-    let mut lines = fonts.wrap(text, px, max_w);
-    for _ in 0..5 {
-        if lines.len() <= 2 {
-            break;
-        }
-        px *= 0.85;
-        lines = fonts.wrap(text, px, max_w);
-    }
-    draw_caption_marked(canvas, fonts, &lines, px, canvas.w as f32 / 2.0, bottom, 1.0, said, m)
-}
-
-/// Bottom edge of the shortcut caption. With subtitles on, it stays above
-/// the room two subtitle lines take, so the two never cover each other.
-pub fn key_bottom(w: usize, h: usize, subtitles: bool) -> f32 {
-    let bottom = h as f32 - caption_margin(h);
-    if subtitles {
-        bottom - subtitle_px(w, h) * 3.0 - 12.0 * unit(w, h)
-    } else {
-        bottom
-    }
+/// Bottom edge of the shortcut caption.
+pub fn key_bottom(h: usize) -> f32 {
+    h as f32 - caption_margin(h)
 }
 
 /// Draws the shortcut caption `text`, pressed `age_ms` ago.
-pub fn draw_keys(canvas: &mut Canvas, fonts: &Fonts, text: &str, age_ms: u64, subtitles: bool, m: Matrix) {
+pub fn draw_keys(canvas: &mut Canvas, fonts: &Fonts, text: &str, age_ms: u64, m: Matrix) {
     let (w, h) = (canvas.w, canvas.h);
     let alpha = key_alpha(age_ms);
     if alpha <= 0.0 || text.is_empty() {
@@ -395,121 +300,16 @@ pub fn draw_keys(canvas: &mut Canvas, fonts: &Fonts, text: &str, age_ms: u64, su
     let px = key_px(w, h);
     let mut lines = fonts.wrap(text, px, w as f32 * 0.9);
     lines.truncate(2);
-    draw_caption(canvas, fonts, &lines, px, w as f32 / 2.0, key_bottom(w, h, subtitles), alpha, m);
-}
-
-/// An RGBA picture (straight alpha).
-#[derive(Clone, Debug)]
-pub struct Rgba {
-    pub data: Vec<u8>,
-    pub w: usize,
-    pub h: usize,
-}
-
-impl Rgba {
-    /// A copy that fits in `max_w × max_h` (never enlarged more than twice).
-    pub fn fit(&self, max_w: usize, max_h: usize) -> Rgba {
-        if self.w == 0 || self.h == 0 {
-            return self.clone();
-        }
-        let s = (max_w as f64 / self.w as f64).min(max_h as f64 / self.h as f64).min(2.0);
-        let (dw, dh) = (((self.w as f64 * s).round() as usize).max(1), ((self.h as f64 * s).round() as usize).max(1));
-        resize_rgba(self, dw, dh)
-    }
-}
-
-/// Resizes with premultiplied alpha (no dark fringes): area averaging when
-/// shrinking, bilinear when enlarging.
-pub fn resize_rgba(src: &Rgba, dw: usize, dh: usize) -> Rgba {
-    let (sw, sh) = (src.w, src.h);
-    let mut out = vec![0u8; dw * dh * 4];
-    if sw == 0 || sh == 0 || dw == 0 || dh == 0 {
-        return Rgba { data: out, w: dw, h: dh };
-    }
-    let pre: Vec<[f32; 4]> = src
-        .data
-        .chunks_exact(4)
-        .map(|p| {
-            let a = p[3] as f32 / 255.0;
-            [p[0] as f32 * a, p[1] as f32 * a, p[2] as f32 * a, p[3] as f32]
-        })
-        .collect();
-    let sample = |x: f32, y: f32| -> [f32; 4] {
-        if dw <= sw && dh <= sh {
-            // Area: average every source pixel the output pixel covers.
-            let (x0, x1) = (x * sw as f32 / dw as f32, (x + 1.0) * sw as f32 / dw as f32);
-            let (y0, y1) = (y * sh as f32 / dh as f32, (y + 1.0) * sh as f32 / dh as f32);
-            let mut acc = [0f32; 4];
-            let mut total = 0.0;
-            for sy in y0.floor() as usize..(y1.ceil() as usize).min(sh) {
-                let wy = (y1.min(sy as f32 + 1.0) - y0.max(sy as f32)).max(0.0);
-                for sx in x0.floor() as usize..(x1.ceil() as usize).min(sw) {
-                    let wx = (x1.min(sx as f32 + 1.0) - x0.max(sx as f32)).max(0.0);
-                    let wgt = wx * wy;
-                    let p = pre[sy * sw + sx];
-                    for k in 0..4 {
-                        acc[k] += p[k] * wgt;
-                    }
-                    total += wgt;
-                }
-            }
-            acc.map(|v| v / total.max(1e-6))
-        } else {
-            let fx = ((x + 0.5) * sw as f32 / dw as f32 - 0.5).clamp(0.0, (sw - 1) as f32);
-            let fy = ((y + 0.5) * sh as f32 / dh as f32 - 0.5).clamp(0.0, (sh - 1) as f32);
-            let (ix, iy) = (fx as usize, fy as usize);
-            let (jx, jy) = ((ix + 1).min(sw - 1), (iy + 1).min(sh - 1));
-            let (tx, ty) = (fx - ix as f32, fy - iy as f32);
-            let mut acc = [0f32; 4];
-            for k in 0..4 {
-                let top = pre[iy * sw + ix][k] * (1.0 - tx) + pre[iy * sw + jx][k] * tx;
-                let bot = pre[jy * sw + ix][k] * (1.0 - tx) + pre[jy * sw + jx][k] * tx;
-                acc[k] = top * (1.0 - ty) + bot * ty;
-            }
-            acc
-        }
-    };
-    for y in 0..dh {
-        for x in 0..dw {
-            let p = sample(x as f32, y as f32);
-            let a = p[3];
-            let o = (y * dw + x) * 4;
-            if a > 0.0 {
-                let k = 255.0 / a;
-                out[o] = (p[0] * k).round().clamp(0.0, 255.0) as u8;
-                out[o + 1] = (p[1] * k).round().clamp(0.0, 255.0) as u8;
-                out[o + 2] = (p[2] * k).round().clamp(0.0, 255.0) as u8;
-            }
-            out[o + 3] = a.round().clamp(0.0, 255.0) as u8;
-        }
-    }
-    Rgba { data: out, w: dw, h: dh }
-}
-
-/// Reads a PNG or JPEG logo. Very large pictures are refused.
-pub fn load_logo(path: &std::path::Path) -> Result<Rgba, String> {
-    let meta = std::fs::metadata(path).map_err(|e| format!("Couldn't read the logo: {e}"))?;
-    if meta.len() > 25 * 1024 * 1024 {
-        return Err("The logo file is too big (over 25 MB).".into());
-    }
-    let mut reader = image::ImageReader::open(path)
-        .map_err(|e| format!("Couldn't read the logo: {e}"))?
-        .with_guessed_format()
-        .map_err(|e| format!("Couldn't read the logo: {e}"))?;
-    let mut limits = image::Limits::default();
-    limits.max_image_width = Some(8192);
-    limits.max_image_height = Some(8192);
-    limits.max_alloc = Some(300 * 1024 * 1024);
-    reader.limits(limits);
-    let img = reader.decode().map_err(|e| format!("The logo isn't a picture Rekko can read: {e}"))?;
-    let rgba = img.to_rgba8();
-    let (w, h) = (rgba.width() as usize, rgba.height() as usize);
-    Ok(Rgba { data: rgba.into_raw(), w, h })
-}
-
-/// The largest size of the logo on a `w × h` card.
-pub fn card_logo_box(w: usize, h: usize) -> (usize, usize) {
-    ((w as f32 * 0.42) as usize, (h as f32 * 0.32) as usize)
+    draw_caption(
+        canvas,
+        fonts,
+        &lines,
+        px,
+        w as f32 / 2.0,
+        key_bottom(h),
+        alpha,
+        m,
+    );
 }
 
 #[cfg(test)]
@@ -522,10 +322,6 @@ mod tests {
         let mut f = vec![128u8; w * h * 3 / 2];
         f[..w * h].iter_mut().for_each(|v| *v = y);
         f
-    }
-
-    fn fonts() -> Option<std::sync::Arc<Fonts>> {
-        Fonts::system()
     }
 
     #[test]
@@ -663,125 +459,6 @@ mod tests {
         assert_eq!(unit(1280, 720), 720.0 / 1080.0);
         assert_eq!(unit(608, 1080), 1.0);
         assert!((unit(540, 960) - 960.0 / 1080.0).abs() < 1e-6);
-        assert_eq!(subtitle_px(1920, 1080), 44.0);
         assert_eq!(key_px(320, 180), 14.0);
-    }
-
-    #[test]
-    fn captions_and_subtitles_draw_inside_the_frame() {
-        let Some(f) = fonts() else { return };
-        let (w, h) = (640, 360);
-        let mut out = frame(w, h, 128);
-        let mut c = Canvas::new(&mut out, w, h).unwrap();
-        let top = draw_subtitle(&mut c, &f, "Hello there, this is a fairly long subtitle that has to wrap onto two lines", None, M);
-        assert!(top > h as f32 / 2.0 && top < h as f32);
-        let top2 = draw_caption(&mut c, &f, &["Ctrl + S".into()], key_px(w, h), w as f32 / 2.0, top - 8.0, 1.0, M);
-        assert!(top2 < top);
-        // Something dark (the box) and something bright (the text) were drawn.
-        assert!(out[..w * h].iter().any(|&v| v < 60));
-        assert!(out[..w * h].iter().any(|&v| v > 200));
-        // A very long subtitle on a narrow frame still fits.
-        let (w, h) = (200, 356);
-        let mut out = frame(w, h, 128);
-        let mut c = Canvas::new(&mut out, w, h).unwrap();
-        draw_subtitle(&mut c, &f, "Bonjour à tous et bienvenue dans cette nouvelle vidéo sur Rekko pour Windows", Some(30), M);
-    }
-
-    #[test]
-    fn the_word_being_said_turns_blue_and_nothing_moves() {
-        let Some(f) = fonts() else { return };
-        let (w, h) = (640, 360);
-        let text = "Bonjour à tous sur KmerHosting";
-        let draw = |said| {
-            let mut out = frame(w, h, 128);
-            let mut c = Canvas::new(&mut out, w, h).unwrap();
-            draw_subtitle(&mut c, &f, text, said, M);
-            out
-        };
-        let plain = draw(None);
-        let marked = draw(Some(3));
-        // Same brightness where the text is (only the colour changes)...
-        let (y, uv) = (w * h, w * h..);
-        let bright = |o: &[u8]| o[..y].iter().filter(|&&v| v > 200).count();
-        assert!(bright(&marked) < bright(&plain));
-        // ...and some colour appears (blue pushes U up).
-        assert!(plain[uv.clone()].iter().all(|&v| (120..=136).contains(&v)));
-        assert!(marked[uv].iter().any(|&v| v > 150));
-        // Only white letters get darker (blue): no new ink, nothing moves.
-        let changed: Vec<usize> = (0..y).filter(|&i| plain[i] != marked[i]).collect();
-        assert!(!changed.is_empty());
-        assert!(changed.iter().all(|&i| plain[i] > marked[i]));
-        // A mark past the last word changes nothing.
-        assert_eq!(draw(Some(99)), plain);
-    }
-
-    #[test]
-    fn resize_keeps_colours_without_fringes() {
-        // Red opaque left half, transparent black right half.
-        let mut data = Vec::new();
-        for _y in 0..8 {
-            for x in 0..8 {
-                data.extend_from_slice(if x < 4 { &[255, 0, 0, 255] } else { &[0, 0, 0, 0] });
-            }
-        }
-        let src = Rgba { data, w: 8, h: 8 };
-        let small = resize_rgba(&src, 3, 3);
-        // The middle column is half covered: still pure red, half alpha.
-        let p = &small.data[(3 + 1) * 4..(3 + 1) * 4 + 4];
-        assert_eq!(&p[..3], &[255, 0, 0]);
-        assert!(p[3] > 100 && p[3] < 150, "{p:?}");
-        let big = resize_rgba(&src, 16, 16);
-        assert_eq!(&big.data[..4], &[255, 0, 0, 255]);
-        let fitted = src.fit(100, 4);
-        assert_eq!((fitted.w, fitted.h), (4, 4));
-        let capped = src.fit(1000, 1000);
-        assert_eq!((capped.w, capped.h), (16, 16));
-    }
-
-    #[test]
-    fn logo_loading() {
-        let dir = std::env::temp_dir().join(format!("rekko-logo-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let png = dir.join("logo.png");
-        let img = image::RgbaImage::from_fn(30, 20, |x, _| if x < 15 { image::Rgba([0, 128, 255, 255]) } else { image::Rgba([0, 0, 0, 0]) });
-        img.save(&png).unwrap();
-        let l = load_logo(&png).unwrap();
-        assert_eq!((l.w, l.h), (30, 20));
-        assert_eq!(&l.data[..4], &[0, 128, 255, 255]);
-        let bad = dir.join("bad.png");
-        std::fs::write(&bad, b"not a picture").unwrap();
-        assert!(load_logo(&bad).is_err());
-        assert!(load_logo(&dir.join("missing.png")).is_err());
-        std::fs::remove_file(&png).ok();
-        std::fs::remove_file(&bad).ok();
-        std::fs::remove_dir(&dir).ok();
-    }
-
-    #[test]
-    fn studio_layouts_come_from_the_bubble() {
-        // The camera picture stays inside the circle.
-        let (x, y, w, h) = bubble_picture(100, 200, 200, false);
-        assert!((w - 141.42).abs() < 0.1 && w == h);
-        assert!((x - 129.29).abs() < 0.1 && (y - 229.29).abs() < 0.1);
-        let (_, sy, sw, _) = bubble_picture(100, 200, 200, true);
-        assert_eq!(sw, 160.0);
-        assert_eq!(sy, 208.0);
-        // A recorded frame: dark screen, a bright square where the camera is.
-        let (fw, fh) = (320, 180);
-        let mut frame = vec![16u8; fw * fh * 3 / 2];
-        frame[fw * fh..].fill(128);
-        for r in 100..160 {
-            frame[r * fw + 240..r * fw + 300].fill(235);
-        }
-        let cam = bubble_picture(230, 90, 80, false);
-        let src = Nv12 { data: &frame, w: fw, h: fh };
-        let m = Matrix::for_height(fh as u32);
-        for layout in [Layout::Camera, Layout::SideBySide] {
-            let mut out = vec![0u8; fw * fh * 3 / 2];
-            let mut c = Canvas::new(&mut out, fw, fh).unwrap();
-            draw_from_bubble(&mut c, layout, src, (0.0, 0.0, fw as f32, fh as f32), cam, m);
-            let bright = out[..fw * fh].iter().filter(|&&v| v > 200).count();
-            assert!(bright > fw * fh / 6, "{layout:?}: the camera is shown big ({bright})");
-        }
     }
 }

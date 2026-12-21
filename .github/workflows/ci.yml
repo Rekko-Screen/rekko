@@ -20,10 +20,6 @@ jobs:
     runs-on: windows-latest
     permissions:
       contents: write # creates the tag and the release for a new version
-    env:
-      # whisper.cpp's Rust bindings are generated for Windows with the
-      # runner's LLVM (the ones bundled with the crate are for Linux).
-      LIBCLANG_PATH: C:\Program Files\LLVM\bin
     steps:
       - uses: actions/checkout@v4
 
@@ -63,11 +59,6 @@ jobs:
       - name: Build the UI
         run: npm run build
 
-      - name: Check that LLVM is there for the subtitle engine
-        shell: pwsh
-        run: |
-          if (-not (Test-Path "$env:LIBCLANG_PATH\libclang.dll")) { throw "libclang.dll not found in $env:LIBCLANG_PATH" }
-
       - name: Rust tests
         working-directory: src-tauri
         run: cargo test --locked
@@ -77,54 +68,6 @@ jobs:
       # build's rekko.exe goes in the portable zip.
       - name: Build the app and the installer
         run: npx tauri build --bundles nsis
-
-      # Subtitles end to end: Windows speaks a sentence, the built Rekko
-      # writes it down with a small speech model in its --transcribe process.
-      - name: Subtitles smoke test
-        shell: pwsh
-        run: |
-          $dir = "$env:RUNNER_TEMP\speech"
-          New-Item -ItemType Directory -Force $dir | Out-Null
-          Add-Type -AssemblyName System.Speech
-          $wav = "$dir\say.wav"
-          $voice = New-Object System.Speech.Synthesis.SpeechSynthesizer
-          $format = New-Object System.Speech.AudioFormat.SpeechAudioFormatInfo(16000, [System.Speech.AudioFormat.AudioBitsPerSample]::Sixteen, [System.Speech.AudioFormat.AudioChannel]::Mono)
-          $voice.SetOutputToWaveFile($wav, $format)
-          $voice.Speak("Hello and welcome to this screen recording. Today we are testing the subtitles of the video.")
-          $voice.Dispose()
-          Add-Type -TypeDefinition @"
-          public static class Pcm {
-            public static byte[] ToFloat(byte[] wav) {
-              int i = 12;
-              while (i + 8 <= wav.Length) {
-                int size = System.BitConverter.ToInt32(wav, i + 4);
-                if (wav[i] == 'd' && wav[i + 1] == 'a' && wav[i + 2] == 't' && wav[i + 3] == 'a') {
-                  int n = System.Math.Min(size, wav.Length - i - 8) / 2;
-                  byte[] o = new byte[n * 4];
-                  for (int k = 0; k < n; k++) {
-                    float f = System.BitConverter.ToInt16(wav, i + 8 + k * 2) / 32768f;
-                    System.BitConverter.GetBytes(f).CopyTo(o, k * 4);
-                  }
-                  return o;
-                }
-                i += 8 + size + (size & 1);
-              }
-              throw new System.Exception("no data chunk");
-            }
-          }
-          "@
-          $audio = "$dir\say.f32"
-          [IO.File]::WriteAllBytes($audio, [Pcm]::ToFloat([IO.File]::ReadAllBytes($wav)))
-          $model = "$dir\ggml-tiny.bin"
-          Invoke-WebRequest -Uri https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny.bin -OutFile $model
-          $out = "$dir\said.json"
-          $p = Start-Process -FilePath src-tauri/target/release/rekko.exe -ArgumentList "--transcribe", $audio, $model, $out, "en" -Wait -PassThru -RedirectStandardOutput "$dir\progress.txt"
-          Get-Content "$dir\progress.txt" -Tail 3
-          if ($p.ExitCode -ne 0) { throw "--transcribe exited with $($p.ExitCode)" }
-          $said = Get-Content $out -Raw
-          Write-Host $said
-          $heard = @("welcome", "recording", "testing", "subtitle") | Where-Object { $said -match "(?i)$_" }
-          if (@($heard).Count -lt 2) { throw "The speech model didn't hear the sentence." }
 
       # Editing runs in a process of its own (--edit), so a crash there
       # leaves Rekko open: the built Rekko records a short clip and makes

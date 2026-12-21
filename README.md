@@ -4,8 +4,7 @@
 
 # Rekko Screen Recorder
 
-**Lightweight, open source screen recorder for Windows.** Edit what you record with
-[Rekko Editor](https://github.com/toscani-tenekeu/rekko-editor).
+**Lightweight, open source screen recorder for Windows.**
 
 [![Latest release](https://img.shields.io/github/v/release/toscani-tenekeu/rekko?label=version&color=informational)](https://github.com/toscani-tenekeu/rekko/releases/latest)
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-0078D6?logo=windows&logoColor=white)](#requirements)
@@ -62,22 +61,11 @@ code-signed yet: if SmartScreen warns, choose **More info → Run anyway**.
   click ripples, cutting dead time (silent pauses cut, waits sped up), a 60 fps edited copy and a
   smooth cursor. Each has its own switch, and the recording itself stays as it is.
 - **Global shortcuts:** `Alt+R` start/stop, `Alt+P` screenshot; all can be changed.
-- **Recordings list:** open, show in folder, edit, or select several and delete them.
+- **Recordings list:** open, show in folder, make an edited copy, or select several and delete them.
 - **Crash-safe:** an MP4 or M4A recording stays playable even if the app or the encoder stops.
 - **Updates:** a notice when a new version is out, one-click install, or automatic updates (off by default).
 
 Files go to `Videos\Rekko`, `Music\Rekko` and `Pictures\Rekko`; change them in Settings.
-
-## Editing: Rekko Editor
-
-Recordings are edited in [Rekko Editor](https://github.com/toscani-tenekeu/rekko-editor), the free
-add-on built on the [MLT](https://www.mltframework.org/) engine: cuts by words, trim, zoom, cursor
-highlight (circle and clicks, clicks only or circle only, in any colour), subtitles, music, pictures
-and videos on the timeline, intro and outro, Shorts and YouTube texts.
-
-The **Editor** button at the top, and **Edit in Rekko Editor** next to a recording, open it there.
-Rekko hands over your settings and the edits you made in the Studio of earlier versions. If Rekko
-Editor isn't installed, Rekko offers to download it.
 
 ## Build from source
 
@@ -85,9 +73,7 @@ Editor isn't installed, Rekko offers to download it.
 
 On Windows: [Rust](https://rustup.rs/) 1.85+ (MSVC), the
 [Microsoft C++ Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/)
-("Desktop development with C++", which includes CMake), [LLVM](https://github.com/llvm/llvm-project/releases)
-(for the automatic subtitles; set `LIBCLANG_PATH` to its `bin` folder) and
-[Node.js](https://nodejs.org/) 20.19+ or 22.12+.
+("Desktop development with C++") and [Node.js](https://nodejs.org/) 20.19+ or 22.12+.
 
 ```powershell
 git clone https://github.com/toscani-tenekeu/rekko.git

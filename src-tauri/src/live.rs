@@ -541,9 +541,13 @@ impl Live {
 
     /// Draws what goes over everything: the shortcut caption.
     pub fn draw_over(&self, extras: &Extras, d: &mut [u8], w: u32, h: u32) {
-        let (Some((text, age)), Some(fonts)) = (&extras.keys, &self.fonts) else { return };
-        let Some(mut canvas) = Canvas::new(d, w as usize, h as usize) else { return };
-        compose::draw_keys(&mut canvas, fonts, text, *age, self.effects.subtitles, Matrix::for_height(h));
+        let (Some((text, age)), Some(fonts)) = (&extras.keys, &self.fonts) else {
+            return;
+        };
+        let Some(mut canvas) = Canvas::new(d, w as usize, h as usize) else {
+            return;
+        };
+        compose::draw_keys(&mut canvas, fonts, text, *age, Matrix::for_height(h));
     }
 
     /// Draws the layout (screen and camera) into `d`.

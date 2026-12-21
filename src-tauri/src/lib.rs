@@ -3,6 +3,8 @@ mod area_outline;
 #[cfg(windows)]
 mod audio;
 #[cfg_attr(not(windows), allow(dead_code))]
+mod blur;
+#[cfg_attr(not(windows), allow(dead_code))]
 mod bubble_image;
 #[cfg(windows)]
 mod camera;
@@ -12,6 +14,8 @@ mod camera_bubble;
 mod camera_hub;
 #[cfg(windows)]
 mod clipboard;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod compose;
 #[cfg(windows)]
 mod countdown_overlay;
 #[cfg(windows)]
@@ -19,20 +23,33 @@ mod draw_overlay;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod dsp;
 #[cfg_attr(not(windows), allow(dead_code))]
-mod voice;
-mod editor;
+mod edit_audio;
+#[cfg(windows)]
+mod edit_child;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod edit_plan;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod effects;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod events;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod formats;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod framing;
 mod hotkey;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod ink;
 #[cfg(windows)]
 mod input_hook;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod keys;
 #[cfg(windows)]
 mod library;
 #[cfg(windows)]
 mod live;
 mod logger;
+#[cfg(windows)]
+mod mf_reader;
 #[cfg(windows)]
 mod mf_writer;
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -41,12 +58,19 @@ mod nv12;
 mod overlay;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod pacing;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod paint;
+mod pc;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod pointer;
+#[cfg(windows)]
+mod post;
 #[cfg(windows)]
 mod recorder;
 #[cfg_attr(not(windows), allow(dead_code))]
-mod scale;
+mod recovery;
 #[cfg_attr(not(windows), allow(dead_code))]
-mod pointer;
+mod scale;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod screen_watch;
 #[cfg(windows)]
@@ -55,56 +79,18 @@ mod screenshot;
 mod snip;
 #[cfg(windows)]
 mod snip_overlay;
-mod update;
-#[cfg_attr(not(windows), allow(dead_code))]
-mod blur;
-#[cfg_attr(not(windows), allow(dead_code))]
-mod cards;
-#[cfg_attr(not(windows), allow(dead_code))]
-mod compose;
-#[cfg_attr(not(windows), allow(dead_code))]
-mod edit_audio;
-#[cfg_attr(not(windows), allow(dead_code))]
-mod edit_plan;
-#[cfg_attr(not(windows), allow(dead_code))]
-mod effects;
-#[cfg_attr(not(windows), allow(dead_code))]
-mod events;
-#[cfg_attr(not(windows), allow(dead_code))]
-mod ink;
-#[cfg_attr(not(windows), allow(dead_code))]
-mod keys;
-#[cfg_attr(not(windows), allow(dead_code))]
-mod paint;
-mod pc;
-#[cfg_attr(not(windows), allow(dead_code))]
-mod smart_edit;
-#[cfg_attr(not(windows), allow(dead_code))]
-mod speech;
-#[cfg_attr(not(windows), allow(dead_code))]
-mod topics;
-#[cfg_attr(not(windows), allow(dead_code))]
-mod moments;
-#[cfg_attr(not(windows), allow(dead_code))]
-mod youtube;
-mod vocab;
-mod window_fit;
-#[cfg_attr(not(windows), allow(dead_code))]
-mod text;
-#[cfg_attr(not(windows), allow(dead_code))]
-mod zoom;
-#[cfg(windows)]
-mod mf_reader;
-#[cfg(windows)]
-mod post;
-#[cfg(windows)]
-mod edit_child;
-#[cfg_attr(not(windows), allow(dead_code))]
-mod recovery;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod studio;
 #[cfg(windows)]
 mod studio_run;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod text;
+mod update;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod voice;
+mod window_fit;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod zoom;
 
 use parking_lot::Mutex;
 use serde::Serialize;
@@ -113,7 +99,10 @@ use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut,
 use tauri_plugin_opener::OpenerExt;
 
 #[cfg(windows)]
-use recorder::{EncoderPref, Finished, GpuProbe, ProbeCell, RecordOptions, Session, StartInfo, Status, StopError};
+use recorder::{
+    EncoderPref, Finished, GpuProbe, ProbeCell, RecordOptions, Session, StartInfo, Status,
+    StopError,
+};
 #[cfg(windows)]
 use std::sync::Arc;
 
@@ -128,7 +117,12 @@ enum Action {
 }
 
 impl Action {
-    const ALL: [Action; 4] = [Action::Record, Action::Screenshot, Action::Draw, Action::Notes];
+    const ALL: [Action; 4] = [
+        Action::Record,
+        Action::Screenshot,
+        Action::Draw,
+        Action::Notes,
+    ];
 }
 
 /// The global shortcuts currently registered.
@@ -205,7 +199,10 @@ fn default_dirs(app: AppHandle) -> Result<DefaultDirs, String> {
     let paths = app.path();
     let home = paths.home_dir().map_err(|e| e.to_string())?;
     let rekko = |dir: tauri::Result<std::path::PathBuf>| {
-        dir.unwrap_or_else(|_| home.clone()).join("Rekko").to_string_lossy().into_owned()
+        dir.unwrap_or_else(|_| home.clone())
+            .join("Rekko")
+            .to_string_lossy()
+            .into_owned()
     };
     Ok(DefaultDirs {
         video: rekko(paths.video_dir()),
@@ -276,13 +273,21 @@ fn set_shortcuts(
     // In a fixed order, so the same clash always goes to the same action.
     for action in Action::ALL {
         let Some(Some(text)) = shortcuts.get(&action) else {
-            results.insert(action, ShortcutResult { ok: true, error: None });
+            results.insert(
+                action,
+                ShortcutResult {
+                    ok: true,
+                    error: None,
+                },
+            );
             continue;
         };
         let result = match hotkey::parse(text) {
             Ok(combo) => match to_shortcut(&combo) {
                 None => Err(format!("{text} can't be used.")),
-                Some(s) if keys.keys.iter().any(|(_, k)| *k == s) => Err(format!("{text} is used twice.")),
+                Some(s) if keys.keys.iter().any(|(_, k)| *k == s) => {
+                    Err(format!("{text} is used twice."))
+                }
                 Some(s) => match gs.register(s) {
                     Ok(()) => {
                         keys.keys.push((action, s));
@@ -300,8 +305,14 @@ fn set_shortcuts(
         results.insert(
             action,
             match result {
-                Ok(()) => ShortcutResult { ok: true, error: None },
-                Err(e) => ShortcutResult { ok: false, error: Some(e) },
+                Ok(()) => ShortcutResult {
+                    ok: true,
+                    error: None,
+                },
+                Err(e) => ShortcutResult {
+                    ok: false,
+                    error: Some(e),
+                },
             },
         );
     }
@@ -346,42 +357,20 @@ fn on_hotkey(app: &AppHandle, action: Action) {
     }
 }
 
-/// A picture of the intro or outro card as Settings has it, for the live
-/// preview: a PNG data URL, or None when that card has nothing to show.
-#[tauri::command]
-async fn card_preview(effects: effects::Effects, outro: bool) -> Result<Option<String>, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let (w, h) = (640usize, 360usize);
-        let logo = match effects.intro_logo.trim() {
-            "" => None,
-            p => compose::load_logo(std::path::Path::new(p)).ok(),
-        };
-        let fonts = text::Fonts::system();
-        let Some(rgb) = cards::preview(&effects, outro, logo.as_ref(), w, h, fonts.as_deref()) else {
-            return Ok(None);
-        };
-        let mut png = Vec::new();
-        image::ImageEncoder::write_image(
-            image::codecs::png::PngEncoder::new(&mut png),
-            &rgb,
-            w as u32,
-            h as u32,
-            image::ExtendedColorType::Rgb8,
-        )
-        .map_err(|e| e.to_string())?;
-        Ok(Some(format!("data:image/png;base64,{}", cards::base64(&png))))
-    })
-    .await
-    .map_err(|e| e.to_string())?
-}
-
 /// Makes the 16:9 main window smaller, same ratio, on a screen too small for it.
 fn fit_main_window(app: &AppHandle) {
-    let Some(win) = app.get_webview_window("main") else { return };
-    let Ok(Some(monitor)) = win.current_monitor().or_else(|_| win.primary_monitor()) else { return };
+    let Some(win) = app.get_webview_window("main") else {
+        return;
+    };
+    let Ok(Some(monitor)) = win.current_monitor().or_else(|_| win.primary_monitor()) else {
+        return;
+    };
     let scale = monitor.scale_factor();
     let area = monitor.work_area();
-    if let Some((w, h)) = window_fit::fitted_size(area.size.width as f64 / scale, area.size.height as f64 / scale) {
+    if let Some((w, h)) = window_fit::fitted_size(
+        area.size.width as f64 / scale,
+        area.size.height as f64 / scale,
+    ) {
         let _ = win.set_size(tauri::LogicalSize::new(w, h));
         let _ = win.center();
     }
@@ -398,21 +387,29 @@ fn toggle_notes(app: &AppHandle) {
         }
         return;
     }
-    let made = tauri::WebviewWindowBuilder::new(app, "notes", tauri::WebviewUrl::App("index.html?view=notes".into()))
-        // The query names the view; the script does too, in case a URL loses it.
-        .initialization_script("window.__REKKO_VIEW = 'notes';")
-        .title("Rekko notes")
-        .inner_size(340.0, 420.0)
-        .min_inner_size(220.0, 160.0)
-        .always_on_top(true)
-        .build();
+    let made = tauri::WebviewWindowBuilder::new(
+        app,
+        "notes",
+        tauri::WebviewUrl::App("index.html?view=notes".into()),
+    )
+    // The query names the view; the script does too, in case a URL loses it.
+    .initialization_script("window.__REKKO_VIEW = 'notes';")
+    .title("Rekko notes")
+    .inner_size(340.0, 420.0)
+    .min_inner_size(220.0, 160.0)
+    .always_on_top(true)
+    .build();
     match made {
         Ok(w) => {
             #[cfg(windows)]
             if let Ok(hwnd) = w.hwnd() {
                 use windows::Win32::Foundation::HWND;
-                use windows::Win32::UI::WindowsAndMessaging::{SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE};
-                if let Err(e) = unsafe { SetWindowDisplayAffinity(HWND(hwnd.0 as _), WDA_EXCLUDEFROMCAPTURE) } {
+                use windows::Win32::UI::WindowsAndMessaging::{
+                    SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE,
+                };
+                if let Err(e) =
+                    unsafe { SetWindowDisplayAffinity(HWND(hwnd.0 as _), WDA_EXCLUDEFROMCAPTURE) }
+                {
                     log::warn!("notes window would show in recordings: {e}");
                 }
             }
@@ -440,10 +437,7 @@ async fn list_sources() -> Result<recorder::Sources, String> {
 
 #[cfg(windows)]
 #[tauri::command]
-async fn start_recording(
-    app: AppHandle,
-    options: RecordOptions,
-) -> Result<StartInfo, String> {
+async fn start_recording(app: AppHandle, options: RecordOptions) -> Result<StartInfo, String> {
     let state = app.state::<AppState>();
     if state.session.lock().is_some() {
         return Err("Already recording".into());
@@ -475,13 +469,21 @@ async fn start_recording(
 #[cfg(windows)]
 #[tauri::command]
 async fn stop_recording(app: AppHandle) -> Result<Finished, StopError> {
-    let session = app.state::<AppState>().session.lock().take().ok_or(StopError {
-        message: "Not recording".into(),
-        gpu_failed: false,
-    })?;
+    let session = app
+        .state::<AppState>()
+        .session
+        .lock()
+        .take()
+        .ok_or(StopError {
+            message: "Not recording".into(),
+            gpu_failed: false,
+        })?;
     let mut finished = tauri::async_runtime::spawn_blocking(move || session.stop())
         .await
-        .map_err(|e| StopError { message: e.to_string(), gpu_failed: false })??;
+        .map_err(|e| StopError {
+            message: e.to_string(),
+            gpu_failed: false,
+        })??;
     keep_details(&mut finished);
     Ok(finished)
 }
@@ -490,11 +492,21 @@ async fn stop_recording(app: AppHandle) -> Result<Finished, StopError> {
 #[cfg(windows)]
 fn keep_details(finished: &mut Finished) {
     finished.editing = false;
-    let Some(edit) = finished.edit.take() else { return };
-    let sc = studio::details_of(&edit.config, finished.duration_ms, edit.effects.keys_live(), edit.log);
+    let Some(edit) = finished.edit.take() else {
+        return;
+    };
+    let sc = studio::details_of(
+        &edit.config,
+        finished.duration_ms,
+        edit.effects.keys_live(),
+        edit.log,
+    );
     let path = std::path::Path::new(&finished.path);
     if let Err(e) = studio::save(path, &sc) {
-        log::warn!("couldn't save the Studio details of {}: {e}", path.display());
+        log::warn!(
+            "couldn't save the Studio details of {}: {e}",
+            path.display()
+        );
     }
 }
 
@@ -617,22 +629,48 @@ fn enqueue(app: &AppHandle, item: Queued) -> bool {
 /// Runs one editing in its own process (here if that can't start),
 /// sending its progress to the window.
 #[cfg(windows)]
-fn edit_once(app: &AppHandle, path: &str, target: &str, request: &recovery::EditRequest) -> Result<post::Edited, String> {
+fn edit_once(
+    app: &AppHandle,
+    path: &str,
+    target: &str,
+    request: &recovery::EditRequest,
+) -> Result<post::Edited, String> {
     use std::sync::atomic::Ordering;
     let mut last = (String::new(), String::new(), u32::MAX);
     let mut left = TimeLeft::new();
-    let mut report = |label: &str, detail: &str, steps: &[String], step: usize, step_percent: u32, percent: u32| {
+    let mut report = |label: &str,
+                      detail: &str,
+                      steps: &[String],
+                      step: usize,
+                      step_percent: u32,
+                      percent: u32| {
         if last.0 != label || last.1 != detail || last.2 != percent {
             last = (label.to_string(), detail.to_string(), percent);
             let _ = app.emit(
                 "post-progress",
-                PostProgress { path, label, percent, detail, steps, step, step_percent, seconds_left: left.at(percent) },
+                PostProgress {
+                    path,
+                    label,
+                    percent,
+                    detail,
+                    steps,
+                    step,
+                    step_percent,
+                    seconds_left: left.at(percent),
+                },
             );
         }
     };
     let stop = || post::STOP_JOB.load(Ordering::SeqCst) || post::CANCEL.load(Ordering::SeqCst);
     let outcome = edit_child::run(request, Some(std::path::Path::new(target)), &stop, |s| {
-        report(&s.label, &s.detail, &s.steps, s.step, s.step_percent, s.percent)
+        report(
+            &s.label,
+            &s.detail,
+            &s.steps,
+            s.step,
+            s.step_percent,
+            s.percent,
+        )
     });
     match outcome {
         edit_child::Outcome::Done(edited) => Ok(edited),
@@ -641,7 +679,16 @@ fn edit_once(app: &AppHandle, path: &str, target: &str, request: &recovery::Edit
         edit_child::Outcome::NotStarted(why) => {
             log::warn!("the editing process didn't start ({why}); editing inside Rekko");
             let job = edit_child::job_of(request)?;
-            post::run(job, |p| report(p.label, p.detail, p.steps, p.step, p.step_percent, p.percent))
+            post::run(job, |p| {
+                report(
+                    p.label,
+                    p.detail,
+                    p.steps,
+                    p.step,
+                    p.step_percent,
+                    p.percent,
+                )
+            })
         }
     }
 }
@@ -665,7 +712,16 @@ struct PostProgress<'a> {
 impl<'a> PostProgress<'a> {
     /// A step at its very start (nothing done yet).
     fn starting(path: &'a str, label: &'a str) -> Self {
-        PostProgress { path, label, percent: 0, detail: "", steps: &[], step: 0, step_percent: 0, seconds_left: None }
+        PostProgress {
+            path,
+            label,
+            percent: 0,
+            detail: "",
+            steps: &[],
+            step: 0,
+            step_percent: 0,
+            seconds_left: None,
+        }
     }
 }
 
@@ -680,11 +736,18 @@ struct TimeLeft {
 #[cfg_attr(not(windows), allow(dead_code))]
 impl TimeLeft {
     fn new() -> Self {
-        TimeLeft { start: std::time::Instant::now(), smooth: None }
+        TimeLeft {
+            start: std::time::Instant::now(),
+            smooth: None,
+        }
     }
 
     fn at(&mut self, percent: u32) -> Option<u64> {
-        Self::estimate(&mut self.smooth, self.start.elapsed().as_secs_f64(), percent)
+        Self::estimate(
+            &mut self.smooth,
+            self.start.elapsed().as_secs_f64(),
+            percent,
+        )
     }
 
     /// `elapsed` seconds for `percent`: None until 3 % and 3 s have passed.
@@ -725,122 +788,42 @@ fn cancel_editing(path: Option<String>) {
     }
 }
 
-/// What Studio shows of a recording: its size, length, words already heard
-/// and the videos already made from it.
-#[cfg(windows)]
-#[tauri::command]
-async fn studio_info(path: String, language: String, words: String) -> Result<studio_run::Info, String> {
-    tauri::async_runtime::spawn_blocking(move || studio_run::info(std::path::Path::new(&path), &language, &words))
-        .await
-        .map_err(|e| e.to_string())?
-}
-
-#[cfg(windows)]
-#[derive(Serialize, Clone)]
-#[serde(rename_all = "camelCase")]
-struct Hearing<'a> {
-    path: &'a str,
-    percent: u32,
-    detail: &'a str,
-}
-
-/// The words of a recording, sentence by sentence (heard once, then kept).
-#[cfg(windows)]
-#[tauri::command]
-async fn studio_transcript(
-    app: AppHandle,
-    path: String,
-    effects: effects::Effects,
-) -> Result<Vec<Vec<edit_plan::Timed>>, String> {
-    static ONE: Mutex<()> = Mutex::new(());
-    let data_dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
-    tauri::async_runtime::spawn_blocking(move || {
-        let _one = ONE.lock();
-        let mut last = u32::MAX;
-        studio_run::transcript(std::path::Path::new(&path), effects, data_dir, &mut |percent, detail| {
-            if percent != last {
-                last = percent;
-                let _ = app.emit("studio-hearing", Hearing { path: &path, percent, detail });
-            }
-        })
-    })
-    .await
-    .map_err(|e| e.to_string())?
-}
-
-/// Lets Studio's player read this one recording (an MP4 that exists) through
-/// the asset protocol, so it plays in the window.
-#[cfg(windows)]
-#[tauri::command]
-fn studio_allow_play(app: AppHandle, path: String) -> Result<(), String> {
-    let p = std::path::Path::new(&path);
-    let mp4 = p.extension().map(|e| e.eq_ignore_ascii_case("mp4")).unwrap_or(false);
-    if !mp4 || !p.is_file() {
-        return Err("This recording can't play here.".into());
-    }
-    app.asset_protocol_scope().allow_file(p).map_err(|e| e.to_string())
-}
-
-/// The recording's sound drawn for the audio track.
-#[cfg(windows)]
-#[tauri::command]
-async fn studio_wave(path: String) -> Result<studio::Wave, String> {
-    tauri::async_runtime::spawn_blocking(move || studio_run::wave(std::path::Path::new(&path)))
-        .await
-        .map_err(|e| e.to_string())?
-}
-
-/// A picture or video to put on the video track: its kind, size and length.
-#[cfg(windows)]
-#[tauri::command]
-async fn studio_media(path: String) -> Result<studio_run::Media, String> {
-    tauri::async_runtime::spawn_blocking(move || studio_run::media(std::path::Path::new(&path)))
-        .await
-        .map_err(|e| e.to_string())?
-}
-
-/// A picture of the recording at `at_ms`, `width` wide (a JPEG data URL).
-#[cfg(windows)]
-#[tauri::command]
-async fn studio_frame(path: String, at_ms: u64, width: usize) -> Result<String, String> {
-    tauri::async_runtime::spawn_blocking(move || studio_run::frame(std::path::Path::new(&path), at_ms, width))
-        .await
-        .map_err(|e| e.to_string())?
-}
-
-/// A thumbnail from the picture at `at_ms` with `title`; saved next to the
-/// recording when `save`.
-#[cfg(windows)]
-#[tauri::command]
-async fn studio_thumbnail(
-    path: String,
-    at_ms: u64,
-    title: String,
-    accent: String,
-    save: bool,
-) -> Result<studio_run::Thumbnail, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        studio_run::thumbnail(std::path::Path::new(&path), at_ms, &title, &accent, save)
-    })
-    .await
-    .map_err(|e| e.to_string())?
-}
-
 /// Starts making a new video from a recording; the recording stays as it
 /// is. Progress comes as "post-progress" and "post-done" for its path.
 /// Returns where the new video will be.
 #[cfg(windows)]
 #[tauri::command]
-async fn studio_make(app: AppHandle, path: String, effects: serde_json::Value, plan: serde_json::Value) -> Result<String, String> {
-    let data_dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
-    let request = recovery::EditRequest { path, effects, plan, data_dir, hardware: true };
+async fn studio_make(
+    app: AppHandle,
+    path: String,
+    effects: serde_json::Value,
+    plan: serde_json::Value,
+) -> Result<String, String> {
+    let request = recovery::EditRequest {
+        path,
+        effects,
+        plan,
+        hardware: true,
+    };
     let r = request.clone();
     // Checked here, so a recording that can't be edited says so at once.
-    let job = tauri::async_runtime::spawn_blocking(move || edit_child::job_of(&r)).await.map_err(|e| e.to_string())??;
-    let target = job.studio.as_ref().map(|s| s.target.to_string_lossy().into_owned()).unwrap_or_default();
+    let job = tauri::async_runtime::spawn_blocking(move || edit_child::job_of(&r))
+        .await
+        .map_err(|e| e.to_string())??;
+    let target = job
+        .studio
+        .as_ref()
+        .map(|s| s.target.to_string_lossy().into_owned())
+        .unwrap_or_default();
     drop(job);
     recovery::edit_asked(&target, request.clone());
-    if !enqueue(&app, Queued { request, target: target.clone() }) {
+    if !enqueue(
+        &app,
+        Queued {
+            request,
+            target: target.clone(),
+        },
+    ) {
         recovery::edit_failed(&target, "The editing couldn't start.");
         return Err("The editing couldn't start.".into());
     }
@@ -871,7 +854,13 @@ fn retry_edit(app: AppHandle, target: String) -> Result<String, String> {
     }
     recovery::edit_again(&target, request.clone());
     let path = request.path.clone();
-    if !enqueue(&app, Queued { request, target: target.clone() }) {
+    if !enqueue(
+        &app,
+        Queued {
+            request,
+            target: target.clone(),
+        },
+    ) {
         recovery::edit_failed(&target, "The editing couldn't start.");
         return Err("The editing couldn't start.".into());
     }
@@ -924,10 +913,16 @@ async fn recover_recordings() -> Vec<Recovered> {
                             let _ = std::fs::remove_file(studio::sidecar_path(p));
                             continue;
                         }
-                        let ext = p.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+                        let ext = p
+                            .extension()
+                            .map(|e| e.to_string_lossy().to_lowercase())
+                            .unwrap_or_default();
                         if ext == "mp4" || ext == "m4a" {
                             if let Err(e) = recorder::salvage(p) {
-                                log::warn!("couldn't save {} as a regular file: {e}; kept as it was", p.display());
+                                log::warn!(
+                                    "couldn't save {} as a regular file: {e}; kept as it was",
+                                    p.display()
+                                );
                             }
                         }
                     }
@@ -937,20 +932,25 @@ async fn recover_recordings() -> Vec<Recovered> {
                 for (i, p) in kept.iter().enumerate() {
                     let duration_ms = mf_writer::duration_ms(p).unwrap_or(0);
                     // The details kept while recording fit a recording in one file.
-                    let editable = r.video && one && match studio::load(p) {
-                        Some(mut sc) => {
-                            if !r.saved && duration_ms > 0 {
-                                sc.duration_ms = duration_ms;
-                                let _ = studio::save(p, &sc);
+                    let editable = r.video
+                        && one
+                        && match studio::load(p) {
+                            Some(mut sc) => {
+                                if !r.saved && duration_ms > 0 {
+                                    sc.duration_ms = duration_ms;
+                                    let _ = studio::save(p, &sc);
+                                }
+                                true
                             }
-                            true
-                        }
-                        None => false,
-                    };
+                            None => false,
+                        };
                     if !one && i == 0 {
                         let _ = std::fs::remove_file(studio::sidecar_path(p));
                     }
-                    log::info!("recording kept after Rekko closed: {} ({duration_ms} ms)", p.display());
+                    log::info!(
+                        "recording kept after Rekko closed: {} ({duration_ms} ms)",
+                        p.display()
+                    );
                     out.push(Recovered {
                         path: p.to_string_lossy().into_owned(),
                         duration_ms,
@@ -976,83 +976,8 @@ fn set_camera_background(mode: blur::Background) {
     blur::set_mode(mode);
 }
 
-/// Whether the speech model for subtitles is here.
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct ModelStatus {
-    ready: bool,
-    downloading: bool,
-    /// This processor can run it.
-    supported: bool,
-}
-
-static MODEL_DOWNLOADING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-static MODEL_CANCEL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-#[tauri::command]
-fn subtitle_model_status(app: AppHandle) -> ModelStatus {
-    let ready = app.path().app_data_dir().map(|d| speech::model_ready(&speech::model_path(&d))).unwrap_or(false);
-    ModelStatus {
-        ready,
-        downloading: MODEL_DOWNLOADING.load(std::sync::atomic::Ordering::SeqCst),
-        supported: speech::cpu_supported(),
-    }
-}
-
-#[derive(Serialize, Clone)]
-struct ModelProgress {
-    done: u64,
-    total: u64,
-}
-
-#[derive(Serialize, Clone)]
-struct ModelDone {
-    ok: bool,
-    error: Option<String>,
-}
-
-/// Downloads the speech model in the background. Emits `model-progress`
-/// and then `model-done`.
-#[tauri::command]
-fn download_subtitle_model(app: AppHandle) -> Result<(), String> {
-    use std::sync::atomic::Ordering;
-    let model = speech::model_path(&app.path().app_data_dir().map_err(|e| e.to_string())?);
-    if speech::model_ready(&model) {
-        let _ = app.emit("model-done", ModelDone { ok: true, error: None });
-        return Ok(());
-    }
-    if MODEL_DOWNLOADING.swap(true, Ordering::SeqCst) {
-        return Ok(()); // already on its way
-    }
-    MODEL_CANCEL.store(false, Ordering::SeqCst);
-    let spawned = std::thread::Builder::new().name("rekko-model".into()).spawn(move || {
-        let mut last = std::time::Instant::now();
-        let result = speech::download_model(&model, &MODEL_CANCEL, |done, total| {
-            if last.elapsed().as_millis() >= 200 || done == total {
-                last = std::time::Instant::now();
-                let _ = app.emit("model-progress", ModelProgress { done, total });
-            }
-        });
-        MODEL_DOWNLOADING.store(false, Ordering::SeqCst);
-        if let Err(e) = &result {
-            log::warn!("speech model: {e}");
-        }
-        let _ = app.emit("model-done", ModelDone { ok: result.is_ok(), error: result.err() });
-    });
-    if let Err(e) = spawned {
-        MODEL_DOWNLOADING.store(false, Ordering::SeqCst);
-        return Err(e.to_string());
-    }
-    Ok(())
-}
-
-#[tauri::command]
-fn cancel_model_download() {
-    MODEL_CANCEL.store(true, std::sync::atomic::Ordering::SeqCst);
-}
-
-/// `Rekko.exe --transcribe …`: speech recognition in a process of its own
-/// (see `speech`). Its exit code, or None for a normal start.
+/// `Rekko.exe --edit …`: editing in a process of its own (see `edit_child`).
+/// Its exit code, or None for a normal start.
 pub fn child_process() -> Option<i32> {
     let args: Vec<String> = std::env::args().collect();
     // Editing in a process of its own (see `edit_child`), and its CI test.
@@ -1062,17 +987,7 @@ pub fn child_process() -> Option<i32> {
         Some("--edit-selftest") => return Some(edit_child::self_test(&args[2..])),
         _ => {}
     }
-    if args.get(1).map(String::as_str) != Some("--transcribe") {
-        return None;
-    }
-    #[cfg(all(windows, feature = "subtitles"))]
-    {
-        Some(speech::run_child(&args[2..]))
-    }
-    #[cfg(not(all(windows, feature = "subtitles")))]
-    {
-        Some(2)
-    }
+    None
 }
 
 /// Default microphone and playback device names (shown next to the toggles).
@@ -1106,13 +1021,19 @@ fn audio_levels() -> audio::LiveLevels {
 /// cleaned up, ready to play in the window.
 #[cfg(windows)]
 #[tauri::command]
-async fn mic_test(app: AppHandle, secs: f32, voice: voice::VoiceSettings) -> Result<audio::MicTest, String> {
+async fn mic_test(
+    app: AppHandle,
+    secs: f32,
+    voice: voice::VoiceSettings,
+) -> Result<audio::MicTest, String> {
     let dir = std::env::temp_dir().join("Rekko").join("mic-test");
     let test = tauri::async_runtime::spawn_blocking(move || audio::mic_test(secs, voice, &dir))
         .await
         .map_err(|e| e.to_string())??;
     for p in [&test.before, &test.after] {
-        app.asset_protocol_scope().allow_file(p).map_err(|e| e.to_string())?;
+        app.asset_protocol_scope()
+            .allow_file(p)
+            .map_err(|e| e.to_string())?;
     }
     Ok(test)
 }
@@ -1134,7 +1055,12 @@ fn pause_recording(state: State<'_, AppState>, paused: bool) -> Result<(), Strin
 #[cfg(windows)]
 #[tauri::command]
 async fn discard_recording(app: AppHandle) -> Result<(), String> {
-    let session = app.state::<AppState>().session.lock().take().ok_or("Not recording")?;
+    let session = app
+        .state::<AppState>()
+        .session
+        .lock()
+        .take()
+        .ok_or("Not recording")?;
     tauri::async_runtime::spawn_blocking(move || session.discard())
         .await
         .map_err(|e| e.to_string())
@@ -1143,14 +1069,18 @@ async fn discard_recording(app: AppHandle) -> Result<(), String> {
 #[cfg(windows)]
 #[tauri::command]
 async fn list_recordings(dirs: Vec<String>) -> Vec<library::Recording> {
-    tauri::async_runtime::spawn_blocking(move || library::list(&dirs)).await.unwrap_or_default()
+    tauri::async_runtime::spawn_blocking(move || library::list(&dirs))
+        .await
+        .unwrap_or_default()
 }
 
 /// Cameras for the camera bubble.
 #[cfg(windows)]
 #[tauri::command]
 async fn list_cameras() -> Vec<camera::CameraInfo> {
-    tauri::async_runtime::spawn_blocking(camera::list).await.unwrap_or_default()
+    tauri::async_runtime::spawn_blocking(camera::list)
+        .await
+        .unwrap_or_default()
 }
 
 /// Saves a PNG of a screen or window (`None` = the primary screen).
@@ -1179,7 +1109,11 @@ async fn delete_recordings(paths: Vec<String>) -> Result<(), String> {
 /// shown, and `countdown-done` with whether the recording started.
 #[cfg(windows)]
 #[tauri::command]
-fn start_countdown(app: AppHandle, seconds: u32, source: Option<recorder::SourceSel>) -> Result<(), String> {
+fn start_countdown(
+    app: AppHandle,
+    seconds: u32,
+    source: Option<recorder::SourceSel>,
+) -> Result<(), String> {
     use std::sync::atomic::{AtomicBool, Ordering};
     let state = app.state::<AppState>();
     if state.session.lock().is_none() {
@@ -1237,40 +1171,25 @@ fn open_path(app: AppHandle, path: String) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
-/// Opens a page of the project's GitHub repositories (Rekko and Rekko Editor)
-/// in the browser. Only those repositories' pages are allowed.
+/// Opens a page of Rekko's GitHub repository in the browser. Only that
+/// repository's pages are allowed.
 #[tauri::command]
 fn open_url(app: AppHandle, url: String) -> Result<(), String> {
-    const REPOS: [&str; 2] = ["https://github.com/toscani-tenekeu/rekko", "https://github.com/toscani-tenekeu/rekko-editor"];
-    if !REPOS.iter().any(|r| url == *r || url.starts_with(&format!("{r}/"))) {
+    const REPO: &str = "https://github.com/toscani-tenekeu/rekko";
+    if url != REPO && !url.starts_with(&format!("{REPO}/")) {
         return Err("This link can't be opened.".into());
     }
-    app.opener().open_url(url, None::<&str>).map_err(|e| e.to_string())
+    app.opener()
+        .open_url(url, None::<&str>)
+        .map_err(|e| e.to_string())
 }
 
 /// What this PC has (memory, video memory, processor), for the camera notice.
 #[tauri::command]
 async fn pc_specs() -> pc::PcSpecs {
-    tauri::async_runtime::spawn_blocking(pc::specs).await.unwrap_or_default()
-}
-
-/// Whether Rekko Editor is on this PC (and where).
-#[tauri::command]
-fn editor_status(picked: Option<String>) -> Option<String> {
-    editor::find(picked.as_deref()).map(|p| p.to_string_lossy().into_owned())
-}
-
-/// Opens `path` (or nothing) in Rekko Editor, with these settings and the
-/// Studio projects kept in the app. Errs with "not installed" when it isn't found.
-#[tauri::command]
-fn open_editor(path: Option<String>, picked: Option<String>, settings: serde_json::Value, projects: Vec<editor::Handed>) -> Result<(), String> {
-    let exe = editor::find(picked.as_deref()).ok_or_else(|| "not installed".to_string())?;
-    let n = editor::hand_projects(&projects);
-    if n > 0 {
-        log::info!("handed {n} Studio project(s) to Rekko Editor");
-    }
-    log::info!("opening Rekko Editor: {}", exe.display());
-    editor::open(&exe, path.as_deref(), &settings)
+    tauri::async_runtime::spawn_blocking(pc::specs)
+        .await
+        .unwrap_or_default()
 }
 
 #[tauri::command]
@@ -1283,7 +1202,9 @@ fn open_log_folder(app: AppHandle) -> Result<(), String> {
 
 #[tauri::command]
 fn reveal_path(app: AppHandle, path: String) -> Result<(), String> {
-    app.opener().reveal_item_in_dir(path).map_err(|e| e.to_string())
+    app.opener()
+        .reveal_item_in_dir(path)
+        .map_err(|e| e.to_string())
 }
 
 /// Hides (or shows) the recorder's own window from screen captures, so it
@@ -1297,9 +1218,15 @@ fn set_exclude_from_capture(app: AppHandle, exclude: bool) -> bool {
         use windows::Win32::UI::WindowsAndMessaging::{
             SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE, WDA_NONE,
         };
-        let Some(win) = app.get_webview_window("main") else { return false };
+        let Some(win) = app.get_webview_window("main") else {
+            return false;
+        };
         let Ok(hwnd) = win.hwnd() else { return false };
-        let affinity = if exclude { WDA_EXCLUDEFROMCAPTURE } else { WDA_NONE };
+        let affinity = if exclude {
+            WDA_EXCLUDEFROMCAPTURE
+        } else {
+            WDA_NONE
+        };
         unsafe { SetWindowDisplayAffinity(HWND(hwnd.0 as _), affinity).is_ok() }
     }
     #[cfg(not(windows))]
@@ -1325,7 +1252,10 @@ pub fn run() {
                     let action = {
                         let keys = app.state::<AppState>();
                         let keys = keys.hotkeys.lock();
-                        keys.keys.iter().find(|(_, k)| k == shortcut).map(|(a, _)| *a)
+                        keys.keys
+                            .iter()
+                            .find(|(_, k)| k == shortcut)
+                            .map(|(a, _)| *a)
                     };
                     if let Some(action) = action {
                         on_hotkey(app, action);
@@ -1361,19 +1291,9 @@ pub fn run() {
         default_dirs,
         set_shortcuts,
         open_notes,
-        subtitle_model_status,
-        download_subtitle_model,
-        cancel_model_download,
         list_sources,
         list_cameras,
         cancel_editing,
-        studio_info,
-        studio_transcript,
-        studio_frame,
-        studio_wave,
-        studio_media,
-        studio_allow_play,
-        studio_thumbnail,
         studio_make,
         unfinished_edits,
         retry_edit,
@@ -1400,8 +1320,6 @@ pub fn run() {
         open_path,
         open_url,
         pc_specs,
-        editor_status,
-        open_editor,
         update::check_update,
         update::list_releases,
         update::download_update,
@@ -1409,7 +1327,6 @@ pub fn run() {
         reveal_path,
         open_log_folder,
         set_exclude_from_capture,
-        card_preview,
     ]);
     #[cfg(not(windows))]
     let builder = builder.invoke_handler(tauri::generate_handler![
@@ -1417,21 +1334,15 @@ pub fn run() {
         default_dirs,
         set_shortcuts,
         open_notes,
-        subtitle_model_status,
-        download_subtitle_model,
-        cancel_model_download,
         open_path,
         open_url,
         pc_specs,
-        editor_status,
-        open_editor,
         update::check_update,
         update::download_update,
         update::apply_update,
         reveal_path,
         open_log_folder,
         set_exclude_from_capture,
-        card_preview,
     ]);
 
     builder
@@ -1439,7 +1350,12 @@ pub fn run() {
         .expect("error while building Rekko")
         .run(|_app, event| {
             // The notes window goes with the main window.
-            if let RunEvent::WindowEvent { label, event: tauri::WindowEvent::Destroyed, .. } = &event {
+            if let RunEvent::WindowEvent {
+                label,
+                event: tauri::WindowEvent::Destroyed,
+                ..
+            } = &event
+            {
                 if label == "main" {
                     if let Some(w) = _app.get_webview_window("notes") {
                         let _ = w.destroy();

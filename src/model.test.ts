@@ -27,10 +27,6 @@ import {
   resetPrefs,
   applyPreset,
   presetOf,
-  needsWords,
-  studioPlan,
-  keptMs,
-  studioRecordings,
   PRESET_STEPS,
   resolutionLabel,
   resolutionHint,
@@ -183,14 +179,13 @@ test("the voice is recorded as it is and cleaned up in Studio", () => {
   // The old switch carries over to Studio.
   assert.equal(normalizePrefs({ micEnhance: true }).cleanVoice, true);
   assert.equal(normalizePrefs({ micEnhance: true, cleanVoice: false }).cleanVoice, false);
-  assert.equal(studioPlan(prefs({ cleanVoice: true }), [0, 0], null, new Set()).sound.enhance, true);
 });
 
 test("live effects stay out of the recording, the retakes follow the old redo switch", () => {
   const p = prefs({ cursorHighlight: true, keystrokes: true, cutRetakes: true, drawing: true });
   const fx = recordOptions(p, screen, 1).effects!;
-  assert.deepEqual([fx.cursorHighlight, fx.keystrokes, fx.cutRetakes, fx.drawing], [false, false, false, true]);
-  assert.equal(effectsOf(p).cursorHighlight, true, "Studio draws it");
+  assert.deepEqual([fx.cursorHighlight, fx.keystrokes, fx.drawing], [false, false, true]);
+  assert.equal(effectsOf(p).cursorHighlight, true, "the edited copy draws it");
   // Saved before 0.21: the redo switch became the retakes; a preset keeps matching.
   const before = (preset: "raw" | "youtube", more: Record<string, unknown> = {}) => {
     const o: Record<string, unknown> = { ...applyPreset(preset), ...more };
@@ -449,34 +444,23 @@ test("subtitle language and zoom level are checked when loaded", () => {
   assert.equal(normalizePrefs({ introName: "x".repeat(200) }).introName.length, 60);
 });
 
-test("subtitle languages are the ones the backend accepts", () => {
-  const rust = readFileSync(new URL("../src-tauri/src/speech.rs", import.meta.url), "utf8");
-  const m = /pub const LANGUAGES: &\[&str\] = &\[([^\]]*)\]/.exec(rust);
-  assert.ok(m, "LANGUAGES found in speech.rs");
-  const backend = [...m[1].matchAll(/"([a-z]+)"/g)].map((x) => x[1]);
-  assert.deepEqual(SUBTITLE_LANGUAGES.map(([c]) => c), backend);
-});
-
 test("effects sent with a recording match the backend's fields", () => {
   const rust = readFileSync(new URL("../src-tauri/src/effects.rs", import.meta.url), "utf8");
   const body = /pub struct Effects \{([\s\S]*?)\n\}/.exec(rust)?.[1] ?? "";
   const fields = [...body.matchAll(/pub (\w+):/g)].map((x) => x[1].replace(/_(\w)/g, (_, c: string) => c.toUpperCase()));
   assert.ok(fields.length >= 10);
-  // Set by Studio itself from the plan, not by the app; and the ones only
-  // the copy made after recording sets (recordFinish).
-  const internal = ["chapters", "redo", "smartZoom", "deadTime", "sharpZoom", "smoothCursor", "screenTuned"];
+  // Not sent by the app ("redo"), and the ones only the copy made after
+  // recording sets (recordFinish).
+  const internal = ["redo", "smartZoom", "deadTime", "sharpZoom", "smoothCursor", "screenTuned"];
   const finish = recordFinish(DEFAULT_PREFS);
-  for (const k of internal.slice(2)) assert.ok(finish && k in finish, `recordFinish sets ${k}`);
+  for (const k of internal.slice(1)) assert.ok(finish && k in finish, `recordFinish sets ${k}`);
   assert.deepEqual(Object.keys(effectsOf(DEFAULT_PREFS)).sort(), fields.filter((f) => !internal.includes(f)).sort());
 });
 
 test("record options carry the effects of screen recordings only", () => {
-  const p = plain({ drawing: true, subtitles: true, subtitleLanguage: "fr", introName: "  Toscani  ", zoomLevel: 1.5 });
+  const p = plain({ drawing: true, zoomLevel: 1.5 });
   const v = recordOptions(p, screen, 1);
   assert.equal(v.effects?.drawing, true);
-  assert.equal(v.effects?.subtitles, true);
-  assert.equal(v.effects?.subtitleLanguage, "fr");
-  assert.equal(v.effects?.introName, "Toscani");
   assert.equal(v.effects?.zoomLevel, 1.5);
   assert.equal(v.effects?.autoZoom, false);
   assert.equal(recordOptions({ ...p, mode: "audio", mic: true }, screen, 1).effects, undefined);
@@ -550,46 +534,6 @@ test("presets set the steps and the export", () => {
   assert.equal(prefs(applyPreset("short")).studioExport, "vertical");
   assert.equal(prefs(applyPreset("raw")).autoZoom, false);
   assert.equal(presetOf(prefs({ ...applyPreset("youtube"), autoShorts: true })), null);
-  assert.equal(needsWords(prefs(applyPreset("raw"))), false);
-  assert.equal(needsWords(prefs(applyPreset("short"))), true);
-  assert.equal(needsWords(prefs({ ...applyPreset("raw"), autoZoom: true })), false, "zoom needs no words");
-});
-
-test("the Studio plan carries the trim, the struck words and the music", () => {
-  const words: [number, number, string][][] = [
-    [[0, 400, "So"], [400, 900, "um"], [900, 1500, "hello"]],
-    [[2000, 2500, "bye"]],
-  ];
-  const p = prefs({ studioExport: "light", studioMusic: "C:\\m.mp3", studioMusicVolume: 30 });
-  const plan = studioPlan(p, [250.4, 2600.6], words, new Set(["0:1", "1:0"]));
-  assert.deepEqual(plan, {
-    trimStartMs: 250,
-    trimEndMs: 2601,
-    removed: [[400, 900], [2000, 2500]],
-    export: "light",
-    music: "C:\\m.mp3",
-    musicVolume: 30,
-    layouts: [],
-    chapters: null,
-    inserts: [],
-    sound: { gainDb: 0, mono: false, enhance: false, regions: [] },
-  });
-  assert.deepEqual(studioPlan(p, [-5, 0], null, new Set(["0:1"])).removed, []);
-  assert.equal(studioPlan(p, [-5, 0], null, new Set()).trimStartMs, 0);
-  assert.equal(keptMs(10_000, [0, 0], []), 10_000);
-  assert.equal(keptMs(10_000, [1000, 4000], [[500, 1500], [3000, 3500], [9000, 9500]]), 2000);
-  assert.equal(keptMs(10_000, [2000, 0], []), 8000, "no end set keeps up to the end");
-  assert.equal(keptMs(1000, [0, 0], [[0, 5000]]), 0);
-});
-
-test("Studio lists the videos Rekko recorded, not the ones it made", () => {
-  const items = [
-    { kind: "video", name: "a" },
-    { kind: "video", name: "a youtube", made: true },
-    { kind: "audio", name: "b" },
-    { kind: "screenshot", name: "c" },
-  ];
-  assert.deepEqual(studioRecordings(items).map((x) => x.name), ["a"]);
 });
 
 test("intro and outro: saved settings from before 0.16 keep both cards", () => {
@@ -623,29 +567,8 @@ test("intro and outro settings are checked when loaded", () => {
   assert.equal(hexColor("12ab3f", "#000000"), "#000000");
 });
 
-test("the intro and outro go to the editing pass as set", () => {
-  const p = plain({ outro: true, outroText: "  See you  ", cardLook: "video", cardMotion: "type", subscribe: true, endScreen: true, cardMusic: "C:\\m.mp3", musicVolume: 30 });
-  const fx = recordOptions(p, screen, 1).effects!;
-  assert.equal(fx.outro, true);
-  assert.equal(fx.outroText, "See you");
-  assert.equal(fx.cardLook, "video");
-  assert.equal(fx.cardMotion, "type");
-  assert.equal(fx.subscribe, true);
-  assert.equal(fx.endScreen, true);
-  assert.equal(fx.musicVolume, 30);
-});
-
-test("subtitle files, apart from the subtitles in the video", () => {
+test("old subtitle settings still load", () => {
   assert.equal(DEFAULT_PREFS.subtitleFiles, false);
-  const p = prefs({ subtitleFiles: true, subtitleFileEnglish: true, subtitles: false, subtitleTarget: "en", cutFillers: true, subtitleWords: "KmerHosting" });
-  const fx = recordOptions(p, screen, 1).effects!;
-  assert.equal(fx.subtitleFiles, true);
-  assert.equal(fx.subtitleFileSpoken, true);
-  assert.equal(fx.subtitleFileEnglish, true);
-  assert.equal(fx.subtitles, false);
-  assert.equal(fx.subtitleTarget, "en");
-  assert.equal(fx.cutFillers, true);
-  assert.equal(fx.subtitleWords, "KmerHosting");
   assert.equal(normalizePrefs({ autoShorts: "yes" }).autoShorts, false);
   assert.equal(normalizePrefs({ subtitleTarget: "de" }).subtitleTarget, "");
   assert.equal(normalizePrefs({ subtitleWords: "x".repeat(5000) }).subtitleWords.length, 2000);
@@ -760,12 +683,11 @@ test("smart zoom and cursor highlight from Settings: only those two, after a scr
   const c = recordFinish(prefs({ smartZoom: false, recordCursor: true, cursorStyle: "both", cursorColor: "#30d158", autoZoom: true }));
   assert.ok(c);
   assert.equal(c.cursorHighlight, true);
-  assert.equal(c.autoZoom, false, "the Editor's own zoom step doesn't count");
+  assert.equal(c.autoZoom, false, "the old Studio zoom step doesn't count");
   assert.equal(c.cursorStyle, "clicks", "no circle following the mouse");
   assert.equal(c.cursorColor, "#30d158");
   const plan = recordFinishPlan();
   assert.equal(plan.export, "original");
-  assert.equal(plan.music, "");
   assert.equal(plan.sound.enhance, false);
   const r = resetPrefs(prefs({ smartZoom: false, smartZoomLevel: 3, recordCursor: true }), null);
   assert.equal(r.smartZoom, true);
