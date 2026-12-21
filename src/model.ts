@@ -897,8 +897,12 @@ export type Env = {
   shooting: boolean;
   /** Number of cameras, or null while unknown. */
   cameras: number | null;
-  /** Windows can capture the screen (Windows 10 1903+). */
+  /** This system can capture the screen (Windows 10 1903+, a desktop on Linux, the permission on macOS). */
   captureSupported: boolean;
+  /** Why it can't, in this system's words (Windows' when missing). */
+  captureBlocked?: string;
+  /** This system draws the camera into recordings (Windows only for now). */
+  cameraSupported?: boolean;
   /** A screen, window or area is picked. */
   hasSource: boolean;
   /** The microphone is on and still starting up. */
@@ -937,15 +941,16 @@ export function availability(p: Prefs, env: Env): Availability {
   let camera: Gate = yes;
   if (audio) camera = no("Audio-only recordings have no video.");
   else if (env.busy) camera = no(RECORDING);
+  else if (env.cameraSupported === false) camera = no("The camera works on Windows only for now.");
   else if (env.cameras === 0) camera = no("No camera found.");
 
   let screenshot: Gate = yes;
-  if (!env.captureSupported) screenshot = no("Screenshots need Windows 10 version 1903 or newer.");
+  if (!env.captureSupported) screenshot = no(env.captureBlocked ?? "Screenshots need Windows 10 version 1903 or newer.");
   else if (env.shooting) screenshot = no("Taking a screenshot…");
 
   let record: Gate = yes;
   if (audio && !p.mic && !p.system) record = no("Turn on the microphone or system sound.");
-  else if (!audio && !env.captureSupported) record = no("Screen capture needs Windows 10 version 1903 or newer.");
+  else if (!audio && !env.captureSupported) record = no(env.captureBlocked ?? "Screen capture needs Windows 10 version 1903 or newer.");
   else if (!audio && !env.hasSource) record = no("Choose a screen, window or area to record.");
   else if (p.mic && env.micStarting) record = no("The microphone is starting…");
 

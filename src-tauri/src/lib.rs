@@ -1,58 +1,31 @@
-#[cfg(windows)]
-mod area_outline;
-#[cfg(windows)]
+// Shared by every system. Some of the modules marked `allow(dead_code)` off
+// Windows hold the camera bubble and the live drawing, which only Windows has
+// yet (see `platform/mod.rs`).
 mod audio;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod blur;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod bubble_image;
-#[cfg(windows)]
-mod camera;
-#[cfg(windows)]
-mod camera_bubble;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod camera_hub;
-#[cfg(windows)]
-mod clipboard;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod compose;
-#[cfg(windows)]
-mod countdown_overlay;
-#[cfg(windows)]
-mod draw_overlay;
-#[cfg_attr(not(windows), allow(dead_code))]
 mod dsp;
-#[cfg_attr(not(windows), allow(dead_code))]
 mod edit_audio;
-#[cfg(windows)]
 mod edit_child;
-#[cfg_attr(not(windows), allow(dead_code))]
 mod edit_plan;
-#[cfg_attr(not(windows), allow(dead_code))]
 mod effects;
-#[cfg_attr(not(windows), allow(dead_code))]
 mod events;
-#[cfg_attr(not(windows), allow(dead_code))]
 mod formats;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod framing;
 mod hotkey;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod ink;
-#[cfg(windows)]
-mod input_hook;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod keys;
-#[cfg(windows)]
 mod library;
-#[cfg(windows)]
-mod live;
 mod logger;
-#[cfg(windows)]
-mod mf_reader;
-#[cfg(windows)]
-mod mf_writer;
-#[cfg_attr(not(windows), allow(dead_code))]
 mod nv12;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod overlay;
@@ -61,36 +34,30 @@ mod pacing;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod paint;
 mod pc;
+mod platform;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod pointer;
-#[cfg(windows)]
 mod post;
-#[cfg(windows)]
-mod recorder;
-#[cfg_attr(not(windows), allow(dead_code))]
+mod rec_types;
 mod recovery;
-#[cfg_attr(not(windows), allow(dead_code))]
 mod scale;
-#[cfg_attr(not(windows), allow(dead_code))]
 mod screen_watch;
-#[cfg(windows)]
-mod screenshot;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod snip;
-#[cfg(windows)]
-mod snip_overlay;
-#[cfg_attr(not(windows), allow(dead_code))]
+mod selftest;
 mod studio;
-#[cfg(windows)]
 mod studio_run;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod text;
 mod update;
-#[cfg_attr(not(windows), allow(dead_code))]
 mod voice;
 mod window_fit;
-#[cfg_attr(not(windows), allow(dead_code))]
 mod zoom;
+
+// The parts that differ per system, under the same names everywhere.
+use platform::{camera, countdown as countdown_overlay, mf_reader, mf_writer, recorder, screenshot};
+#[cfg(windows)]
+use platform::windows::{area_outline, camera_bubble, clipboard, draw_overlay, input_hook, live, snip_overlay};
 
 use parking_lot::Mutex;
 use serde::Serialize;
@@ -98,12 +65,10 @@ use tauri::{AppHandle, Emitter, Manager, RunEvent, State};
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
 use tauri_plugin_opener::OpenerExt;
 
-#[cfg(windows)]
 use recorder::{
     EncoderPref, Finished, GpuProbe, ProbeCell, RecordOptions, Session, StartInfo, Status,
     StopError,
 };
-#[cfg(windows)]
 use std::sync::Arc;
 
 /// What a global shortcut does.
@@ -132,29 +97,21 @@ struct Hotkeys {
 }
 
 struct AppState {
-    #[cfg(windows)]
     session: Mutex<Option<Session>>,
-    #[cfg(windows)]
     gpu_probe: Arc<ProbeCell>,
-    #[cfg(windows)]
     formats: recorder::FormatsCell,
     hotkeys: Mutex<Hotkeys>,
     /// Set to stop the countdown that is running, if any.
-    #[cfg(windows)]
     countdown: Mutex<Option<Arc<std::sync::atomic::AtomicBool>>>,
 }
 
 impl Default for AppState {
     fn default() -> Self {
         Self {
-            #[cfg(windows)]
             session: Mutex::new(None),
-            #[cfg(windows)]
             gpu_probe: ProbeCell::new(),
-            #[cfg(windows)]
             formats: Default::default(),
             hotkeys: Mutex::new(Hotkeys::default()),
-            #[cfg(windows)]
             countdown: Mutex::new(None),
         }
     }
@@ -163,13 +120,16 @@ impl Default for AppState {
 #[derive(Serialize)]
 struct AppInfo {
     version: &'static str,
-    #[cfg(windows)]
+    /// "windows", "linux" or "macos".
+    platform: &'static str,
+    /// Linux with Wayland (no windows to pick, the system asks to share the screen).
+    wayland: bool,
+    /// What this system can do when recording.
+    notes: rec_types::PlatformNotes,
     capabilities: recorder::Capabilities,
     /// Result of the GPU encoder self-test run at startup.
-    #[cfg(windows)]
     gpu_encoder: GpuProbe,
     /// Which output formats work here; `null` while they are being checked.
-    #[cfg(windows)]
     formats: Option<Vec<recorder::FormatStatus>>,
 }
 
@@ -177,11 +137,20 @@ struct AppInfo {
 fn app_info(state: State<'_, AppState>) -> AppInfo {
     AppInfo {
         version: env!("CARGO_PKG_VERSION"),
+        platform: if cfg!(windows) {
+            "windows"
+        } else if cfg!(target_os = "macos") {
+            "macos"
+        } else {
+            "linux"
+        },
         #[cfg(windows)]
+        wayland: false,
+        #[cfg(not(windows))]
+        wayland: platform::os::is_wayland(),
+        notes: platform::os::notes(),
         capabilities: recorder::capabilities(),
-        #[cfg(windows)]
         gpu_encoder: state.gpu_probe.get(),
-        #[cfg(windows)]
         formats: state.formats.lock().clone(),
     }
 }
@@ -427,7 +396,6 @@ async fn open_notes(app: AppHandle) {
     toggle_notes(&app);
 }
 
-#[cfg(windows)]
 #[tauri::command]
 async fn list_sources() -> Result<recorder::Sources, String> {
     tauri::async_runtime::spawn_blocking(recorder::list_sources)
@@ -435,7 +403,6 @@ async fn list_sources() -> Result<recorder::Sources, String> {
         .map_err(|e| e.to_string())?
 }
 
-#[cfg(windows)]
 #[tauri::command]
 async fn start_recording(app: AppHandle, options: RecordOptions) -> Result<StartInfo, String> {
     let state = app.state::<AppState>();
@@ -466,7 +433,6 @@ async fn start_recording(app: AppHandle, options: RecordOptions) -> Result<Start
     Ok(info)
 }
 
-#[cfg(windows)]
 #[tauri::command]
 async fn stop_recording(app: AppHandle) -> Result<Finished, StopError> {
     let session = app
@@ -489,7 +455,6 @@ async fn stop_recording(app: AppHandle) -> Result<Finished, StopError> {
 }
 
 /// Saves what Studio needs to edit the recording later.
-#[cfg(windows)]
 fn keep_details(finished: &mut Finished) {
     finished.editing = false;
     let Some(edit) = finished.edit.take() else {
@@ -511,18 +476,14 @@ fn keep_details(finished: &mut Finished) {
 }
 
 /// Editings waiting or running.
-#[cfg(windows)]
 static EDITS_PENDING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 /// The recording being edited now.
-#[cfg(windows)]
 static EDIT_RUNNING: Mutex<Option<String>> = Mutex::new(None);
 /// Waiting recordings whose editing was stopped before it began.
-#[cfg(windows)]
 static EDIT_SKIP: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 /// What is in progress and would be cut by closing Rekko (an update): a
 /// recording (with its countdown) or an editing. None when nothing is.
-#[cfg(windows)]
 pub(crate) fn busy_with(app: &AppHandle) -> Option<&'static str> {
     if app.state::<AppState>().session.lock().is_some() {
         Some("the recording")
@@ -534,7 +495,6 @@ pub(crate) fn busy_with(app: &AppHandle) -> Option<&'static str> {
 }
 
 /// An editing waiting in the queue: what to make, and the video it makes.
-#[cfg(windows)]
 struct Queued {
     request: recovery::EditRequest,
     target: String,
@@ -544,7 +504,6 @@ struct Queued {
 /// while new recordings can be made. Each runs in a process of its own
 /// (see `edit_child`), so a crash there leaves Rekko open. False if it
 /// couldn't start.
-#[cfg(windows)]
 fn enqueue(app: &AppHandle, item: Queued) -> bool {
     use std::sync::mpsc::Sender;
     static QUEUE: Mutex<Option<Sender<Queued>>> = Mutex::new(None);
@@ -628,7 +587,6 @@ fn enqueue(app: &AppHandle, item: Queued) -> bool {
 
 /// Runs one editing in its own process (here if that can't start),
 /// sending its progress to the window.
-#[cfg(windows)]
 fn edit_once(
     app: &AppHandle,
     path: &str,
@@ -693,7 +651,6 @@ fn edit_once(
     }
 }
 
-#[cfg(windows)]
 #[derive(Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
 struct PostProgress<'a> {
@@ -708,7 +665,6 @@ struct PostProgress<'a> {
     seconds_left: Option<u64>,
 }
 
-#[cfg(windows)]
 impl<'a> PostProgress<'a> {
     /// A step at its very start (nothing done yet).
     fn starting(path: &'a str, label: &'a str) -> Self {
@@ -727,13 +683,11 @@ impl<'a> PostProgress<'a> {
 
 /// Time left in an editing, from how fast it has gone so far, smoothed so
 /// it doesn't jump with each step.
-#[cfg_attr(not(windows), allow(dead_code))]
 struct TimeLeft {
     start: std::time::Instant,
     smooth: Option<f64>,
 }
 
-#[cfg_attr(not(windows), allow(dead_code))]
 impl TimeLeft {
     fn new() -> Self {
         TimeLeft {
@@ -766,7 +720,6 @@ impl TimeLeft {
     }
 }
 
-#[cfg(windows)]
 #[derive(Serialize, Clone)]
 struct PostDone<'a> {
     path: &'a str,
@@ -778,7 +731,6 @@ struct PostDone<'a> {
 
 /// Stops the editing of `path` (the one in progress when None), whether it
 /// runs or waits; the recording stays as it was recorded.
-#[cfg(windows)]
 #[tauri::command]
 fn cancel_editing(path: Option<String>) {
     let running = EDIT_RUNNING.lock();
@@ -791,7 +743,6 @@ fn cancel_editing(path: Option<String>) {
 /// Starts making a new video from a recording; the recording stays as it
 /// is. Progress comes as "post-progress" and "post-done" for its path.
 /// Returns where the new video will be.
-#[cfg(windows)]
 #[tauri::command]
 async fn studio_make(
     app: AppHandle,
@@ -831,7 +782,6 @@ async fn studio_make(
 }
 
 /// Editings that failed, or that Rekko closed before they were done.
-#[cfg(windows)]
 #[tauri::command]
 fn unfinished_edits() -> Vec<recovery::Edit> {
     recovery::unfinished_edits()
@@ -840,7 +790,6 @@ fn unfinished_edits() -> Vec<recovery::Edit> {
 /// Starts an editing again (Try again, or one Rekko closed on). After a
 /// first try it uses the processor only, which is what works when the
 /// graphics card's encoder crashed. Returns the recording it edits.
-#[cfg(windows)]
 #[tauri::command]
 fn retry_edit(app: AppHandle, target: String) -> Result<String, String> {
     let edit = recovery::edit(&target).ok_or("That editing isn't listed any more.")?;
@@ -868,14 +817,12 @@ fn retry_edit(app: AppHandle, target: String) -> Result<String, String> {
 }
 
 /// Takes an editing off the list of unfinished ones (the person let it go).
-#[cfg(windows)]
 #[tauri::command]
 fn forget_edit(target: String) {
     recovery::edit_over(&target);
 }
 
 /// A recording saved at start after Rekko closed during it.
-#[cfg(windows)]
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Recovered {
@@ -891,7 +838,6 @@ struct Recovered {
 
 /// Recordings that a Rekko which closed or crashed was writing: what was
 /// recorded is made into a regular file (no re-encoding) and listed.
-#[cfg(windows)]
 #[tauri::command]
 async fn recover_recordings() -> Vec<Recovered> {
     tauri::async_runtime::spawn_blocking(|| {
@@ -902,6 +848,13 @@ async fn recover_recordings() -> Vec<Recovered> {
                 let mut kept: Vec<std::path::PathBuf> = Vec::new();
                 for part in &r.parts {
                     let p = std::path::Path::new(part);
+                    // Linux and macOS: what FFmpeg wrote is next to it, in a file of its own.
+                    #[cfg(not(windows))]
+                    if !r.saved && !p.is_file() {
+                        if let Err(e) = recorder::salvage(p) {
+                            log::warn!("couldn't save {} after Rekko closed: {e}", p.display());
+                        }
+                    }
                     let size = std::fs::metadata(p).map(|m| m.len()).unwrap_or(0);
                     if !p.is_file() {
                         continue;
@@ -970,7 +923,6 @@ async fn recover_recordings() -> Vec<Recovered> {
 
 /// What happens behind the person in the camera: nothing, blur, or removed
 /// (applies at once).
-#[cfg(windows)]
 #[tauri::command]
 fn set_camera_background(mode: blur::Background) {
     blur::set_mode(mode);
@@ -981,17 +933,19 @@ fn set_camera_background(mode: blur::Background) {
 pub fn child_process() -> Option<i32> {
     let args: Vec<String> = std::env::args().collect();
     // Editing in a process of its own (see `edit_child`), and its CI test.
-    #[cfg(windows)]
     match args.get(1).map(String::as_str) {
         Some("--edit") => return Some(edit_child::run_child(&args[2..])),
         Some("--edit-selftest") => return Some(edit_child::self_test(&args[2..])),
+        Some("--record-selftest") => {
+            logger::init();
+            return Some(selftest::record(&args[2..]));
+        }
         _ => {}
     }
     None
 }
 
 /// Default microphone and playback device names (shown next to the toggles).
-#[cfg(windows)]
 #[tauri::command]
 async fn audio_devices() -> audio::AudioDevices {
     tauri::async_runtime::spawn_blocking(|| {
@@ -1004,14 +958,12 @@ async fn audio_devices() -> audio::AudioDevices {
 
 /// Opens the microphone and/or system sound just for the live meters
 /// (both false closes them).
-#[cfg(windows)]
 #[tauri::command]
 async fn set_audio_preview(mic: bool, system: bool) {
     let _ = tauri::async_runtime::spawn_blocking(move || audio::set_preview(mic, system)).await;
 }
 
 /// Live input levels: the recording's while recording, else the preview's.
-#[cfg(windows)]
 #[tauri::command]
 fn audio_levels() -> audio::LiveLevels {
     audio::live_levels()
@@ -1019,7 +971,6 @@ fn audio_levels() -> audio::LiveLevels {
 
 /// Settings → Audio → Test: a few seconds of the microphone, as it is and
 /// cleaned up, ready to play in the window.
-#[cfg(windows)]
 #[tauri::command]
 async fn mic_test(
     app: AppHandle,
@@ -1038,7 +989,6 @@ async fn mic_test(
     Ok(test)
 }
 
-#[cfg(windows)]
 #[tauri::command]
 fn pause_recording(state: State<'_, AppState>, paused: bool) -> Result<(), String> {
     let guard = state.session.lock();
@@ -1052,7 +1002,6 @@ fn pause_recording(state: State<'_, AppState>, paused: bool) -> Result<(), Strin
 }
 
 /// Stops and deletes the current recording (the UI then starts a new one).
-#[cfg(windows)]
 #[tauri::command]
 async fn discard_recording(app: AppHandle) -> Result<(), String> {
     let session = app
@@ -1066,7 +1015,6 @@ async fn discard_recording(app: AppHandle) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
-#[cfg(windows)]
 #[tauri::command]
 async fn list_recordings(dirs: Vec<String>) -> Vec<library::Recording> {
     tauri::async_runtime::spawn_blocking(move || library::list(&dirs))
@@ -1075,7 +1023,6 @@ async fn list_recordings(dirs: Vec<String>) -> Vec<library::Recording> {
 }
 
 /// Cameras for the camera bubble.
-#[cfg(windows)]
 #[tauri::command]
 async fn list_cameras() -> Vec<camera::CameraInfo> {
     tauri::async_runtime::spawn_blocking(camera::list)
@@ -1084,7 +1031,6 @@ async fn list_cameras() -> Vec<camera::CameraInfo> {
 }
 
 /// Saves a PNG of a screen or window (`None` = the primary screen).
-#[cfg(windows)]
 #[tauri::command]
 async fn take_screenshot(
     source: Option<recorder::SourceSel>,
@@ -1096,7 +1042,6 @@ async fn take_screenshot(
         .map_err(|e| e.to_string())?
 }
 
-#[cfg(windows)]
 #[tauri::command]
 async fn delete_recordings(paths: Vec<String>) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || library::delete(&paths))
@@ -1107,7 +1052,6 @@ async fn delete_recordings(paths: Vec<String>) -> Result<(), String> {
 /// The countdown before an armed recording: big numbers on the recorded
 /// screen, then writing starts at zero. Emits `countdown` with the number
 /// shown, and `countdown-done` with whether the recording started.
-#[cfg(windows)]
 #[tauri::command]
 fn start_countdown(
     app: AppHandle,
@@ -1127,7 +1071,11 @@ fn start_countdown(
     std::thread::Builder::new()
         .name("rekko-countdown".into())
         .spawn(move || {
+            #[cfg(not(windows))]
+            let shown = app.clone();
             let started = countdown_overlay::run(
+                #[cfg(not(windows))]
+                &shown,
                 seconds,
                 source.as_ref(),
                 &cancel,
@@ -1147,7 +1095,6 @@ fn start_countdown(
 }
 
 /// Stops the countdown (the UI then throws the prepared recording away).
-#[cfg(windows)]
 #[tauri::command]
 fn cancel_countdown(state: State<'_, AppState>) {
     if let Some(c) = state.countdown.lock().take() {
@@ -1155,7 +1102,6 @@ fn cancel_countdown(state: State<'_, AppState>) {
     }
 }
 
-#[cfg(windows)]
 #[tauri::command]
 fn recording_status(state: State<'_, AppState>) -> Status {
     match state.session.lock().as_ref() {
@@ -1231,8 +1177,8 @@ fn set_exclude_from_capture(app: AppHandle, exclude: bool) -> bool {
     }
     #[cfg(not(windows))]
     {
-        let _ = (app, exclude);
-        false
+        let _ = app;
+        platform::os::set_hide_own(exclude)
     }
 }
 
@@ -1277,10 +1223,8 @@ pub fn run() {
             // loaded the user's settings.
             // Check the GPU encoder in the background (takes ~1 s) so a broken
             // driver can't eat a recording later.
-            #[cfg(windows)]
             recorder::spawn_gpu_probe(app.state::<AppState>().gpu_probe.clone());
             // Check which output formats this PC can write (a second or two).
-            #[cfg(windows)]
             recorder::spawn_format_probe(app.state::<AppState>().formats.clone());
             Ok(())
         });
@@ -1334,10 +1278,38 @@ pub fn run() {
         default_dirs,
         set_shortcuts,
         open_notes,
+        list_sources,
+        list_cameras,
+        cancel_editing,
+        studio_make,
+        unfinished_edits,
+        retry_edit,
+        forget_edit,
+        recover_recordings,
+        set_camera_background,
+        camera::set_camera_bubble,
+        screenshot::snip_done,
+        take_screenshot,
+        screenshot::take_screenshot_area,
+        screenshot::select_area,
+        audio_devices,
+        set_audio_preview,
+        audio_levels,
+        mic_test,
+        start_recording,
+        stop_recording,
+        pause_recording,
+        discard_recording,
+        list_recordings,
+        delete_recordings,
+        recording_status,
+        start_countdown,
+        cancel_countdown,
         open_path,
         open_url,
         pc_specs,
         update::check_update,
+        update::list_releases,
         update::download_update,
         update::apply_update,
         reveal_path,
@@ -1364,10 +1336,8 @@ pub fn run() {
             }
             if let RunEvent::Exit = event {
                 // Editing stops; the recording stays as it was recorded.
-                #[cfg(windows)]
                 post::CANCEL.store(true, std::sync::atomic::Ordering::SeqCst);
                 // Finalise any in-progress recording so the MP4 stays playable.
-                #[cfg(windows)]
                 if let Some(session) = _app.state::<AppState>().session.lock().take() {
                     if let Ok(mut finished) = session.stop() {
                         // Kept with its details, and shown (and edited) at the next start.

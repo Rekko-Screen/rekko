@@ -77,12 +77,6 @@ pub fn list(dirs: &[String]) -> Vec<Recording> {
 /// Moves recordings and screenshots to the Recycle Bin. Only files Rekko
 /// makes (`.mp4`, `.m4a`, `.png`) are accepted.
 pub fn delete(paths: &[String]) -> Result<(), String> {
-    use windows::core::PCWSTR;
-    use windows::Win32::UI::Shell::{
-        SHFileOperationW, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, FO_DELETE,
-        SHFILEOPSTRUCTW,
-    };
-    let mut from: Vec<u16> = Vec::new();
     for p in paths {
         let path = Path::new(p);
         // Only file types Rekko makes may be deleted here.
@@ -90,14 +84,41 @@ pub fn delete(paths: &[String]) -> Result<(), String> {
         if !ours || !path.is_absolute() {
             return Err(format!("Not a recording: {p}"));
         }
-        if !path.exists() {
-            continue; // already gone
+    }
+    let there: Vec<&String> = paths.iter().filter(|p| Path::new(p.as_str()).exists()).collect();
+    if !there.is_empty() && to_bin(&there).is_err() {
+        // Fall back to a normal delete (e.g. a drive without a trash).
+        for p in &there {
+            if Path::new(p.as_str()).exists() {
+                std::fs::remove_file(p).map_err(|e| format!("Couldn't delete {p}: {e}"))?;
+            }
         }
+    }
+    for p in paths {
+        crate::studio::forget(Path::new(p));
+    }
+    log::info!("deleted {} file(s)", paths.len());
+    Ok(())
+}
+
+/// Moves files to the trash (the Trash on macOS, the desktop's trash on Linux).
+#[cfg(not(windows))]
+fn to_bin(paths: &[&String]) -> Result<(), String> {
+    trash::delete_all(paths.iter().map(|p| p.as_str())).map_err(|e| e.to_string())
+}
+
+/// Moves files to the Recycle Bin.
+#[cfg(windows)]
+fn to_bin(paths: &[&String]) -> Result<(), String> {
+    use windows::core::PCWSTR;
+    use windows::Win32::UI::Shell::{
+        SHFileOperationW, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, FO_DELETE,
+        SHFILEOPSTRUCTW,
+    };
+    let mut from: Vec<u16> = Vec::new();
+    for p in paths {
         from.extend(p.encode_utf16());
         from.push(0);
-    }
-    if from.is_empty() {
-        return Ok(());
     }
     from.push(0); // list ends with a double NUL
     let mut op = SHFILEOPSTRUCTW {
@@ -108,16 +129,7 @@ pub fn delete(paths: &[String]) -> Result<(), String> {
     };
     let rc = unsafe { SHFileOperationW(&mut op) };
     if rc != 0 || op.fAnyOperationsAborted.as_bool() {
-        // Fall back to a normal delete (e.g. a drive without a Recycle Bin).
-        for p in paths {
-            if Path::new(p).exists() {
-                std::fs::remove_file(p).map_err(|e| format!("Couldn't delete {p}: {e}"))?;
-            }
-        }
+        return Err(format!("the Recycle Bin refused ({rc})"));
     }
-    for p in paths {
-        crate::studio::forget(Path::new(p));
-    }
-    log::info!("deleted {} file(s)", paths.len());
     Ok(())
 }

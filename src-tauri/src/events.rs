@@ -148,6 +148,7 @@ impl EventLog {
         self.moves.push(Focus { t, x, y });
     }
 
+    #[cfg_attr(not(windows), allow(dead_code))]
     pub fn wheel(&mut self, t: u64) {
         if self.wheel.last().is_none_or(|&w| t >= w + 50) {
             self.wheel.push(t);
@@ -194,12 +195,14 @@ impl EventLog {
         self.screen_watched.then_some(self.screen.as_slice())
     }
 
+    #[cfg_attr(not(windows), allow(dead_code))]
     pub fn layout(&mut self, t: u64, layout: Layout) {
         if self.layouts.last().map(|l| l.1) != Some(layout) {
             self.layouts.push((t, layout));
         }
     }
 
+    #[cfg_attr(not(windows), allow(dead_code))]
     pub fn bubble_at(&mut self, t: u64, at: Option<BubbleAt>) {
         let at = at.map(|b| BubbleAt { t, ..b });
         if self.bubble.last().map(|b| b.1.map(|p| (p.x, p.y, p.d))) != Some(at.map(|p| (p.x, p.y, p.d))) {

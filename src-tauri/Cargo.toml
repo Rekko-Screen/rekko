@@ -1,11 +1,11 @@
 [package]
 name = "rekko"
-version = "0.28.0"
-description = "Screen recorder for Windows 10/11"
+version = "0.29.0"
+description = "Screen recorder for Windows, Linux and macOS"
 license = "AGPL-3.0-or-later"
 repository = "https://github.com/toscani-tenekeu/rekko"
 edition = "2021"
-rust-version = "1.85"
+rust-version = "1.88"
 
 [lib]
 name = "rekko_lib"
@@ -31,9 +31,10 @@ tract-onnx = "0.23"
 # Background noise removal on the microphone (RNNoise, pure Rust).
 nnnoiseless = { version = "0.5", default-features = false }
 
+cpal = "0.18.2"
+
 [target.'cfg(windows)'.dependencies]
 windows-capture = "2.0.1"
-cpal = "0.18.2"
 windows = { version = "0.62", features = [
     "Win32_Foundation",
     "Win32_UI_WindowsAndMessaging",
@@ -56,6 +57,18 @@ windows = { version = "0.62", features = [
     "Win32_System_Memory",
     "Win32_System_SystemInformation",
 ] }
+
+# Linux and macOS: the screen through xcap (X11, Wayland via PipeWire, ScreenCaptureKit),
+# the clipboard, the trash, and the mouse and keyboard state.
+[target.'cfg(not(windows))'.dependencies]
+xcap = "0.10.2"
+arboard = { version = "3", default-features = false, features = ["image-data"] }
+trash = "5"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# System sound: the monitor of the speakers, through PulseAudio (or PipeWire's).
+cpal = { version = "0.18.2", features = ["pulseaudio"] }
+x11rb = { version = "0.13", features = ["xfixes"] }
 
 [profile.release]
 codegen-units = 1

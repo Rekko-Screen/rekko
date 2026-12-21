@@ -39,7 +39,6 @@ pub struct Sidecar {
 }
 
 /// The details of a recording made with `config`, `duration_ms` long.
-#[cfg(windows)]
 pub fn details_of(config: &crate::mf_writer::WriterConfig, duration_ms: u64, keys_live: bool, log: EventLog) -> Sidecar {
     Sidecar {
         version: SIDECAR_VERSION,

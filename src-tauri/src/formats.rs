@@ -138,6 +138,7 @@ pub struct Encoding {
 impl Encoding {
     /// MP4 is written as fragmented MP4 while recording (stays playable if
     /// the app stops) and converted to a regular MP4 at the end.
+    #[cfg_attr(not(windows), allow(dead_code))]
     pub fn fragmentable(&self) -> bool {
         self.container == Container::Mp4
     }

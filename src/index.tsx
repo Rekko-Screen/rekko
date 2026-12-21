@@ -6,6 +6,8 @@ import "@fontsource/martian-mono/600.css";
 import "./styles.css";
 import App from "./App";
 import Notes from "./Notes";
+import Snip from "./Snip";
+import Countdown from "./Countdown";
 
 // Block the browser context menu / reload shortcuts so it feels like a native app.
 window.addEventListener("contextmenu", (e) => {
@@ -23,8 +25,12 @@ window.addEventListener("keydown", (e) => {
 }, true);
 window.addEventListener("pointerdown", () => delete document.documentElement.dataset.keyboard, true);
 
-// The notes window loads the same page with ?view=notes.
-const notes =
-  new URLSearchParams(window.location.search).get("view") === "notes" ||
-  (window as { __REKKO_VIEW?: string }).__REKKO_VIEW === "notes";
-render(() => (notes ? <Notes /> : <App />), document.getElementById("root")!);
+// Other windows load the same page with ?view=…: the notes, and on Linux and
+// macOS the area picker (snip) and the countdown.
+const view =
+  new URLSearchParams(window.location.search).get("view") ?? (window as { __REKKO_VIEW?: string }).__REKKO_VIEW ?? "";
+document.documentElement.dataset.view = view || "main";
+render(
+  () => (view === "notes" ? <Notes /> : view === "snip" ? <Snip /> : view === "countdown" ? <Countdown /> : <App />),
+  document.getElementById("root")!,
+);

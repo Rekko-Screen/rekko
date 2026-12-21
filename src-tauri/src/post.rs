@@ -156,6 +156,17 @@ pub fn run(job: Job, mut progress: impl FnMut(&Progress)) -> Result<Edited, Stri
     r
 }
 
+#[cfg(not(windows))]
+fn below_normal_priority() {
+    extern "C" {
+        fn setpriority(which: i32, who: u32, prio: i32) -> i32;
+    }
+    // Editing runs in the background (its own process): a new recording comes first.
+    // SAFETY: lowers this process's own priority.
+    let _ = unsafe { setpriority(0, 0, 10) };
+}
+
+#[cfg(windows)]
 fn below_normal_priority() {
     use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL};
     // Editing runs in the background: a new recording comes first.
@@ -800,10 +811,10 @@ mod tests {
     }
 }
 
-/// The whole editing pass on a real file: written with Media Foundation,
-/// edited, read back. Runs on Windows only (the CI builds there).
-#[cfg(all(test, windows))]
-mod windows_tests {
+/// The whole editing pass on a real file: written with this system's
+/// writer (Media Foundation on Windows, FFmpeg elsewhere), edited, read back.
+#[cfg(test)]
+mod file_tests {
     use super::*;
     use crate::mf_writer::pattern_frame;
 
@@ -837,7 +848,7 @@ mod windows_tests {
             encoding: VideoFormat::Mp4.encoding(),
             tuned: false,
         };
-        let mut w = Mp4Writer::create(path, &cfg).expect("Media Foundation can write an MP4");
+        let mut w = Mp4Writer::create(path, &cfg).expect("this system's writer can write an MP4");
         let per = (AUDIO_RATE / FPS) as usize;
         let mut n: u64 = 0;
         for i in 0..secs * FPS {

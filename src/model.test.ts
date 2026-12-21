@@ -772,3 +772,11 @@ test("the microphone test uses the settings, or the suggested ones when both are
   assert.equal(micTestSummary(t, false), "Room noise -52 dB → -78 dB (26 dB quieter). Voice -26 dB → -20 dB.");
   assert.match(micTestSummary({ ...t, room_after: -53 }, true), /about the same\. .* Turn on the options above/);
 });
+
+test("off Windows, the camera says it works on Windows only, and capture problems are in the system's words", () => {
+  const off = { ...env, cameraSupported: false, cameras: 0 };
+  assert.equal(availability(prefs({ camera: true }), off).camera.why, "The camera works on Windows only for now.");
+  const blocked = { ...env, captureSupported: false, captureBlocked: "Allow it in Screen Recording." };
+  assert.equal(availability(prefs(), blocked).record.why, "Allow it in Screen Recording.");
+  assert.equal(availability(prefs(), blocked).screenshot.why, "Allow it in Screen Recording.");
+});

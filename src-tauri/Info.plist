@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>NSMicrophoneUsageDescription</key>
+  <string>Rekko records your microphone when you turn it on.</string>
+  <key>NSAudioCaptureUsageDescription</key>
+  <string>Rekko records the sound your Mac plays when you turn on system sound.</string>
+  <key>NSScreenCaptureUsageDescription</key>
+  <string>Rekko records your screen.</string>
+</dict>
+</plist>

@@ -4,3 +4,6 @@ node_modules
 release/
 src-tauri/gen
 src-tauri/target
+
+# rekko-ffmpeg, built by tools/build-ffmpeg.sh
+src-tauri/binaries/

@@ -346,7 +346,7 @@ impl<'a> Pane<'a> {
             )
         }
         .map_err(|e| format!("Couldn't open the selection overlay: {e}"))?;
-        unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, (i + 1) as isize) };
+        unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, (i + 1) as _) };
 
         let dimmed = dim_bgra(&s.bgra[..len]);
         let mut pane = Pane {

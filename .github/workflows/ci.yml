@@ -1,5 +1,16 @@
 name: CI
 
+# Builds and tests Rekko on every system it ships for, then publishes a release
+# when master carries a version that has no tag yet.
+#
+#   Windows  x64, x86 (32-bit) and ARM64: installer (.exe), .msi and portable .zip
+#   Linux    x64 and ARM64: .deb, .rpm, .AppImage and portable .tar.gz
+#   macOS    one universal app (Apple silicon and Intel): .dmg and .app.tar.gz
+#
+# Each build runs the tests on its own system, then starts the app it built:
+# an editing run, a real recording where the runner allows it, and the
+# packages installed the way a user installs them.
+
 on:
   push:
     branches: [master]
@@ -14,14 +25,222 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+env:
+  CARGO_TERM_COLOR: always
+
 jobs:
-  build:
-    name: Windows build and tests
-    runs-on: windows-latest
-    permissions:
-      contents: write # creates the tag and the release for a new version
+  check:
+    name: Version, changelog and UI tests
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Check the version and the changelog
+        id: version
+        run: |
+          version=$(node -p "require('./package.json').version")
+          tauri=$(node -p "require('./src-tauri/tauri.conf.json').version")
+          lock=$(node -p "require('./package-lock.json').version")
+          cargo=$(sed -n 's/^version = "\(.*\)"/\1/p' src-tauri/Cargo.toml | head -1)
+          if [ "$tauri" != "$version" ] || [ "$cargo" != "$version" ] || [ "$lock" != "$version" ]; then
+            echo "::error::Versions differ: package.json $version, package-lock.json $lock, tauri.conf.json $tauri, Cargo.toml $cargo."
+            exit 1
+          fi
+          if ! grep -q "^## \[$version\]" CHANGELOG.md; then
+            echo "::error::CHANGELOG.md has no '## [$version]' section. Every version needs one (see CONTRIBUTING.md)."
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - run: npm ci
+      - name: Type-check the UI
+        run: npx tsc --noEmit
+      - name: UI tests
+        run: npm test
+
+  windows:
+    name: Windows ${{ matrix.arch }}
+    needs: check
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x64, runner: windows-latest, target: x86_64-pc-windows-msvc }
+          - { arch: x86, runner: windows-latest, target: i686-pc-windows-msvc }
+          - { arch: arm64, runner: windows-11-arm, target: aarch64-pc-windows-msvc }
+    env:
+      VERSION: ${{ needs.check.outputs.version }}
+      OUT: src-tauri/target/${{ matrix.target }}/release
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          key: ${{ matrix.target }}
+
+      - run: npm ci
+      - name: Build the UI
+        run: npm run build
+
+      # x86 runs on the 64-bit runner (Windows runs 32-bit programs as they
+      # are), ARM64 on an ARM64 runner: every test runs as the real program.
+      - name: Rust tests
+        working-directory: src-tauri
+        run: cargo test --locked --target ${{ matrix.target }}
+
+      - name: Build the app, the installer and the MSI
+        run: npx tauri build --target ${{ matrix.target }} --bundles nsis,msi
+
+      # Editing runs in a process of its own (--edit), so a crash there leaves
+      # Rekko open: the built Rekko records a short clip and makes its edited
+      # copy through that process.
+      - name: Editing smoke test
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath "$env:OUT/rekko.exe" -ArgumentList "--edit-selftest", "$env:RUNNER_TEMP\edit" -Wait -PassThru -RedirectStandardOutput "$env:RUNNER_TEMP\edit.txt"
+          Get-Content "$env:RUNNER_TEMP\edit.txt"
+          if ($p.ExitCode -ne 0) { throw "--edit-selftest exited with $($p.ExitCode)" }
+
+      # A real recording of the runner's screen. The runner's desktop may not
+      # allow screen capture, so this reports and doesn't fail the build.
+      - name: Recording smoke test (where the runner allows it)
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath "$env:OUT/rekko.exe" -ArgumentList "--record-selftest", "$env:RUNNER_TEMP\rec", "4" -Wait -PassThru -RedirectStandardOutput "$env:RUNNER_TEMP\rec.txt"
+          Get-Content "$env:RUNNER_TEMP\rec.txt"
+          if ($p.ExitCode -ne 0) { throw "--record-selftest exited with $($p.ExitCode)" }
+
+      - name: Name the files
+        shell: pwsh
+        run: |
+          $arch = "${{ matrix.arch }}"
+          New-Item -ItemType Directory -Force release, portable | Out-Null
+          $setup = @(Get-ChildItem "$env:OUT/bundle/nsis/*-setup.exe")
+          $msi = @(Get-ChildItem "$env:OUT/bundle/msi/*.msi")
+          if ($setup.Count -ne 1 -or $msi.Count -ne 1) { throw "Expected one installer and one MSI, found $($setup.Count) and $($msi.Count)." }
+          Copy-Item $setup[0].FullName "release/Rekko_${env:VERSION}_${arch}_Setup.exe"
+          Copy-Item $msi[0].FullName "release/Rekko_${env:VERSION}_${arch}.msi"
+          Copy-Item "$env:OUT/rekko.exe" portable/Rekko.exe
+          Copy-Item LICENSE portable/LICENSE.txt
+          Compress-Archive -Path portable/* -DestinationPath "release/Rekko_${env:VERSION}_${arch}_portable.zip" -Force
+          Get-ChildItem release | Format-Table Name, Length
+
+      # Installs each package silently, as an update does, starts the
+      # installed Rekko, then removes it.
+      - name: Install, run and uninstall the installer
+        shell: pwsh
+        run: |
+          $setup = (Get-ChildItem release/*_Setup.exe).FullName
+          $p = Start-Process -FilePath $setup -ArgumentList "/S" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "The installer exited with $($p.ExitCode)." }
+          $dir = "$env:LOCALAPPDATA\Rekko"
+          $exe = Get-ChildItem $dir -Filter *.exe | Where-Object Name -NotLike "uninstall*" | Select-Object -First 1
+          if (-not $exe -or -not (Test-Path "$dir\uninstall.exe")) { throw "Nothing installed in $dir." }
+          $p = Start-Process -FilePath $exe.FullName -ArgumentList "--edit-selftest", "$env:RUNNER_TEMP\nsis" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "The installed Rekko failed its editing test ($($p.ExitCode))." }
+          Start-Process -FilePath "$dir\uninstall.exe" -ArgumentList "/S" -Wait
+          Write-Host "Installed in $dir, ran, uninstalled."
+
+      - name: Install, run and uninstall the MSI
+        shell: pwsh
+        run: |
+          $msi = (Get-ChildItem release/*.msi).FullName
+          $p = Start-Process msiexec -ArgumentList "/i", "`"$msi`"", "/qn", "/norestart", "/l*v", "`"$env:RUNNER_TEMP\msi.log`"" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { Get-Content "$env:RUNNER_TEMP\msi.log" -Tail 60; throw "msiexec /i exited with $($p.ExitCode)." }
+          $exe = @("$env:ProgramFiles\Rekko", "${env:ProgramFiles(x86)}\Rekko") |
+            Where-Object { Test-Path $_ } |
+            ForEach-Object { Get-ChildItem $_ -Filter *.exe } | Select-Object -First 1
+          if (-not $exe) { throw "The MSI installed no Rekko in Program Files." }
+          $p = Start-Process -FilePath $exe.FullName -ArgumentList "--edit-selftest", "$env:RUNNER_TEMP\msi" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "The installed Rekko failed its editing test ($($p.ExitCode))." }
+          $p = Start-Process msiexec -ArgumentList "/x", "`"$msi`"", "/qn", "/norestart" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "msiexec /x exited with $($p.ExitCode)." }
+          Write-Host "Installed in $($exe.DirectoryName), ran, uninstalled."
+
+      # The window as it opens, for a look by eye.
+      - name: Start the app and take a picture of it
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath "$env:OUT/rekko.exe" -PassThru
+          Start-Sleep -Seconds 15
+          if ($p.HasExited) { throw "Rekko closed by itself (exit code $($p.ExitCode))." }
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+          [System.Drawing.Graphics]::FromImage($bmp).CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
+          New-Item -ItemType Directory -Force pictures | Out-Null
+          $bmp.Save("pictures/windows-${{ matrix.arch }}.png")
+          Stop-Process -Id $p.Id -Force
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pictures-windows-${{ matrix.arch }}
+          path: pictures/*
+          if-no-files-found: ignore
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Rekko_${{ env.VERSION }}_windows_${{ matrix.arch }}
+          path: release/*
+          if-no-files-found: error
+
+  linux:
+    name: Linux ${{ matrix.arch }}
+    needs: check
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # 22.04's libraries are old enough for every current distribution.
+          - { arch: x64, runner: ubuntu-22.04, target: x86_64-unknown-linux-gnu }
+          - { arch: arm64, runner: ubuntu-22.04-arm, target: aarch64-unknown-linux-gnu }
+    env:
+      VERSION: ${{ needs.check.outputs.version }}
+      FFMPEG: ${{ github.workspace }}/src-tauri/binaries/rekko-ffmpeg-${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install the build tools and libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev \
+            libpipewire-0.3-dev libasound2-dev libxdo-dev libssl-dev clang \
+            nasm cmake pkg-config zlib1g-dev patchelf file \
+            xvfb pulseaudio pulseaudio-utils x11-apps xdotool imagemagick
+
+      # rekko-ffmpeg: built once per version of tools/build-ffmpeg.sh.
+      - uses: actions/cache@v4
+        id: ffmpeg
+        with:
+          path: src-tauri/binaries/rekko-ffmpeg-${{ matrix.target }}
+          key: ffmpeg-${{ matrix.target }}-${{ hashFiles('tools/build-ffmpeg.sh') }}
+
+      - name: Build rekko-ffmpeg
+        if: steps.ffmpeg.outputs.cache-hit != 'true'
+        run: tools/build-ffmpeg.sh ${{ matrix.target }} "$FFMPEG"
 
       - uses: actions/setup-node@v4
         with:
@@ -33,125 +252,317 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
+          key: ${{ matrix.target }}
 
-      - name: Check the version and the changelog
-        shell: pwsh
+      - run: npm ci
+      - name: Build the UI
+        run: npm run build
+
+      # A screen (Xvfb), a sound server with a speaker that plays a tone, and
+      # a program on the screen (xeyes), so recordings have something in them.
+      - name: Start a desktop with sound
         run: |
-          $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
-          $tauri = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
-          $cargo = (Select-String -Path src-tauri/Cargo.toml -Pattern '^version = "(.+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
-          if ($tauri -ne $version -or $cargo -ne $version) {
-            throw "Versions differ: package.json $version, tauri.conf.json $tauri, Cargo.toml $cargo."
-          }
-          if (-not (Select-String -Path CHANGELOG.md -Pattern "^## \[$([regex]::Escape($version))\]" -Quiet)) {
-            throw "CHANGELOG.md has no '## [$version]' section. Every version needs one (see CONTRIBUTING.md)."
-          }
+          Xvfb :99 -screen 0 1280x720x24 &
+          echo "DISPLAY=:99" >> "$GITHUB_ENV"
+          sleep 2
+          export DISPLAY=:99
+          pulseaudio --start --exit-idle-time=-1
+          pactl load-module module-null-sink sink_name=speakers
+          pactl set-default-sink speakers
+          (xeyes &)
+          cat > "$RUNNER_TEMP/tone.py" <<'PY'
+          import math, struct, sys
+          one = b"".join(struct.pack("<hh", int(6000 * math.sin(i * 2 * math.pi * 440 / 48000)), int(6000 * math.sin(i * 2 * math.pi * 440 / 48000))) for i in range(48000))
+          while True:
+              sys.stdout.buffer.write(one)
+              sys.stdout.flush()
+          PY
+          (python3 "$RUNNER_TEMP/tone.py" | pacat --raw --format=s16le --rate=48000 --channels=2 &)
+          sleep 1
+          pactl list short sinks
 
-      - name: Install packages
-        run: npm ci
+      - name: Rust tests
+        working-directory: src-tauri
+        env:
+          REKKO_FFMPEG: ${{ env.FFMPEG }}
+        run: cargo test --locked
 
-      - name: Type-check the UI
-        run: npx tsc --noEmit
+      - name: Build the app, the .deb, the .rpm and the AppImage
+        run: npx tauri build --bundles deb,rpm,appimage
 
-      - name: UI tests
-        run: npm test
+      - name: Recording and editing smoke tests
+        run: |
+          app=src-tauri/target/release/rekko
+          test -x src-tauri/target/release/rekko-ffmpeg
+          $app --record-selftest "$RUNNER_TEMP/rec" 5 audio
+          $app --edit-selftest "$RUNNER_TEMP/edit"
 
+      - name: Name the files
+        run: |
+          mkdir -p release portable/Rekko
+          b=src-tauri/target/release/bundle
+          cp $b/deb/*.deb "release/Rekko_${VERSION}_linux_${{ matrix.arch }}.deb"
+          cp $b/rpm/*.rpm "release/Rekko_${VERSION}_linux_${{ matrix.arch }}.rpm"
+          cp $b/appimage/*.AppImage "release/Rekko_${VERSION}_linux_${{ matrix.arch }}.AppImage"
+          cp src-tauri/target/release/rekko src-tauri/target/release/rekko-ffmpeg LICENSE portable/Rekko/
+          tar -C portable -czf "release/Rekko_${VERSION}_linux_${{ matrix.arch }}_portable.tar.gz" Rekko
+          ls -l release
+
+      - name: Install the .deb, record with it and remove it
+        run: |
+          sudo apt-get install -y ./release/*.deb
+          test -x /usr/bin/rekko-ffmpeg
+          /usr/bin/rekko --record-selftest "$RUNNER_TEMP/deb" 4 audio
+          sudo apt-get remove -y rekko
+
+      - name: Run the AppImage
+        run: |
+          chmod +x release/*.AppImage
+          APPIMAGE_EXTRACT_AND_RUN=1 ./release/*.AppImage --record-selftest "$RUNNER_TEMP/appimage" 4 audio
+
+      - name: Run the portable version
+        run: |
+          mkdir -p "$RUNNER_TEMP/portable"
+          tar -C "$RUNNER_TEMP/portable" -xzf release/*_portable.tar.gz
+          "$RUNNER_TEMP/portable/Rekko/rekko" --edit-selftest "$RUNNER_TEMP/portable-edit"
+
+      # The .rpm on Fedora: dnf finds every library it needs, and the
+      # installed Rekko makes an edited copy.
+      - name: Install the .rpm on Fedora
+        run: |
+          docker run --rm -v "$PWD/release:/release:ro" fedora:41 bash -c \
+            "dnf install -y /release/*.rpm && test -x /usr/bin/rekko-ffmpeg && rekko --edit-selftest /tmp/edit"
+
+      - name: Start the app and take a picture of it
+        run: |
+          src-tauri/target/release/rekko &
+          pid=$!
+          if ! timeout 40 xdotool search --sync --onlyvisible --name "Rekko Screen Recorder" > /dev/null; then
+            echo "::error::Rekko's window didn't open"
+            exit 1
+          fi
+          sleep 3
+          kill -0 $pid || { echo "::error::Rekko closed by itself"; exit 1; }
+          mkdir -p pictures
+          import -window root "pictures/linux-${{ matrix.arch }}.png"
+          kill $pid
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pictures-linux-${{ matrix.arch }}
+          path: pictures/*
+          if-no-files-found: ignore
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Rekko_${{ env.VERSION }}_linux_${{ matrix.arch }}
+          path: release/*
+          if-no-files-found: error
+
+  macos:
+    name: macOS (universal)
+    needs: check
+    runs-on: macos-14
+    env:
+      VERSION: ${{ needs.check.outputs.version }}
+      APP: src-tauri/target/universal-apple-darwin/release/bundle/macos/Rekko.app
+    steps:
+      - uses: actions/checkout@v4
+
+      # rekko-ffmpeg for each processor, joined into one universal program.
+      - uses: actions/cache@v4
+        id: ffmpeg
+        with:
+          path: src-tauri/binaries
+          key: ffmpeg-macos-${{ hashFiles('tools/build-ffmpeg.sh') }}
+
+      - name: Build rekko-ffmpeg
+        if: steps.ffmpeg.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p src-tauri/binaries
+          tools/build-ffmpeg.sh aarch64-apple-darwin src-tauri/binaries/rekko-ffmpeg-aarch64-apple-darwin
+          tools/build-ffmpeg.sh x86_64-apple-darwin src-tauri/binaries/rekko-ffmpeg-x86_64-apple-darwin
+          lipo -create -output src-tauri/binaries/rekko-ffmpeg-universal-apple-darwin \
+            src-tauri/binaries/rekko-ffmpeg-aarch64-apple-darwin src-tauri/binaries/rekko-ffmpeg-x86_64-apple-darwin
+          lipo -info src-tauri/binaries/rekko-ffmpeg-universal-apple-darwin
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          key: universal
+
+      - run: npm ci
       - name: Build the UI
         run: npm run build
 
       - name: Rust tests
         working-directory: src-tauri
+        env:
+          REKKO_FFMPEG: ${{ github.workspace }}/src-tauri/binaries/rekko-ffmpeg-aarch64-apple-darwin
         run: cargo test --locked
 
-      # The installer (NSIS): installs Rekko for the current user, with a
-      # Start menu entry, a desktop shortcut and an uninstaller. The same
-      # build's rekko.exe goes in the portable zip.
-      - name: Build the app and the installer
-        run: npx tauri build --bundles nsis
+      # Not signed with an Apple identity (ad-hoc only): macOS warns the first
+      # time Rekko opens. See the README.
+      - name: Build the app and the disk image
+        run: npx tauri build --target universal-apple-darwin --bundles app,dmg
 
-      # Editing runs in a process of its own (--edit), so a crash there
-      # leaves Rekko open: the built Rekko records a short clip and makes
-      # its edited copy through that process.
-      - name: Editing process smoke test
-        shell: pwsh
+      - name: Editing smoke test (Apple silicon, then Intel through Rosetta)
         run: |
-          $dir = "$env:RUNNER_TEMP\edit"
-          $p = Start-Process -FilePath src-tauri/target/release/rekko.exe -ArgumentList "--edit-selftest", $dir -Wait -PassThru -RedirectStandardOutput "$env:RUNNER_TEMP\edit.txt"
-          Get-Content "$env:RUNNER_TEMP\edit.txt"
-          if ($p.ExitCode -ne 0) { throw "--edit-selftest exited with $($p.ExitCode)" }
+          bin="$APP/Contents/MacOS/$(/usr/libexec/PlistBuddy -c 'Print CFBundleExecutable' "$APP/Contents/Info.plist")"
+          lipo -info "$bin"
+          lipo -info "$APP/Contents/MacOS/rekko-ffmpeg"
+          "$bin" --edit-selftest "$RUNNER_TEMP/edit"
+          if arch -x86_64 /usr/bin/true 2>/dev/null; then
+            arch -x86_64 "$bin" --edit-selftest "$RUNNER_TEMP/edit-intel"
+          else
+            echo "Rosetta isn't installed on this runner: the Intel half runs in the next job."
+          fi
 
-      - name: Package the installer and the portable zip
-        id: exe
-        shell: pwsh
+      # The runner may not let a new program record the screen (macOS asks
+      # the user first), so this reports and doesn't fail the build.
+      - name: Recording smoke test (where the runner allows it)
+        continue-on-error: true
         run: |
-          $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
-          $exe = "Rekko_${version}_x64_Setup.exe"
-          $zip = "Rekko_${version}_x64_portable.zip"
-          New-Item -ItemType Directory -Force release, portable | Out-Null
-          $setup = Get-ChildItem src-tauri/target/release/bundle/nsis/*-setup.exe
-          if (@($setup).Count -ne 1) { throw "Expected one NSIS installer, found $(@($setup).Count)." }
-          Copy-Item $setup.FullName "release/$exe"
-          Copy-Item src-tauri/target/release/rekko.exe portable/Rekko.exe
-          Copy-Item LICENSE portable/LICENSE.txt
-          Compress-Archive -Path portable/* -DestinationPath "release/$zip" -Force
-          "version=$version" >> $env:GITHUB_OUTPUT
-          "exe=$exe" >> $env:GITHUB_OUTPUT
-          "zip=$zip" >> $env:GITHUB_OUTPUT
-          Get-ChildItem release | Format-Table Name, Length
+          bin="$APP/Contents/MacOS/$(/usr/libexec/PlistBuddy -c 'Print CFBundleExecutable' "$APP/Contents/Info.plist")"
+          "$bin" --record-selftest "$RUNNER_TEMP/rec" 4
+
+      - name: Name the files
+        run: |
+          mkdir -p release
+          cp src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg "release/Rekko_${VERSION}_macos_universal.dmg"
+          tar -C "$(dirname "$APP")" -czf "release/Rekko_${VERSION}_macos_universal.app.tar.gz" Rekko.app
+          ls -l release
+
+      - name: Start the app and take a picture of it
+        continue-on-error: true
+        run: |
+          open -n "$APP"
+          sleep 15
+          pgrep -f "Rekko.app/Contents/MacOS" > /dev/null || { echo "::error::Rekko closed by itself"; exit 1; }
+          mkdir -p pictures
+          screencapture -x pictures/macos.png || true
+          pkill -f "Rekko.app/Contents/MacOS" || true
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pictures-macos
+          path: pictures/*
+          if-no-files-found: ignore
 
       - uses: actions/upload-artifact@v4
         with:
-          name: Rekko_${{ steps.exe.outputs.version }}_x64
+          name: Rekko_${{ env.VERSION }}_macos_universal
           path: release/*
           if-no-files-found: error
 
-      # A push to master whose version has no tag yet publishes that version:
-      # the tag, the release (notes from CHANGELOG.md, marked Latest) and both
-      # files. A pushed v* tag does the same for that tag. The tag made here
-      # with the workflow's own token starts no second run.
-      - name: Publish the release
-        id: publish
-        if: github.event_name == 'push'
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
+  # The universal app on an Intel Mac, as downloaded: from the disk image.
+  macos-intel:
+    name: macOS on Intel
+    needs: [check, macos]
+    runs-on: macos-15-intel
+    env:
+      VERSION: ${{ needs.check.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: Rekko_${{ env.VERSION }}_macos_universal
+          path: release
+
+      - name: Open the disk image and run Rekko from it
         run: |
-          $version = "${{ steps.exe.outputs.version }}"
-          $tag = "v$version"
-          if ("${{ github.ref_type }}" -eq "tag") {
-            if ("${{ github.ref_name }}" -ne $tag) {
-              throw "Tag ${{ github.ref_name }} doesn't match the app version $version."
-            }
-          } else {
-            gh api "repos/${{ github.repository }}/git/ref/tags/$tag" --silent 2>$null
-            if ($LASTEXITCODE -eq 0) {
-              "$tag already exists, so this push publishes nothing. Raise the version to publish."
-              exit 0
-            }
-          }
+          hdiutil attach "release/Rekko_${VERSION}_macos_universal.dmg" -mountpoint /Volumes/Rekko -nobrowse
+          app=/Volumes/Rekko/Rekko.app
+          bin="$app/Contents/MacOS/$(/usr/libexec/PlistBuddy -c 'Print CFBundleExecutable' "$app/Contents/Info.plist")"
+          uname -m
+          "$bin" --edit-selftest "$RUNNER_TEMP/edit"
+          hdiutil detach /Volumes/Rekko
+
+      - name: The app from the update archive
+        run: |
+          mkdir -p "$RUNNER_TEMP/app"
+          tar -C "$RUNNER_TEMP/app" -xzf "release/Rekko_${VERSION}_macos_universal.app.tar.gz"
+          app="$RUNNER_TEMP/app/Rekko.app"
+          bin="$app/Contents/MacOS/$(/usr/libexec/PlistBuddy -c 'Print CFBundleExecutable' "$app/Contents/Info.plist")"
+          "$bin" --edit-selftest "$RUNNER_TEMP/edit2"
+
+  # A push to master whose version has no tag yet publishes that version: the
+  # tag, the release (notes from CHANGELOG.md, marked Latest) and every file. A
+  # pushed v* tag does the same for that tag.
+  publish:
+    name: Publish the release
+    needs: [check, windows, linux, macos, macos-intel]
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # creates the tag and the release
+    env:
+      VERSION: ${{ needs.check.outputs.version }}
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: Rekko_*
+          path: release
+          merge-multiple: true
+
+      - name: Publish
+        run: |
+          tag="v$VERSION"
+          if [ "${{ github.ref_type }}" = tag ]; then
+            [ "${{ github.ref_name }}" = "$tag" ] || { echo "::error::Tag ${{ github.ref_name }} doesn't match the app version $VERSION."; exit 1; }
+          elif gh api "repos/$GH_REPO/git/ref/tags/$tag" --silent 2>/dev/null; then
+            echo "$tag already exists, so this push publishes nothing. Raise the version to publish."
+            exit 0
+          fi
+          ls -l release
+
           # Release notes: this version's section of CHANGELOG.md.
-          $lines = Get-Content CHANGELOG.md
-          $start = ($lines | Select-String -Pattern "^## \[?$([regex]::Escape($version))\]?" | Select-Object -First 1).LineNumber
-          if (-not $start) { throw "CHANGELOG.md has no section for $version." }
-          $notes = @()
-          foreach ($line in $lines[$start..($lines.Length - 1)]) {
-            if ($line -match '^## ') { break }
-            $notes += $line
-          }
-          ($notes -join "`n").Trim() | Set-Content -Encoding utf8 notes.md
-          $files = @("release/${{ steps.exe.outputs.exe }}", "release/${{ steps.exe.outputs.zip }}")
-          # The release may already exist when the tag was made from GitHub's
-          # "Draft a new release" page: then attach the files to it, and fill in
-          # the title and notes only if they were left empty.
-          $existing = gh release view $tag --json body,name 2>$null | ConvertFrom-Json
-          if ($LASTEXITCODE -eq 0 -and $existing) {
-            gh release upload $tag @files --clobber
-            if ($LASTEXITCODE -ne 0) { throw "Couldn't attach the files to release $tag." }
-            if (-not $existing.body) { gh release edit $tag --notes-file notes.md }
-            if (-not $existing.name) { gh release edit $tag --title "Rekko Screen Recorder $version" }
-          } elseif ("${{ github.ref_type }}" -eq "tag") {
-            gh release create $tag @files --title "Rekko Screen Recorder $version" --notes-file notes.md --verify-tag --latest
-          } else {
-            gh release create $tag @files --title "Rekko Screen Recorder $version" --notes-file notes.md --target "${{ github.sha }}" --latest
-          }
-          if ($LASTEXITCODE -ne 0) { throw "Publishing release $tag failed." }
+          awk -v v="$VERSION" '
+            index($0, "## [" v "]") == 1 { on = 1; next }
+            on && /^## / { exit }
+            on { print }
+          ' CHANGELOG.md > notes.md
+          [ -s notes.md ] || { echo "::error::CHANGELOG.md has no section for $VERSION."; exit 1; }
+
+          # Rekko 0.28 and older take the first .exe and the first
+          # _portable.zip of a release, so the 64-bit Windows files go up
+          # first, one at a time, and everything else after them.
+          setup="release/Rekko_${VERSION}_x64_Setup.exe"
+          zip="release/Rekko_${VERSION}_x64_portable.zip"
+          title="Rekko Screen Recorder $VERSION"
+          if gh release view "$tag" > /dev/null 2>&1; then
+            # Made from GitHub's "Draft a new release" page: attach the files.
+            gh release upload "$tag" "$setup" --clobber
+          elif [ "${{ github.ref_type }}" = tag ]; then
+            gh release create "$tag" "$setup" --title "$title" --notes-file notes.md --verify-tag --latest
+          else
+            gh release create "$tag" "$setup" --title "$title" --notes-file notes.md --target "${{ github.sha }}" --latest
+          fi
+          gh release upload "$tag" "$zip" --clobber
+          for f in release/*; do
+            [ "$f" = "$setup" ] || [ "$f" = "$zip" ] || gh release upload "$tag" "$f" --clobber
+          done
+
+      - name: Check what older versions of Rekko will pick
+        run: |
+          assets=$(gh api "repos/$GH_REPO/releases/tags/v$VERSION" --jq '.assets[].name')
+          echo "$assets"
+          exe=$(echo "$assets" | grep '\.exe$' | grep -v portable | head -1)
+          zip=$(echo "$assets" | grep '_portable\.zip$' | head -1)
+          [ "$exe" = "Rekko_${VERSION}_x64_Setup.exe" ] || { echo "::error::Older Rekko would download $exe"; exit 1; }
+          [ "$zip" = "Rekko_${VERSION}_x64_portable.zip" ] || { echo "::error::Older Rekko would download $zip"; exit 1; }
+          echo "Older versions update to the 64-bit Windows files."

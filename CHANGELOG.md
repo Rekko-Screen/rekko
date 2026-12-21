@@ -4,6 +4,51 @@ All notable changes to Rekko are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [0.29.0] - 2026-12-21
+
+Rekko now runs on Windows, Linux and macOS, from the same code. Pick the file for your system:
+
+| System | Files |
+| --- | --- |
+| Windows 10 1903+ / 11, 64-bit (x64) | `Rekko_0.29.0_x64_Setup.exe`, `Rekko_0.29.0_x64.msi`, `Rekko_0.29.0_x64_portable.zip` |
+| Windows 10 1903+ / 11, 32-bit (x86) | `Rekko_0.29.0_x86_Setup.exe`, `Rekko_0.29.0_x86.msi`, `Rekko_0.29.0_x86_portable.zip` |
+| Windows 11 on ARM (ARM64) | `Rekko_0.29.0_arm64_Setup.exe`, `Rekko_0.29.0_arm64.msi`, `Rekko_0.29.0_arm64_portable.zip` |
+| Linux x64 / ARM64 (Ubuntu 22.04+, Debian 12+, Fedora 38+ and others) | `Rekko_0.29.0_linux_x64.deb` / `.rpm` / `.AppImage` / `_portable.tar.gz`, same names with `arm64` |
+| macOS 12.3+ (Apple silicon and Intel, one app) | `Rekko_0.29.0_macos_universal.dmg` |
+
+### Added
+- **32-bit Windows and Windows on ARM:** an installer, an MSI and a portable zip for each, with
+  every feature of the 64-bit version.
+- **MSI installers** for every Windows version, for installing Rekko for all users of a PC
+  (in Program Files) or through company deployment tools.
+- **Linux** (x64 and ARM64): screen, window and area recording, system sound and microphone,
+  screenshots, the countdown, the "- Edited" copy (smart zoom, click ripples, dead time, 60 fps,
+  smooth cursor) and every output format (MP4 H.264 and HEVC, WMV, M4A, MP3, WAV, FLAC, WMA).
+  Packages: `.deb`, `.rpm`, `.AppImage` and a portable `.tar.gz`.
+- **macOS** (Apple silicon and Intel in one app): screen, window and area recording with
+  ScreenCaptureKit, the Mac's own video encoder (VideoToolbox), system sound on macOS 14.2+,
+  microphone, screenshots, "Hide Rekko in recordings" and the "- Edited" copy.
+- **Updates on every system:** Rekko downloads the file for your system, processor and way of
+  installing (installer, MSI, portable, `.deb`, `.rpm`, AppImage, Mac app) and replaces itself.
+
+### Not on Linux and macOS yet
+- The camera bubble and drawing on the screen while recording are Windows only.
+- Linux encodes on the processor (no graphics card encoder). "Hide Rekko in recordings" is
+  Windows and macOS only.
+- On Linux with Wayland, the system asks which screen to share, windows can't be picked one by
+  one, and the pointer, typing and clicks can't be followed (so the smooth cursor and the smart
+  zoom rules for typing and clicks are off). X11 has them all.
+- The smooth cursor is not on macOS yet.
+- The Mac app isn't signed by Apple: the first time, open it with right-click → Open (or System
+  Settings → Privacy & Security → Open Anyway). macOS may ask again for the Screen Recording
+  permission after an update.
+
+### Changed
+- The code is split into a shared core and one folder per system (`src-tauri/src/platform/`),
+  behind one interface, so each system can be worked on alone.
+- Linux and macOS keep Rekko's log and recovery file in `~/.local/share/Rekko` and
+  `~/Library/Application Support/Rekko`.
+
 ## [0.28.0] - 2026-12-21
 
 Download `Rekko_0.28.0_x64_Setup.exe` (installer) or `Rekko_0.28.0_x64_portable.zip` (unzip and

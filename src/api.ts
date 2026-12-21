@@ -1,3 +1,4 @@
+import type { PlatformNotes } from "./platform.ts";
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import type { VideoQuality } from "./model";
 
@@ -236,6 +237,12 @@ export type EditPlan = {
 
 export type AppInfo = {
   version: string;
+  /** "windows", "linux" or "macos" (missing before 0.29: Windows). */
+  platform?: string;
+  /** Linux with Wayland. */
+  wayland?: boolean;
+  /** What this system can do when recording. */
+  notes?: PlatformNotes;
   capabilities?: { capture_supported: boolean; cursor_toggle: boolean; border_toggle: boolean };
   gpu_encoder?: GpuProbe;
   /** null while the formats are being checked. */

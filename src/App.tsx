@@ -2,6 +2,7 @@ import { For, Show, createEffect, createMemo, createSignal, on, onCleanup, onMou
 import { createStore } from "solid-js/store";
 import { Dynamic } from "solid-js/web";
 import { listen } from "@tauri-apps/api/event";
+import { platformOf, WINDOWS_NOTES, words } from "./platform.ts";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import {
   api,
@@ -34,7 +35,7 @@ import {
 } from "./api";
 import { type Advice, adviceFor } from "./advice.ts";
 import { bubbleQueue } from "./bubbleQueue.ts";
-import { LevelTrace, createLiveLevels } from "./LiveAudio";
+import { LevelTrace, createLiveLevels, setAudioPlatform } from "./LiveAudio";
 import {
   AAC_MAX_KBPS,
   AUDIO_FORMATS,
@@ -1139,11 +1140,17 @@ export default function App() {
       shooting: shooting(),
       cameras: cameraCount(),
       captureSupported: info()?.capabilities?.capture_supported !== false,
+      captureBlocked: words(platformOf(info()?.platform), !!info()?.wayland).captureBlocked,
+      cameraSupported: (info()?.notes ?? WINDOWS_NOTES).camera,
       hasSource: !!selected(),
       micStarting: micStarting(),
     }),
   );
   const cursorToggle = () => info()?.capabilities?.cursor_toggle !== false;
+  /** Which system this is, its words, and what it can do. */
+  const platform = () => platformOf(info()?.platform);
+  const say = () => words(platform(), !!info()?.wayland);
+  const can = () => info()?.notes ?? WINDOWS_NOTES;
   const showCamera = () => cameraInUse(prefs, cameraCount());
   /** What this PC has, read once, for the camera notice. */
   let specs: Promise<PcSpecs | null> | null = null;
@@ -1762,7 +1769,7 @@ export default function App() {
     const one = label !== undefined;
     return ask({
       title: one ? "Delete recording?" : `Delete ${count} files?`,
-      body: one ? `"${label}" will be moved to the Recycle Bin.` : "They will be moved to the Recycle Bin.",
+      body: one ? `"${label}" will be moved to ${say().bin}.` : `They will be moved to ${say().bin}.`,
       ok: "Delete",
       danger: true,
     });
@@ -1994,6 +2001,7 @@ export default function App() {
     }
     await Promise.all([refreshSources(), refreshDevices(), refreshCameras()]);
     setInfo(await api.appInfo().catch(() => null));
+    setAudioPlatform(platformOf(info()?.platform));
     void checkUpdate(false);
     // Look again every 6 hours while Rekko stays open.
     const updateTimer = window.setInterval(() => void checkUpdate(false), 6 * 60 * 60 * 1000);
@@ -2082,7 +2090,7 @@ export default function App() {
       <Show when={view() === "main"}>
         <main class="main">
           <Show when={unsupported() && !audioOnly()}>
-            <div class="banner error">Screen capture needs Windows 10 version 1903 or newer.</div>
+            <div class="banner error">{say().captureBlocked}</div>
           </Show>
           <Show when={error()}>
             <div class="banner error" role="alert">
@@ -2661,7 +2669,13 @@ export default function App() {
                   onChange={(v) => save("recordCountdown", v)}
                 />
               </Line>
-              <Line icon={<IconChip />} label="Encoder" hint={encoderNote()} status={prefs.encoder === "auto" && prefs.gpuBad ? "The GPU failed before, so Auto uses the CPU." : null}>
+              <Line
+                icon={<IconChip />}
+                label="Encoder"
+                hint={can().gpu_encoder ? encoderNote() : "Rekko encodes on the processor on Linux (x264), on every PC."}
+                status={can().gpu_encoder && prefs.encoder === "auto" && prefs.gpuBad ? "The GPU failed before, so Auto uses the CPU." : null}
+              >
+                <Show when={can().gpu_encoder} fallback={<small>CPU</small>}>
                 <Choice
                   label="Encoder"
                   value={prefs.encoder}
@@ -2672,6 +2686,7 @@ export default function App() {
                   ]}
                   onChange={(v) => save("encoder", v)}
                 />
+                </Show>
               </Line>
               <Show when={prefs.encoder === "auto" && prefs.gpuBad}>
                 <button type="button" class="btn line-btn" onClick={() => save("gpuBad", false)}>
@@ -2691,7 +2706,7 @@ export default function App() {
                 icon={<IconCursor />}
                 label="Mouse pointer"
                 note="Show the pointer in videos and screenshots."
-                status={!cursorToggle() ? "Hiding the pointer needs Windows 10 version 2004 or newer." : null}
+                status={!cursorToggle() ? say().pointerFixed : null}
                 checked={prefs.cursor}
                 disabled={!cursorToggle()}
                 onChange={(v) => save("cursor", v)}
@@ -2700,7 +2715,9 @@ export default function App() {
                 icon={<IconEyeOff />}
                 label="Hide Rekko in recordings"
                 note="Keeps this window out of videos and screenshots."
-                checked={prefs.hideSelf}
+                status={can().hide_own ? null : say().hideOwnMissing}
+                disabled={!can().hide_own}
+                checked={prefs.hideSelf && can().hide_own}
                 onChange={(v) => {
                   save("hideSelf", v);
                   void api.setExcludeFromCapture(v);
@@ -2914,7 +2931,9 @@ export default function App() {
                 label="Draw"
                 kbd={prefs.drawShortcut}
                 note="Draw on the screen with a pen, circles or arrows. Esc clears it."
-                checked={prefs.drawing}
+                status={can().drawing ? null : say().onlyWindows("Drawing on the screen")}
+                disabled={!can().drawing}
+                checked={prefs.drawing && can().drawing}
                 onChange={(v) => save("drawing", v)}
               />
               <ToggleRow
@@ -3077,9 +3096,19 @@ export default function App() {
                 icon={<IconCursor />}
                 label="Smooth cursor"
                 note="The pointer is left out of the recording and drawn back into the edited copy from where it really went, about 120 times a second, so it never jumps."
-                status={!cursorToggle() ? "Needs Windows 10 version 2004 or newer." : !prefs.cursor ? "Turn on Mouse pointer in Recording first." : null}
-                checked={prefs.smoothCursor}
-                disabled={!cursorToggle()}
+                status={
+                  !can().smooth_cursor
+                    ? platform() === "windows"
+                      ? "Needs Windows 10 version 2004 or newer."
+                      : platform() === "macos"
+                        ? "macOS draws the pointer into the picture itself, so the edited copy keeps it as recorded."
+                        : "Needs an X11 desktop (Wayland draws the pointer itself)."
+                    : !prefs.cursor
+                      ? "Turn on Mouse pointer in Recording first."
+                      : null
+                }
+                checked={prefs.smoothCursor && can().smooth_cursor}
+                disabled={!can().smooth_cursor}
                 onChange={(v) => save("smoothCursor", v)}
               />
             </Card>
@@ -3109,7 +3138,7 @@ export default function App() {
               <ToggleRow
                 icon={<IconTrash />}
                 label="Delete without asking"
-                note="Deleted files go to the Recycle Bin, with no question first."
+                note={`Deleted files go to ${say().bin}, with no question first.`}
                 checked={prefs.deleteWithoutAsking}
                 onChange={(v) => save("deleteWithoutAsking", v)}
               />
@@ -3140,7 +3169,7 @@ export default function App() {
                   label="Theme"
                   value={prefs.appTheme}
                   options={[
-                    { value: "system", label: "Auto", title: "Same as Windows", icon: <IconMonitor /> },
+                    { value: "system", label: "Auto", title: say().sameAsSystem, icon: <IconMonitor /> },
                     { value: "light", label: "Light", title: "Light", icon: <IconSun /> },
                     { value: "dark", label: "Dark", title: "Dark", icon: <IconMoon /> },
                   ]}

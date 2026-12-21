@@ -3,6 +3,7 @@
 
 import { createEffect, createMemo, createSignal, on, onCleanup, onMount, type JSX } from "solid-js";
 import { api, type Levels } from "./api";
+import type { Platform } from "./platform";
 import { HOT_LEVEL, POLL_MS, TRACE_LENGTH, maskLevels, pushLevel, traceBars } from "./levels";
 
 /** Levels plus whether the microphone has finished starting. */
@@ -16,16 +17,41 @@ export type LiveLevels = {
 
 const SILENT: LiveLevels = { mic: 0, system: 0, micReady: false, micIssue: null };
 
-const MUTED_HINT =
-  "Rekko gets only silence from this microphone. Check the microphone mute key, the input volume in Windows Settings > System > Sound, and Settings > Privacy & security > Microphone > Let desktop apps access your microphone.";
+/** Where the microphone's settings are, by system (set once Rekko knows which). */
+const HINTS: Record<Platform, { muted: string; nodata: string }> = {
+  windows: {
+    muted:
+      "Rekko gets only silence from this microphone. Check the microphone mute key, the input volume in Windows Settings > System > Sound, and Settings > Privacy & security > Microphone > Let desktop apps access your microphone.",
+    nodata:
+      "Windows opened the microphone but no sound arrives. Rekko keeps trying. Unplug and plug it back in, or pick another default microphone in Windows Settings > System > Sound.",
+  },
+  macos: {
+    muted:
+      "Rekko gets only silence from this microphone. Check the input volume in System Settings > Sound > Input, and that Rekko is allowed in System Settings > Privacy & Security > Microphone.",
+    nodata:
+      "macOS opened the microphone but no sound arrives. Rekko keeps trying. Unplug and plug it back in, or pick another input in System Settings > Sound > Input.",
+  },
+  linux: {
+    muted:
+      "Rekko gets only silence from this microphone. Check the mute key and the input volume in your desktop's sound settings (or pavucontrol).",
+    nodata:
+      "The microphone opened but no sound arrives. Rekko keeps trying. Unplug and plug it back in, or pick another default input in your desktop's sound settings.",
+  },
+};
+let platform: Platform = "windows";
+
+/** Tells the microphone hints which system this is. */
+export function setAudioPlatform(p: Platform) {
+  platform = p;
+}
 
 /** The microphone's problem, as shown on its row. */
 export function micIssue(l: Levels): LiveLevels["micIssue"] {
   switch (l.mic_state) {
     case "silent":
-      return { text: "Only silence comes in. Muted?", hint: MUTED_HINT };
+      return { text: "Only silence comes in. Muted?", hint: HINTS[platform].muted };
     case "nodata":
-      return { text: "The microphone sends nothing", hint: "Windows opened the microphone but no sound arrives. Rekko keeps trying. Unplug and plug it back in, or pick another default microphone in Windows Settings > System > Sound." };
+      return { text: "The microphone sends nothing", hint: HINTS[platform].nodata };
     case "error":
       return { text: l.mic_error ?? "Can't open the microphone", hint: l.mic_error ?? "Can't open the microphone." };
     default:

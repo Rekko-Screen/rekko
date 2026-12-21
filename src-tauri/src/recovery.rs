@@ -1,6 +1,7 @@
 //! What must survive Rekko closing or crashing: recordings being written and
-//! editings not finished yet. Kept in `%LOCALAPPDATA%\Rekko\unfinished.json`
-//! (next to the log), written in full each time, through a temporary file.
+//! editings not finished yet. Kept in `unfinished.json` in Rekko's own folder,
+//! next to the log (see `logger::log_dir`), written in full each time, through
+//! a temporary file.
 //!
 //! * A recording is listed while it is written and taken off once it is
 //!   saved. One still listed at the next start was cut short: Rekko saves
@@ -159,6 +160,7 @@ pub fn recording_started(path: &str, video: bool) {
 }
 
 /// The recording goes on in a new file (the encoder was replaced).
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn recording_part(path: &str, part: &str) {
     change(|j| {
         if let Some(r) = j.recordings.iter_mut().find(|r| r.path == path) {

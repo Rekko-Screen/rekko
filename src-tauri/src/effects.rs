@@ -105,6 +105,7 @@ impl Effects {
 
     /// Anything live drawn on the frames, so a still screen must still be
     /// redrawn at the frame rate.
+    #[cfg_attr(not(windows), allow(dead_code))]
     pub fn draws_live(&self) -> bool {
         self.cursor_highlight || self.keys_live() || self.drawing
     }

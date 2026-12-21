@@ -90,12 +90,16 @@ fn device_name(d: &cpal::Device) -> String {
     d.description().map(|d| d.name().to_string()).unwrap_or_else(|_| "Audio device".into())
 }
 
+/// The sound system and its "system sound" device: per system, in
+/// `platform/*/sound.rs`.
+use crate::platform::sound::{host, system_config, system_device};
+
 /// Names of the default microphone and playback device (for the UI).
 pub fn default_devices() -> AudioDevices {
-    let host = cpal::default_host();
+    let host = host();
     AudioDevices {
         mic: host.default_input_device().map(|d| device_name(&d)),
-        system: host.default_output_device().map(|d| device_name(&d)),
+        system: system_device(&host).and_then(|_| host.default_output_device()).map(|d| device_name(&d)),
     }
 }
 
@@ -616,11 +620,11 @@ fn open_stream(
     tx: SyncSender<Chunk>,
     dead: Option<Arc<AtomicBool>>,
 ) -> Result<(cpal::Stream, u32, String), String> {
-    let host = cpal::default_host();
+    let host = host();
     let (device, config) = match kind {
         Kind::System => {
-            let dev = host.default_output_device().ok_or("No speakers or headphones found for system sound.")?;
-            let cfg = dev.default_output_config().map_err(|e| format!("Can't read the playback device format: {e}"))?;
+            let dev = system_device(&host).ok_or("No speakers or headphones found for system sound.")?;
+            let cfg = system_config(&dev).map_err(|e| format!("Can't read the playback device format: {e}"))?;
             (dev, cfg)
         }
         Kind::Mic => {

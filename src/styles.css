@@ -1884,3 +1884,66 @@ html[data-keyboard] .source:has(select:focus) {
   width: 100%;
   height: 32px;
 }
+
+/* Picking an area on Linux and macOS (Snip.tsx): the frozen screen, dimmed,
+   with the dragged area clear. */
+html[data-view="snip"],
+html[data-view="snip"] body {
+  margin: 0;
+  overflow: hidden;
+  background: #000;
+  cursor: crosshair;
+  user-select: none;
+}
+.snip {
+  position: fixed;
+  inset: 0;
+}
+.snip-picture {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+.snip-dim {
+  position: absolute;
+  inset: 0;
+  background: rgb(0 0 0 / 45%);
+}
+.snip-hole {
+  position: absolute;
+  box-shadow: 0 0 0 100000px rgb(0 0 0 / 45%);
+  outline: 1px solid #fff;
+}
+.snip-size,
+.snip-hint {
+  position: absolute;
+  padding: 4px 8px;
+  border-radius: 4px;
+  background: rgb(0 0 0 / 70%);
+  color: #fff;
+  font: 13px/1.3 system-ui, sans-serif;
+  pointer-events: none;
+}
+.snip-hint {
+  left: 50%;
+  top: 24px;
+  transform: translateX(-50%);
+}
+
+/* The countdown window on Linux and macOS (Countdown.tsx). */
+html[data-view="countdown"],
+html[data-view="countdown"] body {
+  margin: 0;
+  overflow: hidden;
+  background: #111;
+}
+.countdown {
+  position: fixed;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  color: #fff;
+  font: 600 120px/1 system-ui, sans-serif;
+}
