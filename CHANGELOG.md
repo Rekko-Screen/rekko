@@ -23,6 +23,10 @@ run `Rekko.exe`, no installation). Windows 10 1903+ or Windows 11 (64-bit) with 
   edited copy once more; an edited copy that wasn't made for another recording is listed with
   **Try again** and **Dismiss**. When the copy fails with the graphics card's encoder, Rekko tries
   again on the processor by itself, at once.
+- **Go back to an earlier version** (Settings → Updates → Other versions): pick any published
+  version from 0.10.0 on and Rekko installs it and restarts, once no recording or editing is in
+  progress. Going back turns off Install automatically so Rekko stays there; settings the older
+  version doesn't have go back to their defaults there. Check now brings the newest one back.
 - **Make the edited copy** from Recordings: a video with no "- Edited" copy next to it has a new
   button that makes it with the settings of Settings → Tools → After recording.
 - **Nothing is lost when Rekko closes or crashes.**

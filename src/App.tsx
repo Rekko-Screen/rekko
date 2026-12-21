@@ -3592,7 +3592,8 @@ export default function App() {
 
   /** Asks GitHub for a newer Rekko. At launch it stays quiet unless there is one. */
   async function checkUpdate(manual: boolean) {
-    if (checkingUpdate()) return;
+    // A version being installed (maybe an older one picked in Settings) stays the one shown.
+    if (checkingUpdate() || wantUpdate()) return;
     setCheckingUpdate(true);
     if (manual) setUpdateMsg(null);
     try {
@@ -3676,6 +3677,47 @@ export default function App() {
     }
     return null;
   };
+
+  /** Settings → Updates → Other versions: the published versions, once asked for. */
+  const [releases, setReleases] = createSignal<Latest[] | null>(null);
+  const [loadingReleases, setLoadingReleases] = createSignal(false);
+  const [pickedVersion, setPickedVersion] = createSignal("");
+  const versionOf = (tag: string) => tag.replace(/^v/i, "");
+  async function loadReleases() {
+    setLoadingReleases(true);
+    setUpdateMsg(null);
+    try {
+      const list = (await api.listReleases()).filter((r) => versionOf(r.tag) !== (info()?.version ?? ""));
+      setReleases(list);
+      setPickedVersion(list.find((r) => !isNewer(r.tag, info()?.version ?? ""))?.tag ?? list[0]?.tag ?? "");
+    } catch (e) {
+      setUpdateMsg(`Couldn't list the versions: ${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setLoadingReleases(false);
+    }
+  }
+  /** Installs the version picked (older or newer); Rekko restarts in it. */
+  async function installVersion(tag: string) {
+    const r = releases()?.find((x) => x.tag === tag);
+    if (!r) return;
+    const v = versionOf(tag);
+    const older = !isNewer(tag, info()?.version ?? "");
+    const ok = await ask({
+      title: `Install Rekko ${v}?`,
+      body: older
+        ? `Rekko goes back to ${v} and restarts once no recording or editing is in progress. Settings that ${v} doesn't have go back to their defaults there. Install automatically is turned off so Rekko stays on ${v}; Settings → Updates → Check now brings the newest version back.`
+        : `Rekko changes to ${v} and restarts once no recording or editing is in progress.`,
+      ok: `Install ${v}`,
+      cancel: "Cancel",
+    });
+    if (!ok) return;
+    if (older) save("autoUpdate", false);
+    const before = newVersion();
+    setNewVersion(r);
+    setUpdateHidden(false);
+    await installUpdate();
+    if (!wantUpdate()) setNewVersion(before);
+  }
 
   /** What Settings says about updates. */
   const updateStatus = () => {
@@ -6181,6 +6223,36 @@ export default function App() {
                   <button type="button" class="btn primary" disabled={!!updateProgress()} onClick={() => void installUpdate()}>
                     Install {newTag()}
                   </button>
+                </Show>
+              </Line>
+              <Line icon={<IconUndo />} label="Other versions" hint="Go back to an earlier version of Rekko, or to any published one." stack>
+                <Show
+                  when={releases()}
+                  fallback={
+                    <button type="button" class="btn" disabled={loadingReleases() || !!updateProgress()} onClick={() => void loadReleases()}>
+                      {loadingReleases() ? "Looking…" : "Show versions"}
+                    </button>
+                  }
+                >
+                  {(list) => (
+                    <Show when={list().length} fallback={<small class="note">No other version to install.</small>}>
+                      <label class="select">
+                        <select aria-label="Version to install" value={pickedVersion()} onChange={(e) => setPickedVersion(e.currentTarget.value)}>
+                          <For each={list()}>
+                            {(r) => (
+                              <option value={r.tag}>
+                                {versionOf(r.tag)}
+                                {r.date ? ` · ${r.date.slice(0, 10)}` : ""}
+                              </option>
+                            )}
+                          </For>
+                        </select>
+                      </label>
+                      <button type="button" class="btn" disabled={!pickedVersion() || !!updateProgress()} onClick={() => void installVersion(pickedVersion())}>
+                        Install {versionOf(pickedVersion())}
+                      </button>
+                    </Show>
+                  )}
                 </Show>
               </Line>
               <ToggleRow

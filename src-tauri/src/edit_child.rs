@@ -199,6 +199,7 @@ fn run_process(exe: &PathBuf, file: &Path, stop: &dyn Fn() -> bool, progress: &m
         Ok(c) => c,
         Err(e) => return Outcome::NotStarted(e.to_string()),
     };
+    tie_to_rekko(&child);
     // The lines come on their own thread, so a stop is seen at once.
     let (tx, rx) = std::sync::mpsc::channel::<Line>();
     if let Some(stdout) = child.stdout.take() {
@@ -243,6 +244,42 @@ fn run_process(exe: &PathBuf, file: &Path, stop: &dyn Fn() -> bool, progress: &m
         }
     }
 }
+
+/// Ends the editing process with Rekko: it runs in a job object that
+/// Windows closes when Rekko exits or crashes, so no copy goes on writing
+/// a video in the background.
+#[cfg(windows)]
+fn tie_to_rekko(child: &std::process::Child) {
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation, SetInformationJobObject,
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    };
+    // The job's handle (kept open for Rekko's whole life).
+    static JOB: std::sync::OnceLock<Option<isize>> = std::sync::OnceLock::new();
+    let job = JOB.get_or_init(|| unsafe {
+        let job = CreateJobObjectW(None, windows::core::PCWSTR::null()).ok()?;
+        let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        SetInformationJobObject(
+            job,
+            JobObjectExtendedLimitInformation,
+            &info as *const _ as *const std::ffi::c_void,
+            std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+        )
+        .ok()?;
+        Some(job.0 as isize)
+    });
+    if let Some(j) = job {
+        if let Err(e) = unsafe { AssignProcessToJobObject(HANDLE(*j as *mut std::ffi::c_void), HANDLE(child.as_raw_handle())) } {
+            log::warn!("the editing process isn't tied to Rekko: {e}");
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn tie_to_rekko(_child: &std::process::Child) {}
 
 /// `rekko --edit-selftest <folder>`: records a short clip, keeps its
 /// details as a recording does, and makes its edited copy through the

@@ -22,7 +22,7 @@ export type WindowInfo = {
 };
 
 /** The newest release on GitHub. `installed`: this copy came from the installer (else it is portable). */
-export type Latest = { tag: string; url: string; setup: string | null; portable: string | null; installed: boolean };
+export type Latest = { tag: string; url: string; setup: string | null; portable: string | null; installed: boolean; date?: string | null };
 
 export type Sources = { monitors: MonitorInfo[]; windows: WindowInfo[] };
 
@@ -423,6 +423,8 @@ export const api = {
     call<void>("open_editor", { path, picked, settings, projects }),
   /** Rekko's newest release on GitHub: its tag and download. */
   checkUpdate: () => call<Latest>("check_update"),
+  /** Every version Rekko can be changed to, newest first (0.10.0 and later). */
+  listReleases: () => call<Latest[]>("list_releases"),
   /** Downloads `latest` without installing it (fine during a recording). Progress: the "update-progress" event (percent). */
   downloadUpdate: (latest: Latest) => call<void>("download_update", { latest }),
   /** Installs the downloaded update; Rekko closes and starts again. Refused while a recording or an editing is in progress. */

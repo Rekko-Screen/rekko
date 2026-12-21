@@ -1405,6 +1405,7 @@ pub fn run() {
         editor_status,
         open_editor,
         update::check_update,
+        update::list_releases,
         update::download_update,
         update::apply_update,
         reveal_path,

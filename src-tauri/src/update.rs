@@ -7,6 +7,11 @@ use std::path::{Path, PathBuf};
 use tauri::{AppHandle, Emitter};
 
 const LATEST: &str = "https://api.github.com/repos/toscani-tenekeu/rekko/releases/latest";
+/// Every release (Settings → Updates → Other versions).
+const ALL: &str = "https://api.github.com/repos/toscani-tenekeu/rekko/releases?per_page=100";
+/// The first version with a real installer and updates inside Rekko: an
+/// older one couldn't bring the person back to the newest.
+const OLDEST_OFFERED: (u32, u32, u32) = (0, 10, 0);
 const RELEASES: &str = "https://github.com/toscani-tenekeu/rekko/releases/";
 /// Downloads are only ever taken from Rekko's own release files.
 const DOWNLOADS: &str = "https://github.com/toscani-tenekeu/rekko/releases/download/";
@@ -25,6 +30,9 @@ pub struct Latest {
     /// next to it), so an update runs the new installer; otherwise the exe is
     /// swapped for the one in the portable zip.
     pub installed: bool,
+    /// When it was published (like "2026-12-21T10:12:00Z").
+    #[serde(default)]
+    pub date: Option<String>,
 }
 
 /// Picks the release's downloads from GitHub's answer.
@@ -56,7 +64,47 @@ pub fn parse(body: &str) -> Result<Latest, String> {
         setup: exe.map(str::to_string),
         portable: zip.map(str::to_string),
         installed: installed(),
+        date: v["published_at"].as_str().map(str::to_string),
     })
+}
+
+fn version_of(tag: &str) -> Option<(u32, u32, u32)> {
+    let mut n = tag.strip_prefix('v')?.split(['.', '-']).map(|p| p.parse::<u32>().ok());
+    Some((n.next()??, n.next()??, n.next()??))
+}
+
+/// Every published version Rekko can go back to, newest first: real
+/// releases (no drafts or previews) with an installer and a portable zip.
+pub fn parse_list(body: &str) -> Result<Vec<Latest>, String> {
+    let v: serde_json::Value = serde_json::from_str(body).map_err(|e| e.to_string())?;
+    let all = v.as_array().ok_or("GitHub gave no list of versions.")?;
+    let mut out: Vec<Latest> = all
+        .iter()
+        .filter(|r| !r["draft"].as_bool().unwrap_or(false) && !r["prerelease"].as_bool().unwrap_or(false))
+        .filter_map(|r| parse(&r.to_string()).ok())
+        .filter(|l| version_of(&l.tag).is_some_and(|v| v >= OLDEST_OFFERED))
+        .filter(|l| l.setup.as_deref().is_some_and(|s| s.ends_with("_Setup.exe")) && l.portable.is_some())
+        .collect();
+    out.sort_by(|a, b| version_of(&b.tag).cmp(&version_of(&a.tag)));
+    Ok(out)
+}
+
+/// The versions Rekko can be changed to (Settings → Updates).
+#[tauri::command]
+pub async fn list_releases() -> Result<Vec<Latest>, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let body = ureq::get(ALL)
+            .set("Accept", "application/vnd.github+json")
+            .set("User-Agent", "Rekko")
+            .timeout(std::time::Duration::from_secs(15))
+            .call()
+            .map_err(|e| format!("Couldn't reach GitHub: {e}"))?
+            .into_string()
+            .map_err(|e| e.to_string())?;
+        parse_list(&body)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// True when this copy of Rekko came from the installer.
@@ -288,5 +336,29 @@ mod tests {
     fn never_hands_back_another_site() {
         let body = r#"{"tag_name":"v9","html_url":"https://example.com/x","assets":[{"browser_download_url":"https://example.com/a.exe"}]}"#;
         assert!(parse(body).is_err());
+    }
+
+    #[test]
+    fn lists_the_versions_to_go_back_to() {
+        let rel = |tag: &str, setup: &str, extra: &str| {
+            format!(
+                r#"{{"tag_name":"{tag}","html_url":"https://github.com/toscani-tenekeu/rekko/releases/tag/{tag}","published_at":"2026-12-20T10:00:00Z"{extra},
+                "assets":[{{"browser_download_url":"https://github.com/toscani-tenekeu/rekko/releases/download/{tag}/{setup}"}},
+                          {{"browser_download_url":"https://github.com/toscani-tenekeu/rekko/releases/download/{tag}/Rekko_x64_portable.zip"}}]}}"#
+            )
+        };
+        let body = format!(
+            "[{},{},{},{},{},{}]",
+            rel("v0.9.3", "Rekko_0.9.3_x64_Setup.exe", ""),
+            rel("v0.26.0", "Rekko_0.26.0_x64_Setup.exe", ""),
+            rel("v0.10.0", "Rekko_0.10.0_x64_Setup.exe", ""),
+            rel("v0.24.1", "Rekko_0.24.1_x64_Setup.exe", ""),
+            rel("v0.25.0", "Rekko_0.25.0_x64_Setup.exe", r#","prerelease":true"#),
+            rel("v0.11.0", "Rekko_0.11.0_x64.exe", ""),
+        );
+        let list = parse_list(&body).unwrap();
+        let tags: Vec<&str> = list.iter().map(|l| l.tag.as_str()).collect();
+        assert_eq!(tags, ["v0.26.0", "v0.24.1", "v0.10.0"]);
+        assert_eq!(list[0].date.as_deref(), Some("2026-12-20T10:00:00Z"));
     }
 }
