@@ -40,8 +40,9 @@ Not sure which Windows file? Settings → System → About shows the "System typ
 
 - **Installer** (`_Setup.exe`): installs Rekko for your account, with Start menu and desktop
   shortcuts, and can be removed from Settings → Apps.
-- **MSI** (`.msi`): installs Rekko for every user of the PC in Program Files, and works with
-  company deployment tools (`msiexec /i Rekko_<version>_x64.msi /qn`).
+- **MSI** (`.msi`): installs Rekko for every user of the PC in Program Files (or in the folder
+  of an earlier Rekko installer, when one was used), and works with company deployment tools
+  (`msiexec /i Rekko_<version>_x64.msi /qn`).
 - **Portable** (`_portable.zip`): unzip anywhere and run `Rekko.exe`.
 
 Needs the Microsoft Edge WebView2 runtime (already on current Windows; the installer and the MSI

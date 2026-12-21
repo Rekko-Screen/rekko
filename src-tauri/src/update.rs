@@ -217,12 +217,18 @@ pub fn kind() -> Kind {
         if dir.join("uninstall.exe").is_file() {
             return Kind::Nsis;
         }
-        // The MSI installs for everyone, in Program Files.
+        // The MSI installs for everyone, in Program Files, unless an earlier
+        // Rekko installer's folder was still noted (it then reuses it):
+        // Windows Installer's own list says which.
         let in_program_files = ["ProgramFiles", "ProgramFiles(x86)", "ProgramW6432"]
             .iter()
             .filter_map(|v| std::env::var_os(v))
             .any(|p| !p.is_empty() && dir.starts_with(PathBuf::from(p)));
-        return if in_program_files { Kind::Msi } else { Kind::WinPortable };
+        #[cfg(windows)]
+        let by_msi = in_program_files || crate::platform::windows::install::msi_installed_in(&dir);
+        #[cfg(not(windows))]
+        let by_msi = in_program_files;
+        return if by_msi { Kind::Msi } else { Kind::WinPortable };
     }
     if cfg!(target_os = "macos") {
         return Kind::MacApp;

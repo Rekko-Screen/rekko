@@ -9,6 +9,7 @@ pub mod clipboard;
 pub mod countdown_overlay;
 pub mod draw_overlay;
 pub mod input_hook;
+pub mod install;
 pub mod live;
 pub mod mf_reader;
 pub mod mf_writer;
