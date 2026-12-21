@@ -98,7 +98,6 @@ export type RecordOptions = {
   /** Encoder settings made for screens. */
   screen_tuned?: boolean;
   /** Convert the picture on the graphics card. */
-  gpu_convert?: boolean;
 };
 
 /** The effects of a recording, as Settings has them (see the Rust `Effects`). */

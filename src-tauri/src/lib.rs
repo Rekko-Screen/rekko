@@ -27,8 +27,6 @@ mod formats;
 mod framing;
 mod hotkey;
 #[cfg(windows)]
-mod gpu_convert;
-#[cfg(windows)]
 mod input_hook;
 #[cfg(windows)]
 mod library;

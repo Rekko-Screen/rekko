@@ -5724,13 +5724,6 @@ export default function App() {
                 checked={prefs.screenTuned}
                 onChange={(v) => save("screenTuned", v)}
               />
-              <ToggleRow
-                icon={<IconChip />}
-                label="Convert on the graphics card"
-                note="The graphics card prepares each picture instead of the processor, which can stop skipped frames on slower PCs. Rekko goes back to the processor if the card can't."
-                checked={prefs.gpuConvert}
-                onChange={(v) => save("gpuConvert", v)}
-              />
             </Card>
             <Card>
               <ToggleRow

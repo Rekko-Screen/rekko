@@ -46,6 +46,12 @@ run `Rekko.exe`, no installation). Windows 10 1903+ or Windows 11 (64-bit) with 
 ### Fixed
 - When an editing finished, "Video edited." and **Play the edited video** only showed after
   opening Recordings and coming back. They show as soon as it is done.
+
+### Removed
+- **Convert on the graphics card** (Settings → Recording, added in 0.25.0). It made grain and
+  coloured fringes around text in recordings. The processor prepares each picture again, as
+  before 0.25.0; anyone who had it on goes back to that by itself. Its warning is gone too. The
+  Encoder choice (graphics card or processor) is unchanged.
 ## [0.26.1] - 2026-12-21
 
 Download `Rekko_0.26.1_x64_Setup.exe` (installer) or `Rekko_0.26.1_x64_portable.zip` (unzip and

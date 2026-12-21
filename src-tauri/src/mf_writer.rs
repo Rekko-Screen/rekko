@@ -154,21 +154,11 @@ pub struct FrameReader {
     scaler: Option<Scaler>,
     /// The scaled picture (BGRA, video size), reused between frames.
     scaled: Vec<u8>,
-    /// Convert on the graphics card when it can (see `gpu_convert`).
-    use_gpu: bool,
-    gpu: Option<crate::gpu_convert::GpuConvert>,
-    /// The graphics card couldn't do it: the processor does from now on.
-    gpu_off: bool,
 }
 
 unsafe impl Send for FrameReader {}
 
 impl FrameReader {
-    /// A reader that converts on the graphics card when `gpu` (and it can).
-    pub fn with_gpu(gpu: bool) -> Self {
-        FrameReader { use_gpu: gpu, ..Self::default() }
-    }
-
     /// Reads `framing.region` of `texture` (BGRA, `frame_w × frame_h`) into a
     /// new NV12 frame of the video size. Parts of the region the frame
     /// doesn't cover are black.
@@ -197,35 +187,6 @@ impl FrameReader {
             .map_err(|e| format!("Couldn't prepare the frame: {e}"));
         };
         let (valid_w, valid_h) = ((right - left) as usize, (bottom - top) as usize);
-        // On the graphics card, when the whole region is on the frame.
-        if self.use_gpu && !self.gpu_off && valid_w == region.width as usize && valid_h == region.height as usize {
-            let sizes = (region.width, region.height, w, h);
-            if self.gpu.as_ref().is_none_or(|g| !g.fits(device, sizes)) {
-                match crate::gpu_convert::GpuConvert::new(device, context, sizes.0, sizes.1, sizes.2, sizes.3) {
-                    Ok(g) => {
-                        log::info!("converting frames on the graphics card ({}x{} to {w}x{h})", sizes.0, sizes.1);
-                        self.gpu = Some(g);
-                    }
-                    Err(e) => {
-                        log::warn!("graphics card conversion unavailable ({e}); converting on the processor");
-                        self.gpu_off = true;
-                        self.gpu = None;
-                    }
-                }
-            }
-            if let Some(g) = self.gpu.as_ref() {
-                let copy = D3D11_BOX { left, top, front: 0, right, bottom, back: 1 };
-                let mut result = Ok(());
-                let frame = new_frame(w, h, |d| result = g.convert(context, texture, copy, d));
-                match (frame, result) {
-                    (Ok(f), Ok(())) => return Ok(f),
-                    (_, Err(e)) => log::warn!("graphics card conversion failed ({e}); converting on the processor"),
-                    (Err(e), _) => log::warn!("graphics card conversion failed ({e}); converting on the processor"),
-                }
-                self.gpu_off = true;
-                self.gpu = None;
-            }
-        }
         unsafe {
             if self.staging.as_ref().is_none_or(|s| s.1 != region.width || s.2 != region.height) {
                 let desc = D3D11_TEXTURE2D_DESC {

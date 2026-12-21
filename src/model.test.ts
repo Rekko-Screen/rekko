@@ -776,7 +776,7 @@ test("smart zoom and cursor highlight from Settings: only those two, after a scr
 test("0.25: smart zoom rules, dead time and smooth video reach the editing after recording", () => {
   const d = normalizePrefs({});
   assert.equal(d.zoomTyping && d.zoomClicks && d.zoomReadScreen && d.zoomOutput && d.zoomHover && d.zoomSharp, true, "the smart zoom's rules start on");
-  assert.equal(d.zoomFullSize || d.cutDeadTime || d.smooth60 || d.smoothCursor || d.screenTuned || d.gpuConvert, false, "the rest starts off");
+  assert.equal(d.zoomFullSize || d.cutDeadTime || d.smooth60 || d.smoothCursor || d.screenTuned, false, "the rest starts off");
   assert.equal(d.waitSpeed, 4);
   assert.equal(normalizePrefs({ waitSpeed: 5 }).waitSpeed, 4);
   const fx = recordFinish(prefs({ zoomHover: false, cutDeadTime: true, speedUpWaits: false, waitSpeed: 8, smoothCursor: true, screenTuned: true }));
@@ -797,10 +797,13 @@ test("0.25: smart zoom rules, dead time and smooth video reach the editing after
   assert.equal(recordOptions(prefs({ zoomFullSize: true, smartZoom: false, resolution: "1080" }), null, null).resolution, "1080");
   assert.equal(recordFinishPlan().finish, null);
   // What the recorder is asked for.
-  const o = recordOptions(prefs({ smoothCursor: true, gpuConvert: true }), null, null);
+  const o = recordOptions(prefs({ smoothCursor: true }), null, null);
   assert.equal(o.watch_screen, true);
   assert.equal(o.smooth_cursor, true);
-  assert.equal(o.gpu_convert, true);
+  // 0.27: Convert on the graphics card is gone; a saved "on" is dropped (the processor converts).
+  const old = normalizePrefs({ gpuConvert: true }) as unknown as Record<string, unknown>;
+  assert.equal("gpuConvert" in old, false);
+  assert.equal("gpu_convert" in recordOptions(prefs({}), null, null), false);
   assert.equal(recordOptions(prefs({ smartZoom: false }), null, null).watch_screen, false, "nothing uses the screen");
   assert.equal(recordOptions(prefs({ mode: "audio", smoothCursor: true }), null, null).smooth_cursor, false);
 });

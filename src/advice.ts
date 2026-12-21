@@ -184,16 +184,6 @@ const RULES: Rule[] = [
     }),
   },
   {
-    id: "gpu-convert-scaled",
-    when: (p) => p.gpuConvert && p.resolution !== "original" && !fullSizeZoom(p),
-    advice: (p) => ({
-      title: "Text can look a little softer when the card scales it",
-      body: `The graphics card makes the picture ${resolutionLabel(p.resolution)} with its own filter, which keeps less of very small text than the processor's. At Original size nothing is scaled.`,
-      fix: { label: "Record at Original size", changes: { resolution: "original" } },
-      keep: "Keep it",
-    }),
-  },
-  {
     id: "steady-voice-raises-noise",
     when: (p) => p.steadyVoice && p.steadyStrength !== "strong" && !p.noiseRemoval && p.mic,
     advice: () => ({

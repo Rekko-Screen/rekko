@@ -272,9 +272,6 @@ pub struct RecordOptions {
     /// Encoder settings made for screens (High profile, best quality per bit).
     #[serde(default)]
     pub screen_tuned: bool,
-    /// Convert the picture on the graphics card instead of the processor.
-    #[serde(default)]
-    pub gpu_convert: bool,
 }
 
 #[derive(Serialize, Clone)]
@@ -662,7 +659,6 @@ struct Plan {
     encoding: Encoding,
     quality: Quality,
     screen_tuned: bool,
-    gpu_convert: bool,
 }
 
 impl Plan {
@@ -1202,10 +1198,9 @@ impl GraphicsCaptureApiHandler for Handler {
     fn new(ctx: Context<Self::Flags>) -> Result<Self, Self::Error> {
         let shared = ctx.flags;
         let fps = shared.plan.fps as i64;
-        let use_gpu = shared.plan.gpu_convert;
         Ok(Self {
             shared,
-            reader: FrameReader::with_gpu(use_gpu),
+            reader: FrameReader::default(),
             framing: None,
             // 85 % of the nominal interval so a 60 Hz source still yields a
             // steady 30 fps (every other frame) despite timestamp jitter.
@@ -1630,7 +1625,6 @@ impl Session {
             encoding,
             quality: opts.quality,
             screen_tuned: opts.screen_tuned,
-            gpu_convert: opts.gpu_convert && video,
         };
         let effects = if video { opts.effects.clone() } else { Effects::default() };
         let live = Live::new(effects.clone(), camera_opts.is_some(), source.clone());

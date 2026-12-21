@@ -85,8 +85,6 @@ test("smart zoom rules and dead time that do nothing, or clash", () => {
 
 test("encoder settings that don't fit", () => {
   assert.deepEqual(adviceFor(base({ videoFormat: "wmv" }), base({ videoFormat: "wmv", screenTuned: true })).map((x) => x.id), ["screen-tuned-format"]);
-  assert.deepEqual(adviceFor(base(), base({ gpuConvert: true })).map((x) => x.id), ["gpu-convert-scaled"]);
-  assert.deepEqual(adviceFor(base({ resolution: "original" }), base({ resolution: "original", gpuConvert: true })), []);
 });
 
 test("a steady voice without noise removal", () => {

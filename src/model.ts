@@ -226,8 +226,6 @@ export type Prefs = {
   smoothCursor: boolean;
   /** Encoder settings made for screens (High profile, more bits for busy moments, best quality). */
   screenTuned: boolean;
-  /** The picture is converted on the graphics card. */
-  gpuConvert: boolean;
 
   // Voice while recording (0.26), on the microphone only.
   /** Fans, hum, keyboard and room noise removed from the microphone. */
@@ -498,7 +496,6 @@ export const DEFAULT_PREFS: Prefs = {
   smooth60: false,
   smoothCursor: false,
   screenTuned: false,
-  gpuConvert: false,
   noiseRemoval: false,
   noiseStrength: "medium",
   steadyVoice: false,
@@ -773,7 +770,6 @@ export function normalizePrefs(raw: unknown): Prefs {
     smooth60: bool(o.smooth60, d.smooth60),
     smoothCursor: bool(o.smoothCursor, d.smoothCursor),
     screenTuned: bool(o.screenTuned, d.screenTuned),
-    gpuConvert: bool(o.gpuConvert, d.gpuConvert),
     noiseRemoval: bool(o.noiseRemoval, d.noiseRemoval),
     noiseStrength: oneOf(o.noiseStrength, NOISE_STRENGTHS, d.noiseStrength),
     steadyVoice: bool(o.steadyVoice, d.steadyVoice),
@@ -1032,7 +1028,6 @@ export function recordOptions(p: Prefs, source: SourceSel | null, cameras: numbe
     watch_screen: !audio && watchesScreen(p),
     smooth_cursor: !audio && p.smoothCursor,
     screen_tuned: !audio && p.screenTuned,
-    gpu_convert: !audio && p.gpuConvert,
   };
 }
 
