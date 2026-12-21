@@ -265,13 +265,22 @@ export type Theme = "dark" | "light" | "system";
 export type CameraBackground = "off" | "blur" | "silhouette";
 export const AUDIO_KBPS = [128, 192, 256, 320] as const;
 export type AudioKbps = (typeof AUDIO_KBPS)[number];
-export type VideoQuality = "good" | "high" | "max";
-/** Video quality levels, smallest files first. */
-export const VIDEO_QUALITIES: readonly { id: VideoQuality; label: string }[] = [
-  { id: "good", label: "Good" },
-  { id: "high", label: "High" },
-  { id: "max", label: "Maximum" },
+export type VideoQuality = "lowest" | "low" | "good" | "high" | "veryhigh" | "max";
+/** Video quality levels, smallest files first. `share` is the part of the
+ *  bitrate Rekko picks for the size and frame rate (same as the Rust
+ *  `VideoQuality::factor`). */
+export const VIDEO_QUALITIES: readonly { id: VideoQuality; label: string; share: number; title: string }[] = [
+  { id: "lowest", label: "Lowest", share: 0.25, title: "The smallest files. Small text gets soft." },
+  { id: "low", label: "Low", share: 0.4, title: "Small files, fine when little moves on screen." },
+  { id: "good", label: "Good", share: 0.6, title: "Smaller files that still look clean." },
+  { id: "high", label: "High", share: 1, title: "Sharp for most recordings (default)." },
+  { id: "veryhigh", label: "Very high", share: 1.4, title: "Sharper fast motion, bigger files." },
+  { id: "max", label: "Maximum", share: 2, title: "Small text and fast motion stay sharp, with the largest files." },
 ];
+/** The levels that make small text soft. */
+export const lowQuality = (q: VideoQuality) => q === "lowest" || q === "low";
+/** The name of a quality level. */
+export const qualityLabel = (q: VideoQuality) => VIDEO_QUALITIES.find((v) => v.id === q)?.label ?? q;
 /** The highest kbps M4A and MP4 sound (AAC) can use on Windows. */
 export const AAC_MAX_KBPS = 192;
 

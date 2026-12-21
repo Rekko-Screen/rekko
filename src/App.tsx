@@ -5499,12 +5499,18 @@ export default function App() {
                   onChange={(v) => save("fps", v)}
                 />
               </Line>
-              <Line icon={<IconGauge />} label="Quality" hint="Good makes smaller files. Maximum keeps small text and fast motion sharp, with larger files.">
+              <Line
+                icon={<IconGauge />}
+                label="Quality"
+                hint="Lowest makes the smallest files. Maximum keeps small text and fast motion sharp, with the largest files."
+                status={prefs.videoKbps > 0 ? null : (VIDEO_QUALITIES.find((q) => q.id === prefs.videoQuality)?.title ?? null)}
+                stack
+              >
                 <Choice
                   label="Video quality"
                   value={prefs.videoQuality}
                   disabled={prefs.videoKbps > 0}
-                  options={VIDEO_QUALITIES.map((q) => ({ value: q.id, label: q.label }))}
+                  options={VIDEO_QUALITIES.map((q) => ({ value: q.id, label: q.label, title: `${q.label}: ${q.title}` }))}
                   onChange={(v) => save("videoQuality", v)}
                 />
               </Line>

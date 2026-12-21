@@ -112,3 +112,24 @@ test("strong noise removal", () => {
   assert.deepEqual(a.map((x) => x.id), ["strong-noise-music"]);
   assert.deepEqual(a[0].fix.changes, { noiseStrength: "medium" });
 });
+
+test("low quality with Smart zoom", () => {
+  const a = adviceFor(base(), base({ videoQuality: "lowest" }));
+  assert.deepEqual(a.map((x) => x.id), ["low-quality-zoom"]);
+  assert.deepEqual(a[0].fix.changes, { videoQuality: "good" });
+  assert.equal(a[0].keep, "Keep Lowest");
+  // Low is fine with a gentle zoom, not with a strong one.
+  assert.deepEqual(adviceFor(base(), base({ videoQuality: "low" })), []);
+  assert.deepEqual(adviceFor(base({ smartZoomLevel: 2.5 }), base({ smartZoomLevel: 2.5, videoQuality: "low" })).map((x) => x.id), ["low-quality-zoom"]);
+  // No zoom, or an exact bitrate: nothing to say.
+  assert.deepEqual(adviceFor(base({ smartZoom: false }), base({ smartZoom: false, videoQuality: "lowest" })), []);
+  assert.deepEqual(adviceFor(base({ videoKbps: 9000 }), base({ videoKbps: 9000, videoQuality: "lowest" })), []);
+});
+
+test("low quality at 4K or 2K", () => {
+  const a = adviceFor(base({ smartZoom: false, resolution: "2160" }), base({ smartZoom: false, resolution: "2160", videoQuality: "low" }));
+  assert.deepEqual(a.map((x) => x.id), ["low-quality-big"]);
+  assert.deepEqual(a[0].fix.changes, { resolution: "1080" });
+  assert.match(a[0].title, /^4K at Low/);
+  assert.deepEqual(adviceFor(base({ smartZoom: false }), base({ smartZoom: false, videoQuality: "low" })), []);
+});

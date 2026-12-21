@@ -22,6 +22,7 @@ import {
   libraryFolders,
   launchPrefs,
   normalizePrefs,
+  VIDEO_QUALITIES,
   recordOptions,
   resetPrefs,
   applyPreset,
@@ -417,6 +418,12 @@ test("sound kbps and video quality are checked and sent with a recording", () =>
   assert.equal(normalizePrefs({ audioKbps: 200 }).audioKbps, 192);
   assert.equal(normalizePrefs({ videoQuality: "max" }).videoQuality, "max");
   assert.equal(normalizePrefs({ videoQuality: "ultra" }).videoQuality, "high");
+  // 0.27: six levels; saved Good, High and Maximum load as they were.
+  for (const q of ["lowest", "low", "good", "high", "veryhigh", "max"]) assert.equal(normalizePrefs({ videoQuality: q }).videoQuality, q);
+  assert.deepEqual(VIDEO_QUALITIES.map((q) => q.label), ["Lowest", "Low", "Good", "High", "Very high", "Maximum"]);
+  const shares = VIDEO_QUALITIES.map((q) => q.share);
+  assert.ok(shares.every((v, i) => i === 0 || v > shares[i - 1]));
+  assert.equal(VIDEO_QUALITIES.find((q) => q.id === "high")?.share, 1);
   assert.equal(normalizePrefs({ videoKbps: 12000 }).videoKbps, 12000);
   assert.equal(normalizePrefs({ videoKbps: "9000" }).videoKbps, 9000);
   assert.equal(normalizePrefs({ videoKbps: 10 }).videoKbps, 500);

@@ -1,4 +1,5 @@
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
+import type { VideoQuality } from "./model";
 
 export type MonitorInfo = {
   id: string;
@@ -89,7 +90,7 @@ export type RecordOptions = {
   /** Effects turned on in Settings (all off when missing). */
   effects?: Effects;
   /** Sound kbps and video quality (see the Rust `Quality`). */
-  quality?: { audioKbps: number; video: "good" | "high" | "max"; videoKbps: number };
+  quality?: { audioKbps: number; video: VideoQuality; videoKbps: number };
   /** Watch what changes on the screen (smart zoom, dead time). */
   watch_screen?: boolean;
   /** Record without the pointer and log it for the smooth cursor. */

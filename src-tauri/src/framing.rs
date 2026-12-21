@@ -254,6 +254,16 @@ mod tests {
         let good = bitrate_for(1920, 1080, 30, &Quality { video: VideoQuality::Good, ..Quality::default() });
         let max = bitrate_for(1920, 1080, 30, &Quality { video: VideoQuality::Max, ..Quality::default() });
         assert!(good < high && high < max);
+        // Every level gives more than the one below it.
+        use VideoQuality::*;
+        let all = [Lowest, Low, Good, High, VeryHigh, Max].map(|video| bitrate_for(1920, 1080, 30, &Quality { video, ..Quality::default() }));
+        assert!(all.windows(2).all(|w| w[0] < w[1]), "{all:?}");
+        assert_eq!(all[0], 2_000_000);
+        // Small videos still get at least 500 kbps.
+        assert_eq!(bitrate_for(640, 360, 15, &Quality { video: Lowest, ..Quality::default() }), 500_000);
+        // The saved names stay the same.
+        assert_eq!(serde_json::to_string(&VeryHigh).unwrap(), "\"veryhigh\"");
+        assert_eq!(serde_json::from_str::<VideoQuality>("\"good\"").unwrap(), Good);
         let exact = Quality { video_kbps: 12_000, video: VideoQuality::Good, ..Quality::default() };
         assert_eq!(bitrate_for(1280, 720, 30, &exact), 12_000_000);
         assert_eq!(bitrate_for(1280, 720, 30, &Quality { video_kbps: 1, ..Quality::default() }), 500_000);

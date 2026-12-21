@@ -25,19 +25,29 @@ pub struct Quality {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum VideoQuality {
+    /// The smallest files: a quarter of High. Text gets soft.
+    Lowest,
+    /// Small files, fine for slow screens.
+    Low,
     /// Smaller files.
     Good,
     #[default]
     High,
+    /// Between High and Maximum.
+    VeryHigh,
     /// Sharp text and fast motion, large files.
     Max,
 }
 
 impl VideoQuality {
+    /// How much of the bitrate Rekko picks for the size and frame rate.
     pub fn factor(self) -> f64 {
         match self {
+            VideoQuality::Lowest => 0.25,
+            VideoQuality::Low => 0.4,
             VideoQuality::Good => 0.6,
             VideoQuality::High => 1.0,
+            VideoQuality::VeryHigh => 1.4,
             VideoQuality::Max => 2.0,
         }
     }

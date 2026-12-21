@@ -1,4 +1,4 @@
-import { type Prefs, cleansVoice, cutsDeadTime, editsAfterRecording, fullSizeZoom, resolutionLabel } from "./model.ts";
+import { type Prefs, cleansVoice, cutsDeadTime, editsAfterRecording, fullSizeZoom, lowQuality, qualityLabel, resolutionLabel } from "./model.ts";
 
 /** A warning about settings that get in each other's way, with a way out. */
 export type Advice = {
@@ -231,6 +231,26 @@ const RULES: Rule[] = [
       body: "It raises a soft voice by up to 22 dB, and everything around it comes up too. With Remove background noise on, the pauses stay quiet.",
       fix: { label: "Remove background noise", changes: { noiseRemoval: true } },
       keep: "Leave it",
+    }),
+  },
+  {
+    id: "low-quality-zoom",
+    when: (p) => p.mode === "screen" && p.videoKbps === 0 && p.smartZoom && (p.videoQuality === "lowest" || (p.videoQuality === "low" && p.smartZoomLevel >= 2)),
+    advice: (p) => ({
+      title: `Smart zoom makes ${qualityLabel(p.videoQuality)} look blurry`,
+      body: `Smart zoom enlarges parts of the recording, so the soft text and blocks of ${qualityLabel(p.videoQuality)} get bigger too. The edited copy can't be sharper than the recording it's made from. Good keeps zoomed text readable.`,
+      fix: { label: "Use Good", changes: { videoQuality: "good" } },
+      keep: `Keep ${qualityLabel(p.videoQuality)}`,
+    }),
+  },
+  {
+    id: "low-quality-big",
+    when: (p) => p.mode === "screen" && p.videoKbps === 0 && lowQuality(p.videoQuality) && big(p),
+    advice: (p) => ({
+      title: `${sizeName(p)} at ${qualityLabel(p.videoQuality)} looks no sharper than Full HD`,
+      body: `${qualityLabel(p.videoQuality)} spreads few bits over the ${sizeName(p)} picture, so it ends up soft while the file stays large. Full HD at the same quality looks about as sharp and is lighter for the PC.`,
+      fix: { label: "Record in Full HD", changes: { resolution: "1080" } },
+      keep: `Keep ${sizeName(p)}`,
     }),
   },
 ];

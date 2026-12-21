@@ -4,6 +4,24 @@ All notable changes to Rekko are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [0.27.0] - 2026-12-21
+
+Download `Rekko_0.27.0_x64_Setup.exe` (installer) or `Rekko_0.27.0_x64_portable.zip` (unzip and
+run `Rekko.exe`, no installation). Windows 10 1903+ or Windows 11 (64-bit) with WebView2.
+
+### Added
+- **More Quality levels** (Settings → Recording → Quality): **Lowest**, **Low**, **Good**,
+  **High**, **Very high** and **Maximum**. Each is a share of the bitrate Rekko picks for the
+  size and frame rate: 25 %, 40 %, 60 %, 100 %, 140 % and 200 % (Full HD at 30 fps: 2, 3.2, 4.8,
+  8, 11.2 and 16 Mbps). Small videos still get at least 500 kbps, and the top stays 80 Mbps. The
+  level now has its own row, with a line under it on what it gives. The edited copy is still made
+  at 1.5× the recording's bitrate.
+- Two warnings: Lowest with Smart zoom (or Low with a zoom of 2× and more), since the zoom
+  enlarges the soft text too, and Lowest or Low at 4K or 2K, which looks no sharper than Full HD.
+
+### Changed
+- Saved Good, High and Maximum choices stay as they were. High is still the default.
+
 ## [0.26.0] - 2026-12-21
 
 Download `Rekko_0.26.0_x64_Setup.exe` (installer) or `Rekko_0.26.0_x64_portable.zip` (unzip and
