@@ -5,6 +5,7 @@
 # rekko-ffmpeg.
 #
 #   tools/build-ffmpeg.sh <rust target triple> <output file>
+#   tools/build-ffmpeg.sh --sources <folder>   (only download the sources used)
 #
 # Linux: H.264 with x264 and HEVC with x265 (both GPL, so this FFmpeg is GPL),
 #        MP3 with LAME.
@@ -16,8 +17,11 @@
 # downloaded. FFMPEG_VERSION may pick another FFmpeg release.
 set -euo pipefail
 
+SCRIPT="$(realpath "$0")"
 TARGET="$1"
 OUT="$(realpath -m "$2")"
+SOURCES_ONLY=
+[ "$TARGET" = --sources ] && SOURCES_ONLY="$OUT"
 FFMPEG_VERSION="${FFMPEG_VERSION:-7.1.1}"
 X264_COMMIT=31e19f92f00c7003fa115047ce50978bc98c3a0d
 X265_VERSION=4.1
@@ -31,7 +35,9 @@ cd "$ROOT"
 
 # fetch <name> <url>: the archive from REKKO_SOURCES when it's there.
 fetch() {
-  if [ -n "${REKKO_SOURCES:-}" ] && [ -f "$REKKO_SOURCES/$1" ]; then
+  if [ -n "$SOURCES_ONLY" ]; then
+    return 0
+  elif [ -n "${REKKO_SOURCES:-}" ] && [ -f "$REKKO_SOURCES/$1" ]; then
     cp "$REKKO_SOURCES/$1" "$1"
   else
     curl -fsSL --retry 5 --retry-delay 5 "$2" -o "$1"
@@ -42,6 +48,20 @@ unpack() {
   mkdir -p "$2"
   tar xf "$1" -C "$2" --strip-components=1
 }
+
+# --sources: the exact archives every build uses (FFmpeg's licence asks that
+# its source goes with the program), then stop.
+if [ -n "$SOURCES_ONLY" ]; then
+  mkdir -p "$SOURCES_ONLY"
+  get() { curl -fsSL --retry 5 --retry-delay 5 "$2" -o "$SOURCES_ONLY/$1"; }
+  get "ffmpeg-$FFMPEG_VERSION.tar.xz" "https://ffmpeg.org/releases/ffmpeg-$FFMPEG_VERSION.tar.xz"
+  get "x264-$X264_COMMIT.tar.gz" "https://code.videolan.org/videolan/x264/-/archive/$X264_COMMIT/x264-$X264_COMMIT.tar.gz"
+  get "x265_$X265_VERSION.tar.gz" "https://bitbucket.org/multicoreware/x265_git/downloads/x265_$X265_VERSION.tar.gz"
+  get "lame-$LAME_VERSION.tar.gz" "https://downloads.sourceforge.net/project/lame/lame/$LAME_VERSION/lame-$LAME_VERSION.tar.gz"
+  cp "$SCRIPT" "$SOURCES_ONLY/build-ffmpeg.sh"
+  ls -l "$SOURCES_ONLY"
+  exit 0
+fi
 
 common=(
   --disable-everything --disable-autodetect --disable-doc --disable-debug --disable-network

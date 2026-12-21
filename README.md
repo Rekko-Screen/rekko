@@ -205,4 +205,4 @@ Merging a new version into `master` builds, tests and publishes every file autom
 keeps its MIT license. On Linux and macOS, Rekko ships `rekko-ffmpeg`, a separate program built
 from an unchanged [FFmpeg](https://ffmpeg.org/) release by [tools/build-ffmpeg.sh](tools/build-ffmpeg.sh),
 which names every source it uses: under the GPL on Linux (it includes x264 and x265) and the LGPL
-on macOS.
+on macOS. Each release has those sources, unchanged, in `Rekko_<version>_ffmpeg_sources.tar.gz`.

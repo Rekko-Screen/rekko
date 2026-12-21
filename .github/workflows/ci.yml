@@ -526,6 +526,14 @@ jobs:
           path: release
           merge-multiple: true
 
+      # rekko-ffmpeg (Linux, macOS) is built from FFmpeg, x264, x265 and LAME,
+      # whose licences ask that their source goes with it: the exact archives
+      # and the script that builds them.
+      - name: The sources of rekko-ffmpeg
+        run: |
+          tools/build-ffmpeg.sh --sources "rekko-ffmpeg-sources"
+          tar -czf "release/Rekko_${VERSION}_ffmpeg_sources.tar.gz" rekko-ffmpeg-sources
+
       - name: Publish
         run: |
           tag="v$VERSION"
