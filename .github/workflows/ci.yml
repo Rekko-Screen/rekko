@@ -164,15 +164,22 @@ jobs:
         shell: pwsh
         run: |
           $msi = (Get-ChildItem release/*.msi).FullName
-          $p = Start-Process msiexec -ArgumentList "/i", "`"$msi`"", "/qn", "/norestart", "/l*v", "`"$env:RUNNER_TEMP\msi.log`"" -Wait -PassThru
-          if ($p.ExitCode -ne 0) { Get-Content "$env:RUNNER_TEMP\msi.log" -Tail 60; throw "msiexec /i exited with $($p.ExitCode)." }
-          $exe = @("$env:ProgramFiles\Rekko", "${env:ProgramFiles(x86)}\Rekko") |
-            Where-Object { Test-Path $_ } |
-            ForEach-Object { Get-ChildItem $_ -Filter *.exe } | Select-Object -First 1
-          if (-not $exe) { throw "The MSI installed no Rekko in Program Files." }
+          $log = "$env:RUNNER_TEMP\msi.log"
+          $p = Start-Process msiexec.exe -ArgumentList "/i `"$msi`" /qn /norestart /l*v `"$log`"" -Wait -PassThru
+          Write-Host "msiexec /i exited with $($p.ExitCode)"
+          Select-String -Path $log -Pattern "Product:|INSTALLDIR|APPLICATIONFOLDER|Installation success|Installation failed|Return value 3" |
+            Select-Object -First 30 | ForEach-Object { $_.Line }
+          if ($p.ExitCode -ne 0) { Get-Content $log -Tail 60; throw "msiexec /i exited with $($p.ExitCode)." }
+          # Where Windows says the MSI put Rekko.
+          $entry = Get-ItemProperty "HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*", "HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*" -ErrorAction SilentlyContinue |
+            Where-Object { $_.DisplayName -like "Rekko*" -and $_.WindowsInstaller -eq 1 } | Select-Object -First 1
+          $entry | Format-List DisplayName, DisplayVersion, InstallLocation, Publisher
+          $dirs = @($entry.InstallLocation, "$env:ProgramFiles\Rekko", "${env:ProgramFiles(x86)}\Rekko") | Where-Object { $_ -and (Test-Path $_) }
+          $exe = $dirs | ForEach-Object { Get-ChildItem $_ -Recurse -Filter *.exe } | Where-Object Name -NotLike "uninstall*" | Select-Object -First 1
+          if (-not $exe) { Get-Content $log -Tail 80; throw "The MSI installed no Rekko that could be found." }
           $p = Start-Process -FilePath $exe.FullName -ArgumentList "--edit-selftest", "$env:RUNNER_TEMP\msi" -Wait -PassThru
           if ($p.ExitCode -ne 0) { throw "The installed Rekko failed its editing test ($($p.ExitCode))." }
-          $p = Start-Process msiexec -ArgumentList "/x", "`"$msi`"", "/qn", "/norestart" -Wait -PassThru
+          $p = Start-Process msiexec.exe -ArgumentList "/x `"$msi`" /qn /norestart" -Wait -PassThru
           if ($p.ExitCode -ne 0) { throw "msiexec /x exited with $($p.ExitCode)." }
           Write-Host "Installed in $($exe.DirectoryName), ran, uninstalled."
 
