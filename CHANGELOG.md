@@ -4,6 +4,20 @@ All notable changes to Rekko are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [0.26.1] - 2026-12-21
+
+Download `Rekko_0.26.1_x64_Setup.exe` (installer) or `Rekko_0.26.1_x64_portable.zip` (unzip and
+run `Rekko.exe`, no installation). Windows 10 1903+ or Windows 11 (64-bit) with WebView2.
+
+### Fixed
+- **Sharper text with the graphics card's encoder.** A graphics card's encoder (AMD, Intel,
+  Nvidia) needs more bits than the processor's for the same picture: at the same bitrate, text
+  came out grainy and colour bled past the letters. On the graphics card, Rekko now gives it
+  half as much bitrate again and the settings made for screens (High profile, its best quality,
+  more bits for busy moments), which cost the processor nothing. If the encoder refuses those
+  settings, the usual ones are used, still with the higher bitrate. The processor's encoder is
+  unchanged.
+
 ## [0.26.0] - 2026-12-21
 
 Download `Rekko_0.26.0_x64_Setup.exe` (installer) or `Rekko_0.26.0_x64_portable.zip` (unzip and
