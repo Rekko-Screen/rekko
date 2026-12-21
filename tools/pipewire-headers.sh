@@ -13,7 +13,10 @@
 # may hold pipewire.tar.bz2 already.
 set -euo pipefail
 
-OUT="$(realpath -m "$1")"
+# An absolute path, also for one that doesn't exist yet (macOS's realpath has no -m).
+abspath() { case "$1" in /*) printf '%s\n' "$1" ;; *) printf '%s\n' "$PWD/$1" ;; esac; }
+
+OUT="$(abspath "$1")"
 VERSION=1.0.5
 IFS=. read -r major minor micro <<< "$VERSION"
 

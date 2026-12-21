@@ -17,9 +17,12 @@
 # downloaded. FFMPEG_VERSION may pick another FFmpeg release.
 set -euo pipefail
 
-SCRIPT="$(realpath "$0")"
+# An absolute path, also for one that doesn't exist yet (macOS's realpath has no -m).
+abspath() { case "$1" in /*) printf '%s\n' "$1" ;; *) printf '%s\n' "$PWD/$1" ;; esac; }
+
+SCRIPT="$(abspath "$0")"
 TARGET="$1"
-OUT="$(realpath -m "$2")"
+OUT="$(abspath "$2")"
 SOURCES_ONLY=
 [ "$TARGET" = --sources ] && SOURCES_ONLY="$OUT"
 FFMPEG_VERSION="${FFMPEG_VERSION:-7.1.1}"
