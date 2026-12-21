@@ -126,6 +126,17 @@ jobs:
           $heard = @("welcome", "recording", "testing", "subtitle") | Where-Object { $said -match "(?i)$_" }
           if (@($heard).Count -lt 2) { throw "The speech model didn't hear the sentence." }
 
+      # Editing runs in a process of its own (--edit), so a crash there
+      # leaves Rekko open: the built Rekko records a short clip and makes
+      # its edited copy through that process.
+      - name: Editing process smoke test
+        shell: pwsh
+        run: |
+          $dir = "$env:RUNNER_TEMP\edit"
+          $p = Start-Process -FilePath src-tauri/target/release/rekko.exe -ArgumentList "--edit-selftest", $dir -Wait -PassThru -RedirectStandardOutput "$env:RUNNER_TEMP\edit.txt"
+          Get-Content "$env:RUNNER_TEMP\edit.txt"
+          if ($p.ExitCode -ne 0) { throw "--edit-selftest exited with $($p.ExitCode)" }
+
       - name: Package the installer and the portable zip
         id: exe
         shell: pwsh

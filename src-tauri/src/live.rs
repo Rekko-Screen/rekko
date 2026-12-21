@@ -281,6 +281,12 @@ impl Live {
         log.layout(0, layout);
     }
 
+    /// A copy of the log so far (kept on disk while recording, in case
+    /// Rekko closes before the end).
+    pub fn snapshot_log(&self) -> EventLog {
+        self.log.lock().clone()
+    }
+
     pub fn take_log(&self) -> EventLog {
         std::mem::take(&mut *self.log.lock())
     }

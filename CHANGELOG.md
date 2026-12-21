@@ -19,8 +19,30 @@ run `Rekko.exe`, no installation). Windows 10 1903+ or Windows 11 (64-bit) with 
 - Two warnings: Lowest with Smart zoom (or Low with a zoom of 2× and more), since the zoom
   enlarges the soft text too, and Lowest or Low at 4K or 2K, which looks no sharper than Full HD.
 
+- **Edited copies that failed can be made again.** Under the recording, **Try again** makes the
+  edited copy once more; an edited copy that wasn't made for another recording is listed with
+  **Try again** and **Dismiss**. When the copy fails with the graphics card's encoder, Rekko tries
+  again on the processor by itself, at once.
+- **Make the edited copy** from Recordings: a video with no "- Edited" copy next to it has a new
+  button that makes it with the settings of Settings → Tools → After recording.
+- **Nothing is lost when Rekko closes or crashes.**
+  - During a recording: its details (size, mouse, clicks…) are kept next to it every 10 seconds.
+    At the next start, Rekko saves what was recorded up to the crash as a normal MP4, says so,
+    and makes its edited copy as usual. Closing Rekko during a recording saves it as before, and
+    its edited copy is now made at the next start.
+  - During an editing: the edited copies Rekko was making, or still had to make, are made again
+    at the next start (on the processor). If Rekko closes during that one too, it is listed with
+    **Try again** instead, so a copy that keeps crashing can't stop Rekko from starting.
+
 ### Changed
 - Saved Good, High and Maximum choices stay as they were. High is still the default.
+- **Editing runs in a process of its own.** A crash while making an edited copy (often the
+  graphics card's encoder or driver) no longer closes Rekko: it says the editing closed
+  unexpectedly, and tries again on the processor.
+
+### Fixed
+- When an editing finished, "Video edited." and **Play the edited video** only showed after
+  opening Recordings and coming back. They show as soon as it is done.
 
 ## [0.26.0] - 2026-12-21
 

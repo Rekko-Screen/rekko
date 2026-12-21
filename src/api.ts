@@ -218,7 +218,19 @@ export type PostProgress = {
   /** Time left, once Rekko can tell. */
   secondsLeft: number | null;
 };
-export type PostDone = { path: string; result: Edited | null; error: string | null };
+/** An editing is over: `path` is the recording, `target` the video it was making. */
+export type PostDone = { path: string; target: string; result: Edited | null; error: string | null };
+/** An editing that failed, or that Rekko closed (or crashed) before it was done. */
+export type UnfinishedEdit = {
+  target: string;
+  request: { path: string; hardware: boolean };
+  state: "waiting" | "running" | "failed" | "interrupted";
+  /** Times it started. */
+  attempts: number;
+  error: string | null;
+};
+/** A recording saved at start after Rekko closed during it. */
+export type Recovered = { path: string; durationMs: number; sizeBytes: number; video: boolean; editable: boolean; saved: boolean };
 export type ModelStatus = { ready: boolean; downloading: boolean; supported: boolean };
 export type ModelProgress = { done: number; total: number };
 export type ModelDone = { ok: boolean; error: string | null };
@@ -443,6 +455,14 @@ export const api = {
     call<{ path: string; preview: string }>("studio_thumbnail", { path, atMs: Math.max(0, Math.round(atMs)), title, accent, save }),
   /** Starts making a new video from a recording (the recording stays). Progress: "post-progress", then "post-done" for `path`. Returns the new video's path. */
   studioMake: (path: string, effects: Effects, plan: StudioPlanArg) => call<string>("studio_make", { path, effects, plan }),
+  /** Editings that failed, or that Rekko closed before they were done. */
+  unfinishedEdits: () => call<UnfinishedEdit[]>("unfinished_edits"),
+  /** Starts an editing again (on the processor after a first try). Returns the recording it edits. */
+  retryEdit: (target: string) => call<string>("retry_edit", { target }),
+  /** Lets an unfinished editing go. */
+  forgetEdit: (target: string) => call<void>("forget_edit", { target }),
+  /** Saves what recordings cut short by Rekko closing or crashing hold, and lists them. */
+  recoverRecordings: () => call<Recovered[]>("recover_recordings"),
   /** A picture of the intro (or outro) as these settings make it: a PNG data URL, or null when it has nothing to show. */
   cardPreview: (effects: Effects, outro: boolean) => call<string | null>("card_preview", { effects, outro }),
 };

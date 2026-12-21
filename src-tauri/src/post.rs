@@ -9,7 +9,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::cards::{self, Look};
 use crate::compose::{self, Layout, Rgba};
@@ -76,8 +76,8 @@ pub struct StudioJob {
 }
 
 /// What the editing made.
-#[derive(Serialize, Clone, Debug, Default)]
-#[serde(rename_all = "camelCase")]
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[serde(rename_all = "camelCase", default)]
 pub struct Edited {
     pub path: String,
     /// The video itself was edited (not only a chapter list written).
@@ -99,8 +99,8 @@ pub struct Edited {
     pub warnings: Vec<String>,
 }
 
-#[derive(Serialize, Clone, Debug, Default)]
-#[serde(rename_all = "camelCase")]
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[serde(rename_all = "camelCase", default)]
 pub struct YouTube {
     pub title: String,
     pub description: String,
@@ -2091,6 +2091,23 @@ mod windows_tests {
         let after = mf_writer::duration_ms(&path).unwrap();
         let what = streams(&path, (config.width as usize, config.height as usize));
         assert!(before.abs_diff(18_000) < 200 && after.abs_diff(before) < 200, "{before} ms, then {after} ms ({what})");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_recording_cut_short_by_a_crash_is_saved() {
+        let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = temp_dir("crash");
+        let path = dir.join("Take.mp4");
+        record(&path, 8, |_| true);
+        // Rekko died while writing: the end of the file is missing.
+        let bytes = std::fs::read(&path).unwrap();
+        std::fs::write(&path, &bytes[..bytes.len() * 6 / 10]).unwrap();
+        crate::recorder::salvage(&path).unwrap();
+        let kept = mf_writer::duration_ms(&path).unwrap();
+        assert!(kept > 1000 && kept < 8200, "kept {kept} ms");
+        let n = frames(&path, W as usize, H as usize);
+        assert!(n > 30, "{n} frames");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

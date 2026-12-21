@@ -27,6 +27,7 @@ import {
   type FormatStatus,
   type ModelStatus,
   type PostDone,
+  type UnfinishedEdit,
   type PostProgress,
   type Latest,
   type Recording,
@@ -206,7 +207,7 @@ type LastItem = { kind: "take"; take: Finished } | { kind: "shot"; shot: Shot };
 /** The editing of one recording: running (a step and its percent), then done. */
 type EditState =
   | { label: string; percent: number; detail?: string; steps?: string[]; step?: number; stepPercent?: number; secondsLeft?: number | null }
-  | { done: true; result: Edited | null; error: string | null };
+  | { done: true; result: Edited | null; error: string | null; target?: string };
 
 /** The action of each shortcut setting. */
 const ACTION_OF = Object.fromEntries(Object.entries(SHORTCUT_OF).map(([a, k]) => [k, a])) as Record<ShortcutKey, ShortcutAction>;
@@ -3361,12 +3362,72 @@ export default function App() {
   const [shortcutErr, setShortcutErr] = createSignal<Partial<Record<ShortcutAction, string | null>>>({});
   /** The editing after each recording, by file: its progress, then what it made. */
   const [edits, setEdits] = createStore<Record<string, EditState>>({});
+  /** A new editing of `path` starts: its state replaces the old one (a store
+   *  update would keep the old one's `done`). */
+  function freshEdit(path: string, st: EditState) {
+    setEdits({ [path]: undefined } as unknown as Record<string, EditState>);
+    setEdits(path, st);
+  }
+  /** Editings that failed, or that Rekko closed before they were done (other than the last recording's, shown with it). */
+  const [unfinished, setUnfinished] = createSignal<UnfinishedEdit[]>([]);
+  const unfinishedShown = () => unfinished().filter((u) => u.request.path !== lastPathOrNull() && !(edits[u.request.path] && !("done" in edits[u.request.path])));
+  /** The message an editing stopped by the person ends with (no Try again for it). */
+  const STOPPED_TEXT = "Editing was stopped.";
+  /** Starts an editing again: after a first try it runs on the processor only. */
+  async function retryEditNow(target: string, path: string, quiet = false) {
+    freshEdit(path, { label: "Waiting to edit", percent: 0 });
+    setUnfinished((u) => u.filter((x) => x.target !== target));
+    try {
+      await api.retryEdit(target);
+    } catch (e) {
+      setEdits(path, { done: true, result: null, error: (e as Error).message, target });
+      if (!quiet) setError((e as Error).message);
+    }
+  }
+  async function dismissUnfinished(target: string) {
+    setUnfinished((u) => u.filter((x) => x.target !== target));
+    await api.forgetEdit(target).catch(() => undefined);
+  }
+  /** At start: recordings Rekko was writing when it closed or crashed are saved, and editings it didn't finish start again. */
+  async function pickUpUnfinished() {
+    const lines: string[] = [];
+    const nameOf = (p: string) => `“${fileName(p).replace(/\.(mp4|wmv|m4a|mp3|wav|flac|wma)$/i, "")}”`;
+    const screenPrefs = { ...prefs, mode: "screen" as const };
+    const recovered = await api.recoverRecordings().catch(() => []);
+    for (const r of recovered) {
+      const editing = r.video && r.editable && !!recordFinish(screenPrefs);
+      const time = r.durationMs ? formatTimecode(r.durationMs).main : null;
+      lines.push(
+        r.saved
+          ? `Rekko was closed during the recording ${nameOf(r.path)}, and it was saved.`
+          : `Rekko closed during the recording ${nameOf(r.path)}. ${time ? `The ${time} recorded before that were saved.` : "What was recorded was saved."}`,
+      );
+      if (editing) {
+        lines.push("Its edited copy is being made.");
+        void makeFinishedCopy(r.path, screenPrefs);
+      }
+    }
+    const list = await api.unfinishedEdits().catch(() => [] as UnfinishedEdit[]);
+    // Interrupted once: made again by itself (on the processor). Twice, or failed: the person decides.
+    const again = list.filter((u) => u.state === "interrupted" && u.attempts < 2);
+    for (const u of again) {
+      lines.push(`Rekko closed before the edited copy of ${nameOf(u.request.path)} was made, so it's being made again.`);
+      void retryEditNow(u.target, u.request.path, true);
+    }
+    setUnfinished(list.filter((u) => !again.includes(u)));
+    if (lines.length) setNotice(lines.join(" "));
+  }
   /** The editing whose steps are shown in a popup. */
   const [editOpen, setEditOpen] = createSignal<string | null>(null);
   /** The editing of the last recording, if any. */
   const lastEdit = () => {
     const l = last();
     return l?.kind === "take" ? (edits[l.take.path] ?? null) : null;
+  };
+  /** The last recording's editing, once it is over (with something to show). */
+  const lastDone = () => {
+    const st = lastEdit();
+    return st && "done" in st && (st.error || st.result) ? st : null;
   };
   const editingNow = (l: LastItem) => l.kind === "take" && !!edits[l.take.path] && !("done" in edits[l.take.path]);
   /** One line on what the editing changed. */
@@ -4057,7 +4118,7 @@ export default function App() {
       setEdits(path, { done: true, result: null, error: "The speech model isn't ready yet, so the video wasn't made. Open it in Rekko Editor once the model is downloaded." });
       return;
     }
-    setEdits(path, { label: "Waiting to edit", percent: 0 });
+    freshEdit(path, { label: "Waiting to edit", percent: 0 });
     try {
       await api.studioMake(path, effectsOf(prefs), studioPlan(prefs, [0, 0], null, new Set()));
     } catch (e) {
@@ -4067,14 +4128,27 @@ export default function App() {
 
   /** Settings → Tools → After recording: the smart zoom and the cursor highlight, made as soon as a recording stops. */
   async function finishRecording(path: string) {
-    const fx = recordFinish(prefs);
-    if (!fx) return;
-    setEdits(path, { label: "Waiting to edit", percent: 0 });
+    await makeFinishedCopy(path, prefs);
+  }
+
+  /** The edited copy of `path` with the After recording settings of `p` (false: none is on). */
+  async function makeFinishedCopy(path: string, p: Prefs): Promise<boolean> {
+    const fx = recordFinish(p);
+    if (!fx) return false;
+    freshEdit(path, { label: "Waiting to edit", percent: 0 });
     try {
-      await api.studioMake(path, fx, recordFinishPlan(prefs));
+      await api.studioMake(path, fx, recordFinishPlan(p));
     } catch (e) {
       setEdits(path, { done: true, result: null, error: (e as Error).message });
     }
+    return true;
+  }
+
+  /** Recordings: makes the edited copy of a recording that has none (or whose copy wasn't made). */
+  async function makeEditedCopy(path: string) {
+    const made = await makeFinishedCopy(path, { ...prefs, mode: "screen" });
+    if (!made) setError("Turn on Smart zoom, Cursor highlight or another option in Settings → Tools → After recording first.");
+    else flash("Making the edited copy. It shows here once it's done.");
   }
 
   /** Where Rekko Editor is on this PC (checked when Settings opens). */
@@ -4257,6 +4331,15 @@ export default function App() {
 
   const libraryPaths = createMemo(() => (library() ?? []).map((r) => r.path));
 
+  /** A video recording with no edited copy next to it, and none being made. */
+  function needsEditedCopy(r: Recording): boolean {
+    if (r.kind !== "video" || r.made || !/\.mp4$/i.test(r.path)) return false;
+    const st = edits[r.path];
+    if (st && !("done" in st)) return false;
+    const edited = r.path.replace(/\.mp4$/i, " - Edited.mp4").toLowerCase();
+    return !libraryPaths().some((p) => p.toLowerCase() === edited);
+  }
+
   async function refreshLibrary() {
     const dirs = libraryFolders(prefs);
     setLibrary(dirs.length ? await api.listRecordings(dirs).catch(() => []) : []);
@@ -4351,14 +4434,21 @@ export default function App() {
     );
     onCleanup(unlistenPost);
     const unlistenPostDone = await listen<PostDone>("post-done", (e) => {
-      const { path, result, error } = e.payload;
-      setEdits(path, { done: true, result, error });
+      const { path, target, result, error } = e.payload;
+      setEdits(path, { done: true, result, error, target });
+      // A failure of another recording than the last one: listed with Try again.
+      if (error && !error.startsWith(STOPPED_TEXT) && path !== lastPathOrNull()) {
+        void api.unfinishedEdits().then(setUnfinished).catch(() => undefined);
+      }
+      if (view() === "library") void refreshLibrary();
       const l = last();
       if (l?.kind === "take" && l.take.path === path && result?.edited && result.path === path) {
         setLast({ kind: "take", take: { ...l.take, size_bytes: result.sizeBytes, duration_ms: result.durationMs } });
       }
     });
     onCleanup(unlistenPostDone);
+    // What Rekko left unfinished when it last closed (or crashed).
+    void pickUpUnfinished();
     // The speech model download.
     const unlistenModel = await listen<{ done: number; total: number }>("model-progress", (e) =>
       setModel((m) => ({ ...m, downloading: true, done: e.payload.done, total: e.payload.total })),
@@ -4475,10 +4565,18 @@ export default function App() {
   };
 
   /** What an editing made, with its buttons (copy the title, play the Shorts…). */
-  const editResultView = (done: { result: Edited | null; error: string | null }) => (
+  const editResultView = (done: { result: Edited | null; error: string | null; target?: string }, path?: string | null) => (
                   <div class="edit-result" role="status">
                     <Show when={done.error}>
                       <small class="note bad">{done.error}</small>
+                      <Show when={path && done.target && !done.error!.startsWith(STOPPED_TEXT)}>
+                        <div class="row-actions">
+                          <button type="button" class="btn" onClick={() => void retryEditNow(done.target!, path!)}>
+                            <IconRefresh />
+                            Try again
+                          </button>
+                        </div>
+                      </Show>
                     </Show>
                     <Show when={done.result}>
                       {(r) => (
@@ -4964,7 +5062,7 @@ export default function App() {
           stepsPanel={stepsPanel}
           introPanel={introPanel}
           editResult={editResultView}
-          onStarted={(path) => setEdits(path, { label: "Waiting to edit", percent: 0 })}
+          onStarted={(path) => freshEdit(path, { label: "Waiting to edit", percent: 0 })}
           openEdit={(path) => setEditOpen(path)}
           stopEdit={(path) => void stopEditing(path)}
           onError={(m) => setError(m)}
@@ -5254,16 +5352,27 @@ export default function App() {
               </div>
             )}
           </For>
-          <Show when={!busy() && lastEdit()}>
-            {(ed) => {
-              const st = ed();
-              return "done" in st ? (
-                <Show when={st.error || st.result}>
-                  {editResultView(st)}
-                </Show>
-              ) : null;
-            }}
-          </Show>
+          {/* Edited copies that weren't made (they failed, or Rekko closed first). */}
+          <For each={unfinishedShown()}>
+            {(u) => (
+              <div class="edit-progress" role="status">
+                <div class="edit-line">
+                  <small class="note bad">
+                    <span class="edit-name">{fileName(u.request.path).replace(/\.(mp4|wmv)$/i, "")}: </span>
+                    {u.state === "failed" ? `The edited copy wasn't made. ${u.error ?? ""}` : "Rekko closed before the edited copy was made."}
+                  </small>
+                  <button type="button" class="text-btn" onClick={() => void retryEditNow(u.target, u.request.path)}>
+                    Try again
+                  </button>
+                  <button type="button" class="text-btn" onClick={() => void dismissUnfinished(u.target)}>
+                    Dismiss
+                  </button>
+                </div>
+              </div>
+            )}
+          </For>
+          {/* Shown as soon as the editing ends (the state changes in place, so this must follow it). */}
+          <Show when={!busy() && lastDone()}>{(st) => editResultView(st(), lastPathOrNull())}</Show>
 
           </div>
           </div>
@@ -5403,6 +5512,11 @@ export default function App() {
                           </span>
                         </button>
                         <Show when={!selecting()}>
+                          <Show when={needsEditedCopy(r)}>
+                            <button type="button" class="icon-btn" title="Make the edited copy (Settings → Tools → After recording)" onClick={() => void makeEditedCopy(r.path)}>
+                              <IconFilm />
+                            </button>
+                          </Show>
                           <button type="button" class="icon-btn" title={r.kind === "screenshot" ? "Open" : "Play"} onClick={() => api.openPath(r.path).catch((e) => setError(e.message))}>
                             <IconPlay />
                           </button>

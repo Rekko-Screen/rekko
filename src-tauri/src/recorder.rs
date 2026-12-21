@@ -1086,6 +1086,7 @@ impl Shared {
             next = self.plan.dir.join(format!("{stem} (part {n}-{k}).{ext}"));
             k += 1;
         }
+        crate::recovery::recording_part(&self.plan.base.to_string_lossy(), &next.to_string_lossy());
         self.parts.lock().push(next);
 
         if let Err(e) = self.open_writer(slot) {
@@ -1427,6 +1428,8 @@ pub struct Session {
     outline: Option<AreaOutline>,
     /// Watches the mouse and keyboard for the live effects.
     input: Option<Watcher>,
+    /// Keeps the recording's details on disk while it runs (see `keeper`).
+    keeper: Option<JoinHandle<()>>,
     shared: Arc<Shared>,
     done: bool,
 }
@@ -1496,16 +1499,63 @@ fn finish_with_watchdog(writer: Mp4Writer, path: &Path, end: Option<i64>) -> Res
     }
 }
 
+/// How often the details of a recording (size, mouse, clicks…) are written
+/// next to it while it runs.
+const KEEP_EVERY: Duration = Duration::from_secs(10);
+
+/// Writes the recording's details next to it every `KEEP_EVERY` until it
+/// stops: if Rekko crashes, the part recorded is saved at the next start
+/// and its edited copy can still follow the mouse and the clicks.
+fn keeper(shared: Arc<Shared>) {
+    let mut last = Instant::now();
+    let mut dropped = false;
+    while !shared.stopping.load(Ordering::SeqCst) {
+        std::thread::sleep(Duration::from_millis(250));
+        if last.elapsed() < KEEP_EVERY {
+            continue;
+        }
+        last = Instant::now();
+        if !shared.plan.video || shared.first_frame_at.lock().is_none() || shared.armed.load(Ordering::SeqCst) {
+            continue;
+        }
+        let Some(config) = *shared.config.lock() else { continue };
+        if shared.parts.lock().len() > 1 {
+            // Details only fit a recording in one file (as after a stop).
+            if !dropped {
+                let _ = std::fs::remove_file(crate::studio::sidecar_path(&shared.plan.base));
+                dropped = true;
+            }
+            continue;
+        }
+        let events = shared.live.snapshot_log();
+        let sc = crate::studio::details_of(&config, shared.elapsed().as_millis() as u64, shared.live.effects.keys_live(), events);
+        if let Err(e) = crate::studio::save(&shared.plan.base, &sc) {
+            log::warn!("couldn't keep the details while recording: {e}");
+        }
+    }
+}
+
 /// Rewrites a finished fragmented MP4 as a regular MP4 (no re-encoding),
 /// replacing the original only once the copy is complete.
 pub(crate) fn convert_to_regular(path: &Path) -> Result<(), String> {
+    convert(path, false)
+}
+
+/// Saves what a recording cut short by a crash holds: its fragments are
+/// copied into a regular MP4 up to the last one that was written whole.
+pub(crate) fn salvage(path: &Path) -> Result<(), String> {
+    convert(path, true)
+}
+
+fn convert(path: &Path, cut_short: bool) -> Result<(), String> {
     let tmp = converting_path(path);
     let _ = std::fs::remove_file(&tmp);
     let (tx, rx) = mpsc::channel();
     let (src, dst) = (path.to_path_buf(), tmp.clone());
     std::thread::spawn(move || {
         ensure_com();
-        let _ = tx.send(mf_writer::remux_to_mp4(&src, &dst));
+        let r = if cut_short { mf_writer::salvage_to_mp4(&src, &dst) } else { mf_writer::remux_to_mp4(&src, &dst) };
+        let _ = tx.send(r);
     });
     let mut last_size = 0;
     let mut last_change = Instant::now();
@@ -1527,7 +1577,8 @@ pub(crate) fn convert_to_regular(path: &Path) -> Result<(), String> {
     let result = result.and_then(|()| {
         // Sanity check: the copy must not have lost data.
         let (a, b) = (file_size(path), file_size(&tmp));
-        if b < a / 2 {
+        // (A recording cut short may lose its damaged end.)
+        if b < a / 2 && !(cut_short && b > 0) {
             return Err(format!("converted file too small ({b} of {a} bytes)"));
         }
         std::fs::remove_file(path).map_err(|e| e.to_string())?;
@@ -1683,7 +1734,16 @@ impl Session {
             encoder: encoder_label(hardware),
         };
         log::info!("effects: {effects:?}");
-        Ok((Self { control, audio, ticker: Some((stop, ticker)), outline, input, shared, done: false }, info))
+        crate::recovery::recording_started(&path.to_string_lossy(), video);
+        let keeper = std::thread::Builder::new()
+            .name("rekko-keeper".into())
+            .spawn({
+                let shared = shared.clone();
+                move || keeper(shared)
+            })
+            .map_err(|e| log::warn!("recording details not kept while recording: {e}"))
+            .ok();
+        Ok((Self { control, audio, ticker: Some((stop, ticker)), outline, input, keeper, shared, done: false }, info))
     }
 
     pub fn status(&self) -> Status {
@@ -1800,6 +1860,7 @@ impl Session {
         for p in parts {
             let _ = std::fs::remove_file(&p);
             let _ = std::fs::remove_file(converting_path(&p));
+            let _ = std::fs::remove_file(crate::studio::sidecar_path(&p));
         }
         log::info!("recording discarded");
     }
@@ -1810,6 +1871,16 @@ impl Session {
     }
 
     fn shutdown(&mut self) -> Result<Finished, StopError> {
+        let r = self.shutdown_inner();
+        if let Some(k) = self.keeper.take() {
+            let _ = k.join();
+        }
+        // Saved (or nothing to save): no longer a recording to rescue.
+        crate::recovery::recording_ended(&self.shared.plan.base.to_string_lossy());
+        r
+    }
+
+    fn shutdown_inner(&mut self) -> Result<Finished, StopError> {
         self.done = true;
         ensure_com();
         let shared = self.shared.clone();

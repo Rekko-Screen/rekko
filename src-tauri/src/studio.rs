@@ -58,6 +58,25 @@ pub fn transcript_key(language: &str, custom_words: &str) -> String {
     format!("v1|{}|{}", language.trim(), words.join(","))
 }
 
+/// The details of a recording made with `config`, `duration_ms` long.
+#[cfg(windows)]
+pub fn details_of(config: &crate::mf_writer::WriterConfig, duration_ms: u64, keys_live: bool, log: EventLog) -> Sidecar {
+    Sidecar {
+        version: SIDECAR_VERSION,
+        width: config.width,
+        height: config.height,
+        fps: config.fps,
+        bitrate: config.bitrate,
+        audio_kbps: config.audio_kbps,
+        audio: config.audio,
+        hardware: config.hardware,
+        duration_ms,
+        keys_live,
+        log,
+        transcript: None,
+    }
+}
+
 /// Where the details of `video` are kept.
 pub fn sidecar_path(video: &Path) -> PathBuf {
     let name = video.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();

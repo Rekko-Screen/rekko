@@ -712,6 +712,17 @@ pub fn duration_ms(path: &Path) -> Option<u64> {
 /// need (they show a frozen picture), so the finished file is converted to
 /// the classic layout every player understands.
 pub fn remux_to_mp4(src: &Path, dst: &Path) -> Result<(), String> {
+    remux(src, dst, false)
+}
+
+/// Like `remux_to_mp4`, for a recording cut short (Rekko crashed): copies
+/// everything that can be read and stops at the first damaged part, which
+/// is the end of what was written.
+pub fn salvage_to_mp4(src: &Path, dst: &Path) -> Result<(), String> {
+    remux(src, dst, true)
+}
+
+fn remux(src: &Path, dst: &Path, salvage: bool) -> Result<(), String> {
     mf_startup()?;
     let err = |what: &str, e: windows::core::Error| format!("{what}: {e}");
     unsafe {
@@ -749,16 +760,20 @@ pub fn remux_to_mp4(src: &Path, dst: &Path) -> Result<(), String> {
         while open > 0 {
             let (mut idx, mut flags, mut ts) = (0u32, 0u32, 0i64);
             let mut sample: Option<IMFSample> = None;
-            reader
-                .ReadSample(
-                    MF_SOURCE_READER_ANY_STREAM.0 as u32,
-                    0,
-                    Some(&mut idx),
-                    Some(&mut flags),
-                    Some(&mut ts),
-                    Some(&mut sample),
-                )
-                .map_err(|e| err("couldn't read the recording", e))?;
+            let read = reader.ReadSample(
+                MF_SOURCE_READER_ANY_STREAM.0 as u32,
+                0,
+                Some(&mut idx),
+                Some(&mut flags),
+                Some(&mut ts),
+                Some(&mut sample),
+            );
+            let broken = read.is_err() || flags & MF_SOURCE_READERF_ERROR.0 as u32 != 0;
+            if broken && salvage && samples > 0 {
+                log::info!("recording cut short: kept {samples} samples");
+                break;
+            }
+            read.map_err(|e| err("couldn't read the recording", e))?;
             if flags & MF_SOURCE_READERF_ERROR.0 as u32 != 0 {
                 return Err("the recording couldn't be read".into());
             }

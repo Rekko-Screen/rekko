@@ -99,6 +99,10 @@ mod zoom;
 mod mf_reader;
 #[cfg(windows)]
 mod post;
+#[cfg(windows)]
+mod edit_child;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod recovery;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod studio;
 #[cfg(windows)]
@@ -489,21 +493,7 @@ async fn stop_recording(app: AppHandle) -> Result<Finished, StopError> {
 fn keep_details(finished: &mut Finished) {
     finished.editing = false;
     let Some(edit) = finished.edit.take() else { return };
-    let c = edit.config;
-    let sc = studio::Sidecar {
-        version: studio::SIDECAR_VERSION,
-        width: c.width,
-        height: c.height,
-        fps: c.fps,
-        bitrate: c.bitrate,
-        audio_kbps: c.audio_kbps,
-        audio: c.audio,
-        hardware: c.hardware,
-        duration_ms: finished.duration_ms,
-        keys_live: edit.effects.keys_live(),
-        log: edit.log,
-        transcript: None,
-    };
+    let sc = studio::details_of(&edit.config, finished.duration_ms, edit.effects.keys_live(), edit.log);
     let path = std::path::Path::new(&finished.path);
     if let Err(e) = studio::save(path, &sc) {
         log::warn!("couldn't save the Studio details of {}: {e}", path.display());
@@ -533,34 +523,37 @@ pub(crate) fn busy_with(app: &AppHandle) -> Option<&'static str> {
     }
 }
 
-/// Queues an editing (Studio). Videos are made one at a time, in order,
-/// while new recordings can be made. False if it couldn't start.
+/// An editing waiting in the queue: what to make, and the video it makes.
 #[cfg(windows)]
-fn enqueue(app: &AppHandle, job: post::Job) -> bool {
+struct Queued {
+    request: recovery::EditRequest,
+    target: String,
+}
+
+/// Queues an editing (Studio). Videos are made one at a time, in order,
+/// while new recordings can be made. Each runs in a process of its own
+/// (see `edit_child`), so a crash there leaves Rekko open. False if it
+/// couldn't start.
+#[cfg(windows)]
+fn enqueue(app: &AppHandle, item: Queued) -> bool {
     use std::sync::mpsc::Sender;
-    static QUEUE: Mutex<Option<Sender<post::Job>>> = Mutex::new(None);
+    static QUEUE: Mutex<Option<Sender<Queued>>> = Mutex::new(None);
     use std::sync::atomic::Ordering;
     EDITS_PENDING.fetch_add(1, Ordering::SeqCst);
     let mut queue = QUEUE.lock();
-    let job = match queue.as_ref() {
-        Some(q) => match q.send(job) {
+    let item = match queue.as_ref() {
+        Some(q) => match q.send(item) {
             Ok(()) => return true,
             Err(e) => e.0, // the editing thread is gone: start another
         },
-        None => job,
+        None => item,
     };
-    let (tx, rx) = std::sync::mpsc::channel::<post::Job>();
+    let (tx, rx) = std::sync::mpsc::channel::<Queued>();
     let app = app.clone();
     let spawned = std::thread::Builder::new().name("rekko-edit".into()).spawn(move || {
-        // Editing is heavy: leave the window, the mouse and a new recording
-        // first in line for the processor.
-        #[cfg(windows)]
-        unsafe {
-            use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL};
-            let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
-        }
-        for job in rx {
-            let path = job.path.to_string_lossy().into_owned();
+        for item in rx {
+            let path = item.request.path.clone();
+            let target = item.target.clone();
             let skipped = {
                 let mut skip = EDIT_SKIP.lock();
                 let at = skip.iter().position(|p| *p == path);
@@ -574,36 +567,44 @@ fn enqueue(app: &AppHandle, job: post::Job) -> bool {
                     post::STOP_JOB.store(false, Ordering::SeqCst);
                     *running = Some(path.clone());
                 }
-                let mut last = (String::new(), String::new(), u32::MAX);
-                let mut left = TimeLeft::new();
-                let r = post::run(job, |p| {
-                    if last.0 != p.label || last.1 != p.detail || last.2 != p.percent {
-                        last = (p.label.to_string(), p.detail.to_string(), p.percent);
-                        let _ = app.emit(
-                            "post-progress",
-                            PostProgress {
-                                path: &path,
-                                label: p.label,
-                                percent: p.percent,
-                                detail: p.detail,
-                                steps: p.steps,
-                                step: p.step,
-                                step_percent: p.step_percent,
-                                seconds_left: left.at(p.percent),
-                            },
-                        );
+                let mut request = item.request.clone();
+                recovery::edit_started(&target, &request);
+                let mut r = edit_once(&app, &path, &target, &request);
+                // The graphics card's encoder is what fails most: one more
+                // try on the processor, at once.
+                let stopped = post::STOP_JOB.load(Ordering::SeqCst) || post::CANCEL.load(Ordering::SeqCst);
+                if let Err(e) = &r {
+                    if e != post::CANCELLED && request.hardware && !stopped {
+                        log::warn!("editing {path} failed with the graphics card ({e}); trying again on the processor");
+                        request.hardware = false;
+                        recovery::edit_started(&target, &request);
+                        let _ = app.emit("post-progress", PostProgress::starting(&path, "Trying again on the processor"));
+                        r = edit_once(&app, &path, &target, &request);
                     }
-                });
+                }
                 *EDIT_RUNNING.lock() = None;
                 r
             };
+            match &result {
+                Ok(_) => recovery::edit_over(&target),
+                // Rekko closing stops it too: then it is left to finish at the next start.
+                Err(e) if e == post::CANCELLED => {
+                    if !post::CANCEL.load(Ordering::SeqCst) {
+                        recovery::edit_over(&target);
+                    }
+                }
+                Err(e) => recovery::edit_failed(&target, e),
+            }
             EDITS_PENDING.fetch_sub(1, Ordering::SeqCst);
-            let _ = app.emit("post-done", PostDone { path: &path, result: result.as_ref().ok(), error: result.as_ref().err() });
+            let _ = app.emit(
+                "post-done",
+                PostDone { path: &path, target: &target, result: result.as_ref().ok(), error: result.as_ref().err() },
+            );
         }
     });
     match spawned {
         Ok(_) => {
-            let _ = tx.send(job);
+            let _ = tx.send(item);
             *queue = Some(tx);
             true
         }
@@ -611,6 +612,38 @@ fn enqueue(app: &AppHandle, job: post::Job) -> bool {
             log::warn!("couldn't start the editing: {e}");
             EDITS_PENDING.fetch_sub(1, Ordering::SeqCst);
             false
+        }
+    }
+}
+
+/// Runs one editing in its own process (here if that can't start),
+/// sending its progress to the window.
+#[cfg(windows)]
+fn edit_once(app: &AppHandle, path: &str, target: &str, request: &recovery::EditRequest) -> Result<post::Edited, String> {
+    use std::sync::atomic::Ordering;
+    let mut last = (String::new(), String::new(), u32::MAX);
+    let mut left = TimeLeft::new();
+    let mut report = |label: &str, detail: &str, steps: &[String], step: usize, step_percent: u32, percent: u32| {
+        if last.0 != label || last.1 != detail || last.2 != percent {
+            last = (label.to_string(), detail.to_string(), percent);
+            let _ = app.emit(
+                "post-progress",
+                PostProgress { path, label, percent, detail, steps, step, step_percent, seconds_left: left.at(percent) },
+            );
+        }
+    };
+    let stop = || post::STOP_JOB.load(Ordering::SeqCst) || post::CANCEL.load(Ordering::SeqCst);
+    let outcome = edit_child::run(request, Some(std::path::Path::new(target)), &stop, |s| {
+        report(&s.label, &s.detail, &s.steps, s.step, s.step_percent, s.percent)
+    });
+    match outcome {
+        edit_child::Outcome::Done(edited) => Ok(edited),
+        edit_child::Outcome::Failed(e) | edit_child::Outcome::Crashed(e) => Err(e),
+        edit_child::Outcome::Stopped => Err(post::CANCELLED.to_string()),
+        edit_child::Outcome::NotStarted(why) => {
+            log::warn!("the editing process didn't start ({why}); editing inside Rekko");
+            let job = edit_child::job_of(request)?;
+            post::run(job, |p| report(p.label, p.detail, p.steps, p.step, p.step_percent, p.percent))
         }
     }
 }
@@ -628,6 +661,14 @@ struct PostProgress<'a> {
     step_percent: u32,
     /// Time left, once there is enough progress to tell.
     seconds_left: Option<u64>,
+}
+
+#[cfg(windows)]
+impl<'a> PostProgress<'a> {
+    /// A step at its very start (nothing done yet).
+    fn starting(path: &'a str, label: &'a str) -> Self {
+        PostProgress { path, label, percent: 0, detail: "", steps: &[], step: 0, step_percent: 0, seconds_left: None }
+    }
 }
 
 /// Time left in an editing, from how fast it has gone so far, smoothed so
@@ -668,6 +709,8 @@ impl TimeLeft {
 #[derive(Serialize, Clone)]
 struct PostDone<'a> {
     path: &'a str,
+    /// The video it was making.
+    target: &'a str,
     result: Option<&'a post::Edited>,
     error: Option<&'a String>,
 }
@@ -790,19 +833,141 @@ async fn studio_thumbnail(
 /// Returns where the new video will be.
 #[cfg(windows)]
 #[tauri::command]
-async fn studio_make(app: AppHandle, path: String, effects: effects::Effects, plan: studio::Plan) -> Result<String, String> {
+async fn studio_make(app: AppHandle, path: String, effects: serde_json::Value, plan: serde_json::Value) -> Result<String, String> {
     let data_dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
-    let p = path.clone();
-    let job = tauri::async_runtime::spawn_blocking(move || {
-        studio_run::make_job(std::path::Path::new(&p), effects, &plan, data_dir)
-    })
-    .await
-    .map_err(|e| e.to_string())??;
+    let request = recovery::EditRequest { path, effects, plan, data_dir, hardware: true };
+    let r = request.clone();
+    // Checked here, so a recording that can't be edited says so at once.
+    let job = tauri::async_runtime::spawn_blocking(move || edit_child::job_of(&r)).await.map_err(|e| e.to_string())??;
     let target = job.studio.as_ref().map(|s| s.target.to_string_lossy().into_owned()).unwrap_or_default();
-    if !enqueue(&app, job) {
+    drop(job);
+    recovery::edit_asked(&target, request.clone());
+    if !enqueue(&app, Queued { request, target: target.clone() }) {
+        recovery::edit_failed(&target, "The editing couldn't start.");
         return Err("The editing couldn't start.".into());
     }
     Ok(target)
+}
+
+/// Editings that failed, or that Rekko closed before they were done.
+#[cfg(windows)]
+#[tauri::command]
+fn unfinished_edits() -> Vec<recovery::Edit> {
+    recovery::unfinished_edits()
+}
+
+/// Starts an editing again (Try again, or one Rekko closed on). After a
+/// first try it uses the processor only, which is what works when the
+/// graphics card's encoder crashed. Returns the recording it edits.
+#[cfg(windows)]
+#[tauri::command]
+fn retry_edit(app: AppHandle, target: String) -> Result<String, String> {
+    let edit = recovery::edit(&target).ok_or("That editing isn't listed any more.")?;
+    if !std::path::Path::new(&edit.request.path).is_file() {
+        recovery::edit_over(&target);
+        return Err("The recording isn't there any more.".into());
+    }
+    let mut request = edit.request.clone();
+    if edit.attempts > 0 {
+        request.hardware = false;
+    }
+    recovery::edit_again(&target, request.clone());
+    let path = request.path.clone();
+    if !enqueue(&app, Queued { request, target: target.clone() }) {
+        recovery::edit_failed(&target, "The editing couldn't start.");
+        return Err("The editing couldn't start.".into());
+    }
+    Ok(path)
+}
+
+/// Takes an editing off the list of unfinished ones (the person let it go).
+#[cfg(windows)]
+#[tauri::command]
+fn forget_edit(target: String) {
+    recovery::edit_over(&target);
+}
+
+/// A recording saved at start after Rekko closed during it.
+#[cfg(windows)]
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Recovered {
+    path: String,
+    duration_ms: u64,
+    size_bytes: u64,
+    video: bool,
+    /// Its details are kept, so its edited copy can be made.
+    editable: bool,
+    /// Rekko closed normally and saved it on the way out (not a crash).
+    saved: bool,
+}
+
+/// Recordings that a Rekko which closed or crashed was writing: what was
+/// recorded is made into a regular file (no re-encoding) and listed.
+#[cfg(windows)]
+#[tauri::command]
+async fn recover_recordings() -> Vec<Recovered> {
+    tauri::async_runtime::spawn_blocking(|| {
+        recorder::ensure_com();
+        let mut out = Vec::new();
+        recovery::take_left_over(|left| {
+            for r in left {
+                let mut kept: Vec<std::path::PathBuf> = Vec::new();
+                for part in &r.parts {
+                    let p = std::path::Path::new(part);
+                    let size = std::fs::metadata(p).map(|m| m.len()).unwrap_or(0);
+                    if !p.is_file() {
+                        continue;
+                    }
+                    if !r.saved {
+                        if size < 16 * 1024 {
+                            // Nothing usable was written.
+                            let _ = std::fs::remove_file(p);
+                            let _ = std::fs::remove_file(studio::sidecar_path(p));
+                            continue;
+                        }
+                        let ext = p.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+                        if ext == "mp4" || ext == "m4a" {
+                            if let Err(e) = recorder::salvage(p) {
+                                log::warn!("couldn't save {} as a regular file: {e}; kept as it was", p.display());
+                            }
+                        }
+                    }
+                    kept.push(p.to_path_buf());
+                }
+                let one = kept.len() == 1;
+                for (i, p) in kept.iter().enumerate() {
+                    let duration_ms = mf_writer::duration_ms(p).unwrap_or(0);
+                    // The details kept while recording fit a recording in one file.
+                    let editable = r.video && one && match studio::load(p) {
+                        Some(mut sc) => {
+                            if !r.saved && duration_ms > 0 {
+                                sc.duration_ms = duration_ms;
+                                let _ = studio::save(p, &sc);
+                            }
+                            true
+                        }
+                        None => false,
+                    };
+                    if !one && i == 0 {
+                        let _ = std::fs::remove_file(studio::sidecar_path(p));
+                    }
+                    log::info!("recording kept after Rekko closed: {} ({duration_ms} ms)", p.display());
+                    out.push(Recovered {
+                        path: p.to_string_lossy().into_owned(),
+                        duration_ms,
+                        size_bytes: std::fs::metadata(p).map(|m| m.len()).unwrap_or(0),
+                        video: r.video,
+                        editable,
+                        saved: r.saved,
+                    });
+                }
+            }
+        });
+        out
+    })
+    .await
+    .unwrap_or_default()
 }
 
 /// What happens behind the person in the camera: nothing, blur, or removed
@@ -892,6 +1057,13 @@ fn cancel_model_download() {
 /// (see `speech`). Its exit code, or None for a normal start.
 pub fn child_process() -> Option<i32> {
     let args: Vec<String> = std::env::args().collect();
+    // Editing in a process of its own (see `edit_child`), and its CI test.
+    #[cfg(windows)]
+    match args.get(1).map(String::as_str) {
+        Some("--edit") => return Some(edit_child::run_child(&args[2..])),
+        Some("--edit-selftest") => return Some(edit_child::self_test(&args[2..])),
+        _ => {}
+    }
     if args.get(1).map(String::as_str) != Some("--transcribe") {
         return None;
     }
@@ -1165,6 +1337,8 @@ pub fn run() {
         )
         .manage(AppState::default())
         .setup(move |app| {
+            // Editings left waiting or running by a Rekko that closed.
+            recovery::startup();
             fit_main_window(app.handle());
             // Remove what a finished update left behind.
             std::thread::spawn(update::clean_old);
@@ -1203,6 +1377,10 @@ pub fn run() {
         studio_allow_play,
         studio_thumbnail,
         studio_make,
+        unfinished_edits,
+        retry_edit,
+        forget_edit,
+        recover_recordings,
         set_camera_background,
         camera_bubble::set_camera_bubble,
         take_screenshot,
@@ -1276,7 +1454,13 @@ pub fn run() {
                 // Finalise any in-progress recording so the MP4 stays playable.
                 #[cfg(windows)]
                 if let Some(session) = _app.state::<AppState>().session.lock().take() {
-                    let _ = session.stop();
+                    if let Ok(mut finished) = session.stop() {
+                        // Kept with its details, and shown (and edited) at the next start.
+                        let video = finished.edit.is_some();
+                        let parts = finished.parts.clone();
+                        keep_details(&mut finished);
+                        recovery::recording_saved_on_exit(&finished.path, parts, video);
+                    }
                 }
                 #[cfg(windows)]
                 camera_bubble::shutdown();
