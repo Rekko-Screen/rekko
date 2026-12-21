@@ -88,3 +88,27 @@ test("encoder settings that don't fit", () => {
   assert.deepEqual(adviceFor(base(), base({ gpuConvert: true })).map((x) => x.id), ["gpu-convert-scaled"]);
   assert.deepEqual(adviceFor(base({ resolution: "original" }), base({ resolution: "original", gpuConvert: true })), []);
 });
+
+test("a steady voice without noise removal", () => {
+  const a = adviceFor(base({ mic: true }), base({ mic: true, steadyVoice: true }));
+  assert.deepEqual(a.map((x) => x.id), ["steady-voice-raises-noise"]);
+  assert.deepEqual(a[0].fix.changes, { noiseRemoval: true });
+  // With noise removal on, or the microphone off: nothing to say.
+  assert.deepEqual(adviceFor(base({ mic: true, noiseRemoval: true }), base({ mic: true, noiseRemoval: true, steadyVoice: true })), []);
+  assert.deepEqual(adviceFor(base({ mic: false }), base({ mic: false, steadyVoice: true })), []);
+  // Strong: one warning, not two.
+  const strong = adviceFor(base({ mic: true, steadyVoice: true }), base({ mic: true, steadyVoice: true, steadyStrength: "strong" }));
+  assert.deepEqual(strong.map((x) => x.id), ["strong-steady-breaths"]);
+});
+
+test("the voice cleaned twice", () => {
+  const a = adviceFor(base({ mic: true, cleanVoice: true }), base({ mic: true, cleanVoice: true, noiseRemoval: true }));
+  assert.deepEqual(a.map((x) => x.id), ["voice-cleaned-twice"]);
+  assert.deepEqual(a[0].fix.changes, { cleanVoice: false });
+});
+
+test("strong noise removal", () => {
+  const a = adviceFor(base({ mic: true, noiseRemoval: true }), base({ mic: true, noiseRemoval: true, noiseStrength: "strong" }));
+  assert.deepEqual(a.map((x) => x.id), ["strong-noise-music"]);
+  assert.deepEqual(a[0].fix.changes, { noiseStrength: "medium" });
+});

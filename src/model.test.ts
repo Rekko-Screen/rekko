@@ -46,6 +46,9 @@ import {
   recordFinishPlan,
   zoomAtAngle,
   zoomFill,
+  micTestSummary,
+  micTestVoice,
+  voiceOptions,
 } from "./model.ts";
 import type { AreaSel, Sources } from "./api.ts";
 import { readFileSync } from "node:fs";
@@ -804,4 +807,36 @@ test("the zoom circle: empty at the lowest zoom, full at the highest, dragged cl
   assert.equal(zoomAtAngle(-10, 0, 2), 2.5, "left is three quarters");
   assert.equal(zoomAtAngle(1, -10, 3), 3, "past the top from full stays full");
   assert.equal(zoomAtAngle(-1, -10, 1.25), 1.25, "back past the top from empty stays empty");
+});
+
+test("voice clean-up while recording: off by default, only with the microphone", () => {
+  const screen = { kind: "monitor" as const, id: "m" };
+  assert.deepEqual(recordOptions(prefs({ mic: true }), screen, 1).audio.voice, { noise: "off", level: "off" });
+  const on = prefs({ mic: true, noiseRemoval: true, noiseStrength: "strong", steadyVoice: true, steadyStrength: "gentle" });
+  assert.deepEqual(recordOptions(on, screen, 1).audio.voice, { noise: "strong", level: "gentle" });
+  assert.deepEqual(recordOptions({ ...on, mode: "audio" }, null, 1).audio.voice, { noise: "strong", level: "gentle" });
+  assert.deepEqual(voiceOptions({ ...on, mic: false }), { noise: "off", level: "off" });
+  // The old clean-up is never sent.
+  assert.equal(recordOptions(on, screen, 1).audio.enhance, false);
+});
+
+test("voice settings are kept and checked", () => {
+  const p = normalizePrefs({ noiseRemoval: true, noiseStrength: "light", steadyVoice: true, steadyStrength: "strong" });
+  assert.equal(p.noiseRemoval, true);
+  assert.equal(p.noiseStrength, "light");
+  assert.equal(p.steadyStrength, "strong");
+  const bad = normalizePrefs({ noiseRemoval: "yes", noiseStrength: "max", steadyStrength: 3 });
+  assert.equal(bad.noiseRemoval, false);
+  assert.equal(bad.noiseStrength, "medium");
+  assert.equal(bad.steadyStrength, "normal");
+});
+
+test("the microphone test uses the settings, or the suggested ones when both are off", () => {
+  assert.deepEqual(micTestVoice(prefs()), { voice: { noise: "medium", level: "normal" }, suggested: true });
+  assert.deepEqual(micTestVoice(prefs({ noiseRemoval: true, noiseStrength: "light" })), { voice: { noise: "light", level: "off" }, suggested: false });
+  // Works with the microphone switch off too.
+  assert.deepEqual(micTestVoice(prefs({ mic: false, steadyVoice: true })).voice, { noise: "off", level: "normal" });
+  const t = { before: "", after: "", room_before: -52.4, room_after: -78.1, voice_before: -26, voice_after: -20.2 };
+  assert.equal(micTestSummary(t, false), "Room noise -52 dB → -78 dB (26 dB quieter). Voice -26 dB → -20 dB.");
+  assert.match(micTestSummary({ ...t, room_after: -53 }, true), /about the same\. .* Turn on the options above/);
 });

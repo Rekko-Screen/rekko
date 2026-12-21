@@ -34,6 +34,7 @@ use parking_lot::Mutex;
 use serde::Serialize;
 
 use crate::dsp::{self, DcBlocker, DriftControl, Limiter, MicEnhancer, Quantizer, Resampler, LIMITER_DELAY};
+use crate::voice::{self, VoiceChain, VoiceSettings};
 use crate::recorder::{ensure_com, Shared};
 
 pub const OUT_RATE: u32 = dsp::RATE;
@@ -64,9 +65,13 @@ const REOPEN_AFTER: Duration = Duration::from_secs(6);
 pub struct AudioSel {
     pub mic: bool,
     pub system: bool,
-    /// Microphone clean-up: rumble filter, noise reduction, level control.
+    /// Microphone clean-up: rumble filter, noise reduction, level control
+    /// (before 0.21; the UI no longer sends it).
     #[serde(default)]
     pub enhance: bool,
+    /// Background noise removal and steady voice level (0.26).
+    #[serde(default)]
+    pub voice: VoiceSettings,
 }
 
 impl AudioSel {
@@ -254,6 +259,91 @@ pub fn set_preview(mic: bool, system: bool) {
 
 static PREVIEW: Mutex<Option<Preview>> = Mutex::new(None);
 
+// ---------------------------------------------------------------------------
+// Microphone test (Settings → Audio)
+// ---------------------------------------------------------------------------
+
+/// What the preview hears from the microphone, kept for the test.
+struct MicTap {
+    secs: f32,
+    rate: u32,
+    want: usize,
+    samples: Vec<f32>,
+}
+
+static MIC_TAP: Mutex<Option<MicTap>> = Mutex::new(None);
+/// Never used: system sound has no test (keeps the preview loop simple).
+static MIC_NO_TAP: Mutex<Option<MicTap>> = Mutex::new(None);
+
+/// The test's two recordings and what they measured.
+#[derive(Serialize, Clone)]
+pub struct MicTest {
+    pub before: String,
+    pub after: String,
+    /// Room noise and voice (dBFS) before and after the clean-up.
+    pub room_before: f32,
+    pub room_after: f32,
+    pub voice_before: f32,
+    pub voice_after: f32,
+}
+
+/// Records `secs` of the microphone as the meter hears it (the microphone
+/// switch must be on), then saves it as it is and cleaned up with `voice`,
+/// as two WAV files in `dir`.
+pub fn mic_test(secs: f32, voice: VoiceSettings, dir: &std::path::Path) -> Result<MicTest, String> {
+    if recording_count(Kind::Mic).load(Ordering::SeqCst) > 0 {
+        return Err("Stop the recording first.".into());
+    }
+    if !PREVIEW.lock().as_ref().is_some_and(|p| p.ctl.wants(Kind::Mic)) {
+        return Err("Turn on the microphone first.".into());
+    }
+    let secs = secs.clamp(2.0, 15.0);
+    *MIC_TAP.lock() = Some(MicTap { secs, rate: 0, want: usize::MAX, samples: Vec::new() });
+    let started = Instant::now();
+    let taken = loop {
+        thread::sleep(Duration::from_millis(50));
+        let done = MIC_TAP.lock().as_ref().is_some_and(|t| t.rate > 0 && t.samples.len() >= t.want);
+        if done || started.elapsed() > Duration::from_secs_f32(secs + 4.0) {
+            break MIC_TAP.lock().take();
+        }
+    };
+    let tap = taken.filter(|t| t.rate > 0 && t.samples.len() >= t.want / 2).ok_or("No sound came from the microphone.")?;
+
+    let mut raw = Vec::with_capacity((secs * OUT_RATE as f32) as usize + 1024);
+    Resampler::new(tap.rate, OUT_RATE, 1).process(&tap.samples, 0.0, &mut raw);
+    let mut dc = DcBlocker::new(OUT_RATE);
+    raw.iter_mut().for_each(|v| *v = dc.tick(*v));
+    let mut clean = voice::clean_copy(&raw, voice);
+    voice::safe_peak(&mut clean);
+    let (room_before, voice_before) = voice::room_and_voice_db(&raw);
+    let (room_after, voice_after) = voice::room_and_voice_db(&clean);
+
+    std::fs::create_dir_all(dir).map_err(|e| format!("Can't save the test: {e}"))?;
+    // Older tests go; a new name each time so the player doesn't replay the old one.
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for e in entries.flatten() {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
+    let stamp = chrono::Local::now().format("%H%M%S%3f");
+    let before = dir.join(format!("before-{stamp}.wav"));
+    let after = dir.join(format!("after-{stamp}.wav"));
+    std::fs::write(&before, voice::wav_bytes(&raw)).map_err(|e| format!("Can't save the test: {e}"))?;
+    std::fs::write(&after, voice::wav_bytes(&clean)).map_err(|e| format!("Can't save the test: {e}"))?;
+    log::info!(
+        "microphone test ({}): room {room_before:.0} -> {room_after:.0} dBFS, voice {voice_before:.0} -> {voice_after:.0} dBFS",
+        voice.describe()
+    );
+    Ok(MicTest {
+        before: before.to_string_lossy().into_owned(),
+        after: after.to_string_lossy().into_owned(),
+        room_before,
+        room_after,
+        voice_before,
+        voice_after,
+    })
+}
+
 struct PreviewCtl {
     mic: AtomicBool,
     system: AtomicBool,
@@ -431,10 +521,24 @@ fn preview_thread(ctl: Arc<PreviewCtl>) {
             let level = match slot.as_mut().filter(|_| !held) {
                 Some(dev) => {
                     let mut peak = 0f32;
+                    let mut tap = if kind == Kind::Mic { MIC_TAP.lock() } else { MIC_NO_TAP.lock() };
                     while let Ok(c) = dev.rx.try_recv() {
                         dev.note(&c.data);
                         peak = peak.max(dsp::peak(&c.data));
+                        // The test starts with the first real sound, not the
+                        // silence of a microphone that is still starting.
+                        let heard = c.data.iter().any(|v| v.abs() > 1e-7);
+                        if let Some(t) = tap.as_mut().filter(|t| t.samples.len() < t.want && (heard || !t.samples.is_empty())) {
+                            if t.rate != dev.rate {
+                                // First packet, or another microphone: start over.
+                                t.rate = dev.rate;
+                                t.samples.clear();
+                                t.want = (t.secs * dev.rate as f32) as usize;
+                            }
+                            t.samples.extend_from_slice(&c.data);
+                        }
                     }
+                    drop(tap);
                     dev.level = dsp::meter(dev.level, peak);
                     dev.level
                 }
@@ -734,6 +838,8 @@ struct Source {
     drift: DriftControl,
     dc: DcBlocker,
     enhancer: Option<MicEnhancer>,
+    voice: Option<VoiceChain>,
+    cleaned: Vec<f32>,
     /// Resampler output (the source's channels, 48 kHz).
     scratch: Vec<f32>,
     /// Interleaved stereo samples at 48 kHz waiting to be mixed.
@@ -749,7 +855,7 @@ struct Source {
 }
 
 impl Source {
-    fn new(kind: Kind, dev: OpenDevice, enhance: bool) -> Self {
+    fn new(kind: Kind, dev: OpenDevice, enhance: bool, voice: VoiceSettings) -> Self {
         let rate = dev.rate;
         Self {
             kind,
@@ -758,7 +864,9 @@ impl Source {
             resampler: Resampler::new(rate, OUT_RATE, kind.channels()),
             drift: DriftControl::new(),
             dc: DcBlocker::new(OUT_RATE),
-            enhancer: (kind == Kind::Mic && enhance).then(MicEnhancer::new),
+            enhancer: (kind == Kind::Mic && enhance && !voice.any()).then(MicEnhancer::new),
+            voice: (kind == Kind::Mic && voice.any()).then(|| VoiceChain::new(voice)),
+            cleaned: Vec::with_capacity(OUT_RATE as usize),
             scratch: Vec::with_capacity(OUT_RATE as usize),
             fifo: VecDeque::with_capacity(OUT_RATE as usize),
             newest: None,
@@ -787,7 +895,10 @@ impl Source {
             if let Some(newest) = self.newest {
                 let ahead = secs_between(newest, captured);
                 if ahead > frame_secs + GAP_SECS {
-                    let held = self.resampler.backlog() / self.rate as f64;
+                    let held = self.resampler.backlog() / self.rate as f64 + self.voice_lag();
+                    if let Some(v) = self.voice.as_mut() {
+                        v.reset();
+                    }
                     let fill = ((ahead + held).min(1.0) * OUT_RATE as f64 - 1.0).round().max(0.0) as usize;
                     self.fifo.extend(std::iter::repeat_n(0.0, fill * 2));
                     self.resampler.reset();
@@ -798,11 +909,17 @@ impl Source {
             self.resampler.process(&data, self.drift.adjust(), &mut self.scratch);
             match self.kind {
                 Kind::Mic => {
-                    match self.enhancer.as_mut() {
-                        Some(e) => e.process(&mut self.scratch),
-                        None => {
-                            for v in self.scratch.iter_mut() {
-                                *v = self.dc.tick(*v);
+                    if let Some(chain) = self.voice.as_mut() {
+                        self.cleaned.clear();
+                        chain.process(&self.scratch, &mut self.cleaned);
+                        std::mem::swap(&mut self.scratch, &mut self.cleaned);
+                    } else {
+                        match self.enhancer.as_mut() {
+                            Some(e) => e.process(&mut self.scratch),
+                            None => {
+                                for v in self.scratch.iter_mut() {
+                                    *v = self.dc.tick(*v);
+                                }
                             }
                         }
                     }
@@ -823,6 +940,11 @@ impl Source {
         self.fifo.len() / 2
     }
 
+    /// Seconds the voice clean-up holds back.
+    fn voice_lag(&self) -> f64 {
+        self.voice.as_ref().map_or(0.0, |v| v.latency() as f64 / OUT_RATE as f64)
+    }
+
     /// Nothing is being written: keep at most `keep` recent frames, and place
     /// the source on the timeline again when writing resumes.
     fn idle(&mut self, keep: usize) {
@@ -837,7 +959,7 @@ impl Source {
     fn timeline_error(&self, head_due: Instant) -> Option<f64> {
         let newest = self.newest?;
         // Newest frame already in the queue (the filter holds some back).
-        let tail = secs_between(head_due, newest) - self.resampler.backlog() / self.rate as f64;
+        let tail = secs_between(head_due, newest) - self.resampler.backlog() / self.rate as f64 - self.voice_lag();
         Some(dsp::queue_error(self.queued(), tail))
     }
 
@@ -901,7 +1023,7 @@ fn pump_thread(
             Kind::Mic => devices.mic = Some(dev.name.clone()),
             Kind::System => devices.system = Some(dev.name.clone()),
         }
-        sources.push(Source::new(kind, dev, sel.enhance));
+        sources.push(Source::new(kind, dev, sel.enhance, sel.voice));
     }
     // Start only once the microphone really captures, so the recording
     // doesn't begin with its start-up silence.
@@ -912,7 +1034,11 @@ fn pump_thread(
         }
     }
     if sel.mic {
-        log::info!("microphone clean-up {}", if sel.enhance { "on" } else { "off" });
+        if sel.voice.any() {
+            log::info!("microphone: {}", sel.voice.describe());
+        } else {
+            log::info!("microphone clean-up {}", if sel.enhance { "on" } else { "off" });
+        }
     }
     let _ = init_tx.send(Ok(devices));
 

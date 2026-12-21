@@ -156,6 +156,15 @@ import {
   CURSOR_COLORS,
   CURSOR_STYLES,
   screenSizeLine,
+  NOISE_STRENGTHS,
+  STEADY_STRENGTHS,
+  NOISE_NAMES,
+  STEADY_NAMES,
+  MIC_TEST_SECS,
+  cleansVoice,
+  micTestSummary,
+  micTestVoice,
+  type MicTestState,
 } from "./model.ts";
 import { allSelected, prune, selectAll, selectedPaths, toggle as toggleSelected } from "./selection.ts";
 import { DEFAULT_SHORTCUTS, fromKeyPress } from "./shortcuts.ts";
@@ -3416,8 +3425,35 @@ export default function App() {
   const audioOnly = () => prefs.mode === "audio";
   const cameraCount = () => cameras()?.length ?? null;
 
-  /** Live input levels for the rows; the inputs stay open only on the main screen. */
-  const levels = createLiveLevels(() => ({ mic: prefs.mic && view() === "main", system: prefs.system && view() === "main" }));
+  /** Settings → Audio → Test my microphone: the microphone stays open for it. */
+  const [micTestOpen, setMicTestOpen] = createSignal(false);
+  const [micTest, setMicTest] = createSignal<MicTestState>({ step: "idle" });
+  /** Live input levels for the rows; the inputs stay open only on the main screen (and for the microphone test). */
+  const levels = createLiveLevels(() => ({ mic: (prefs.mic && view() === "main") || micTestOpen(), system: prefs.system && view() === "main" }));
+
+  /** Records a few seconds of the microphone, then offers them as they came in and cleaned up. */
+  async function runMicTest() {
+    if (busy() || micTestOpen()) return;
+    setMicTestOpen(true);
+    setMicTest({ step: "opening" });
+    let tick: ReturnType<typeof setInterval> | undefined;
+    try {
+      for (let i = 0; i < 60 && !levels().micReady; i++) await new Promise((r) => setTimeout(r, 100));
+      const issue = levels().micIssue;
+      if (!levels().micReady || issue) throw new Error(issue?.text ?? "The microphone didn't start.");
+      const started = Date.now();
+      setMicTest({ step: "listening", left: MIC_TEST_SECS });
+      tick = setInterval(() => setMicTest({ step: "listening", left: Math.max(1, Math.ceil(MIC_TEST_SECS - (Date.now() - started) / 1000)) }), 250);
+      const used = micTestVoice(prefs);
+      const result = await api.micTest(MIC_TEST_SECS, used.voice);
+      setMicTest({ step: "done", result, suggested: used.suggested });
+    } catch (e) {
+      setMicTest({ step: "error", error: e instanceof Error ? e.message : String(e) });
+    } finally {
+      if (tick) clearInterval(tick);
+      setMicTestOpen(false);
+    }
+  }
   /** The microphone was just turned on and doesn't capture yet: recording waits for it. */
   const micStarting = () => prefs.mic && view() === "main" && phase() === "idle" && !levels().micReady;
 
@@ -5581,7 +5617,85 @@ export default function App() {
                 onChange={(v) => save("audioFormat", v)}
               />
             </Card>
-            <small class="note">The voice is recorded as it is. To clean it up, use Clean voice in Rekko Editor.</small>
+            <Card title="Your voice">
+              <ToggleRow
+                icon={<IconMic />}
+                label="Remove background noise"
+                note="Fans, hum, the keyboard, the street and the room are taken out of the microphone while you record, and the pauses between sentences go quiet. System sound is left as it is."
+                status={prefs.noiseRemoval && !prefs.mic ? "The microphone is off, so there is nothing to clean." : null}
+                checked={prefs.noiseRemoval}
+                onChange={(v) => save("noiseRemoval", v)}
+              />
+              <Show when={prefs.noiseRemoval}>
+                <div class="subrows" role="group" aria-label="Noise removal">
+                  <Line label="Strength" hint="Light and Medium keep a trace of the room so the voice sounds natural. Strong takes out all it can.">
+                    <Choice
+                      label="Noise removal strength"
+                      value={prefs.noiseStrength}
+                      options={NOISE_STRENGTHS.map((x) => ({ value: x, label: NOISE_NAMES[x].label, title: NOISE_NAMES[x].title }))}
+                      onChange={(v) => save("noiseStrength", v)}
+                    />
+                  </Line>
+                </div>
+              </Show>
+              <ToggleRow
+                icon={<IconGauge />}
+                label="Keep my voice at a steady volume"
+                note="Raises your voice when you move away from the microphone or speak softly, lowers it when you come close or speak up, and evens out loud and soft words. It only moves while you speak, so pauses are never pushed up."
+                status={prefs.steadyVoice && !prefs.mic ? "The microphone is off, so there is nothing to level." : null}
+                checked={prefs.steadyVoice}
+                onChange={(v) => save("steadyVoice", v)}
+              />
+              <Show when={prefs.steadyVoice}>
+                <div class="subrows" role="group" aria-label="Steady volume">
+                  <Line label="Strength" hint="Gentle follows slowly and changes little. Strong catches up fast, for a voice that moves around a lot.">
+                    <Choice
+                      label="Steady volume strength"
+                      value={prefs.steadyStrength}
+                      options={STEADY_STRENGTHS.map((x) => ({ value: x, label: STEADY_NAMES[x].label, title: STEADY_NAMES[x].title }))}
+                      onChange={(v) => save("steadyStrength", v)}
+                    />
+                  </Line>
+                </div>
+              </Show>
+              <Line
+                icon={<IconWave />}
+                label="Test my microphone"
+                hint={`Speak for ${MIC_TEST_SECS} seconds as you would in a video, then listen to it as it came in and cleaned up. Nothing is saved.`}
+                status={micTest().step === "error" ? micTest().error ?? null : null}
+                bad={micTest().step === "error"}
+              >
+                <button type="button" class="btn" disabled={busy() || micTestOpen()} onClick={() => void runMicTest()}>
+                  {micTest().step === "opening"
+                    ? "Opening…"
+                    : micTest().step === "listening"
+                      ? `Speak now… ${micTest().left}`
+                      : micTest().step === "done"
+                        ? "Test again"
+                        : "Test"}
+                </button>
+              </Line>
+              <Show when={micTest().step === "done" && micTest().result}>
+                {(r) => (
+                  <div class="mic-test" role="group" aria-label="Microphone test">
+                    <div class="mic-test-row">
+                      <span>As it came in</span>
+                      <audio controls preload="auto" src={r().beforeUrl} />
+                    </div>
+                    <div class="mic-test-row">
+                      <span>{micTest().suggested ? "Cleaned (Medium, Normal)" : "Cleaned"}</span>
+                      <audio controls preload="auto" src={r().afterUrl} />
+                    </div>
+                    <small class="note">{micTestSummary(r(), !!micTest().suggested)}</small>
+                  </div>
+                )}
+              </Show>
+            </Card>
+            <small class="note">
+              {cleansVoice(prefs)
+                ? "Your voice is cleaned while you record, on the microphone only."
+                : "The voice is recorded as it is. Turn on the options above to clean it while you record."}
+            </small>
           </Section>
 
           <Section title="Camera">

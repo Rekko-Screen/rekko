@@ -18,6 +18,8 @@ mod countdown_overlay;
 mod draw_overlay;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod dsp;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod voice;
 mod editor;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod formats;
@@ -930,6 +932,21 @@ fn audio_levels() -> audio::LiveLevels {
     audio::live_levels()
 }
 
+/// Settings → Audio → Test: a few seconds of the microphone, as it is and
+/// cleaned up, ready to play in the window.
+#[cfg(windows)]
+#[tauri::command]
+async fn mic_test(app: AppHandle, secs: f32, voice: voice::VoiceSettings) -> Result<audio::MicTest, String> {
+    let dir = std::env::temp_dir().join("Rekko").join("mic-test");
+    let test = tauri::async_runtime::spawn_blocking(move || audio::mic_test(secs, voice, &dir))
+        .await
+        .map_err(|e| e.to_string())??;
+    for p in [&test.before, &test.after] {
+        app.asset_protocol_scope().allow_file(p).map_err(|e| e.to_string())?;
+    }
+    Ok(test)
+}
+
 #[cfg(windows)]
 #[tauri::command]
 fn pause_recording(state: State<'_, AppState>, paused: bool) -> Result<(), String> {
@@ -1194,6 +1211,7 @@ pub fn run() {
         audio_devices,
         set_audio_preview,
         audio_levels,
+        mic_test,
         start_recording,
         stop_recording,
         pause_recording,
