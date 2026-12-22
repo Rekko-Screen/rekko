@@ -128,7 +128,7 @@ case "$TARGET" in
       lame --host="$arch-apple-darwin" --build="$(uname -m | sed s/arm64/aarch64/)-apple-darwin"
     # The camera (AVFoundation), for the camera bubble.
     extra=(--enable-videotoolbox --enable-audiotoolbox
-      --enable-avfoundation --enable-coremedia --enable-corevideo --enable-corefoundation --enable-indev=avfoundation
+      --enable-avfoundation --enable-indev=avfoundation
       --enable-encoder=h264_videotoolbox,hevc_videotoolbox,aac_at
       --enable-cross-compile --arch="$clang_arch" --target-os=darwin --cc="clang -arch $clang_arch"
       --extra-cflags="-mmacosx-version-min=11.0 -I$PREFIX/include"
