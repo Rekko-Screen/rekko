@@ -1281,3 +1281,22 @@ export function timeLeft(s: number | null | undefined): string {
   const m = Math.round(s / 60);
   return m < 60 ? `about ${m} min left` : `about ${Math.floor(m / 60)} h ${m % 60} min left`;
 }
+
+/**
+ * What going back to an older version changes (Settings → Updates → Other versions),
+ * one warning per line; empty when `target` isn't older than `current`.
+ * `tags` are the published versions offered there (the current one may be left out).
+ */
+export function downgradeWarnings(target: string, current: string, tags: string[]): string[] {
+  if (!target.trim() || !current.trim() || !isNewer(current, target)) return [];
+  const v = target.trim().replace(/^v/i, "");
+  // How far back: the versions after the target, up to this one.
+  const later = new Set(tags.map((t) => t.trim().replace(/^v/i, "")).filter((t) => isNewer(t, v) && !isNewer(t, current)));
+  later.add(current.trim().replace(/^v/i, ""));
+  const n = later.size;
+  return [
+    n > 1 ? `You go back ${n} versions. Everything added since ${v} goes away.` : `Everything added since ${v} goes away.`,
+    `Settings that ${v} doesn't have go back to their defaults there.`,
+    `Install automatically is turned off, so Rekko stays on ${v}.`,
+  ];
+}

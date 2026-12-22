@@ -16,6 +16,7 @@ import {
   type AudioDevices,
   type AudioFormat,
   type BubbleOptions,
+  type CameraCorner,
   type CameraInfo,
   type Edited,
   type Finished,
@@ -67,6 +68,7 @@ import {
   folderFor,
   formatProblem,
   isNewer,
+  downgradeWarnings,
   libraryFolders,
   launchPrefs,
   recordOptions,
@@ -1317,6 +1319,12 @@ export default function App() {
       setLoadingReleases(false);
     }
   }
+  /** Settings → Updates: the Other versions list, folded away until opened. */
+  const [otherOpen, setOtherOpen] = createSignal(false);
+  /** The version picked is older than this Rekko. */
+  const pickedIsOlder = () => !!pickedVersion() && isNewer(info()?.version ?? "", pickedVersion());
+  /** What going back to the picked version changes. */
+  const downgrade = () => downgradeWarnings(pickedVersion(), info()?.version ?? "", (releases() ?? []).map((r) => r.tag));
   /** Installs the version picked (older or newer); Rekko restarts in it. */
   async function installVersion(tag: string) {
     const r = releases()?.find((x) => x.tag === tag);
@@ -1324,12 +1332,13 @@ export default function App() {
     const v = versionOf(tag);
     const older = !isNewer(tag, info()?.version ?? "");
     const ok = await ask({
-      title: `Install Rekko ${v}?`,
+      title: older ? `Go back to Rekko ${v}?` : `Install Rekko ${v}?`,
       body: older
-        ? `Rekko goes back to ${v} and restarts once no recording or editing is in progress. Settings that ${v} doesn't have go back to their defaults there. Install automatically is turned off so Rekko stays on ${v}; Settings → Updates → Check now brings the newest version back.`
+        ? `${downgradeWarnings(tag, info()?.version ?? "", (releases() ?? []).map((x) => x.tag)).join(" ")} Rekko restarts in ${v} once no recording or editing is in progress. Your recordings stay as they are. Settings → Updates → Check now brings the newest version back.`
         : `Rekko changes to ${v} and restarts once no recording or editing is in progress.`,
-      ok: `Install ${v}`,
+      ok: older ? `Go back to ${v}` : `Install ${v}`,
       cancel: "Cancel",
+      danger: older,
     });
     if (!ok) return;
     if (older) save("autoUpdate", false);
@@ -1345,7 +1354,7 @@ export default function App() {
     const p = updateProgress();
     if (p) return p;
     if (newVersion()) return `Rekko ${newTag()} is available.`;
-    return updateMsg() ?? (checkingUpdate() ? "Checking…" : `You have Rekko ${info()?.version ?? ""}.`);
+    return updateMsg() ?? (checkingUpdate() ? "Checking for a newer version…" : "Check for a newer version.");
   };
 
   /** Shows a popup for each setting the last change put in conflict, with a fix. */
@@ -2129,7 +2138,9 @@ export default function App() {
 
           <div class="home">
           <div class="home-side">
-          {/* What to record */}
+          {/* Screen: what to record */}
+          <div class="home-group">
+          <span class="group-label">{audioOnly() ? "Source" : "Screen"}</span>
           <label class="row source" classList={{ off: busy() }}>
             <span class="ic">
               {audioOnly() ? <IconWave /> : selected()?.kind === "window" ? <IconWindow /> : selected()?.kind === "area" ? <IconArea /> : <IconScreen />}
@@ -2169,8 +2180,11 @@ export default function App() {
               <path d="M6 8l4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
             </svg>
           </label>
+          </div>
 
-          {/* Inputs, with live levels and the camera preview */}
+          {/* Sound: microphone and system sound, with live levels */}
+          <div class="home-group">
+          <span class="group-label">Sound</span>
           <div class="group">
             <div class="row" classList={{ off: busy() && !prefs.mic, dim: !prefs.mic }}>
               <span class="ic">
@@ -2222,6 +2236,13 @@ export default function App() {
               </span>
               <Switch label="System sound" checked={prefs.system} disabled={!gates().system.on} onChange={(v) => save("system", v)} />
             </div>
+          </div>
+          </div>
+
+          {/* Camera: the switch, and its details under it once it is on */}
+          <div class="home-group">
+          <span class="group-label">Camera</span>
+          <div class="group">
             <div class="row" classList={{ off: !gates().camera.on && !showCamera(), dim: !showCamera() }}>
               <span class="ic">
                 <IconCamera />
@@ -2242,6 +2263,82 @@ export default function App() {
               </span>
               <Switch label="Camera" checked={showCamera()} disabled={!gates().camera.on} onChange={setCamera} />
             </div>
+            <Show when={showCamera()}>
+              <div class="row cam-details" classList={{ off: busy() }}>
+                <ul class="sub-list" aria-label="Camera details">
+                  <li class="sub">
+                    <span class="sub-name">Device</span>
+                    <label class="select sub-select">
+                      <select
+                        aria-label="Camera device"
+                        value={selectedCamera()}
+                        disabled={busy()}
+                        onMouseDown={() => void refreshCameras()}
+                        onChange={(e) => save("cameraId", e.currentTarget.value)}
+                      >
+                        <Show when={cameras()?.length} fallback={<option value="">No camera found</option>}>
+                          <For each={cameras()!}>{(c) => <option value={c.id}>{c.name}</option>}</For>
+                        </Show>
+                      </select>
+                    </label>
+                  </li>
+                  <li class="sub">
+                    <span class="sub-name" title="Or drag the camera anywhere on the screen. Picking a corner puts it back.">
+                      Corner
+                      <Show when={prefs.cameraPosition}>
+                        <small>moved</small>
+                      </Show>
+                    </span>
+                    <Choice
+                      label="Camera corner"
+                      value={(prefs.cameraPosition ? null : prefs.cameraCorner) as CameraCorner}
+                      disabled={busy()}
+                      options={[
+                        { value: "top-left", label: "↖", title: "Top left" },
+                        { value: "top-right", label: "↗", title: "Top right" },
+                        { value: "bottom-left", label: "↙", title: "Bottom left" },
+                        { value: "bottom-right", label: "↘", title: "Bottom right" },
+                      ]}
+                      onChange={(v) => {
+                        save("cameraPosition", null);
+                        save("cameraCorner", v);
+                      }}
+                    />
+                  </li>
+                  <li class="sub">
+                    <span class="sub-name">Size</span>
+                    <Choice
+                      label="Camera size"
+                      value={prefs.cameraSize}
+                      disabled={busy()}
+                      options={[
+                        { value: "small", label: "S", title: "Small" },
+                        { value: "medium", label: "M", title: "Medium" },
+                        { value: "large", label: "L", title: "Large" },
+                      ]}
+                      onChange={(v) => save("cameraSize", v)}
+                    />
+                  </li>
+                  <li class="sub">
+                    <span class="sub-name" title="Blur softens what is behind you. Silhouette removes it: only you appear, in a portrait frame. Both use more of the processor.">
+                      Background
+                    </span>
+                    <Choice
+                      label="Camera background"
+                      value={prefs.cameraBackground}
+                      disabled={busy()}
+                      options={[
+                        { value: "off", label: "Off", title: "The camera as it is" },
+                        { value: "blur", label: "Blur", title: "Blur what is behind you" },
+                        { value: "silhouette", label: "Cut out", title: "Silhouette: only you, background removed" },
+                      ]}
+                      onChange={(v) => save("cameraBackground", v)}
+                    />
+                  </li>
+                </ul>
+              </div>
+            </Show>
+          </div>
           </div>
 
           </div>
@@ -2389,8 +2486,9 @@ export default function App() {
           </div>
 
           <footer class="foot">
-            <button type="button" class="icon-btn" title={`Your recordings (${currentFolder() || (audioOnly() ? "Music" : "Videos")})`} aria-label="Recordings" disabled={busy()} onClick={openLibrary}>
+            <button type="button" class="foot-btn" title={`Your recordings (${currentFolder() || (audioOnly() ? "Music" : "Videos")})`} disabled={busy()} onClick={openLibrary}>
               <IconList />
+              <span>Recordings</span>
             </button>
             <span class="foot-actions">
               <span class="menu-anchor">
@@ -2513,31 +2611,38 @@ export default function App() {
                               </Show>
                             </span>
                           </Show>
+                          <span class="item-kind" aria-hidden="true">
+                            {r.kind === "screenshot" ? <IconShot /> : r.kind === "audio" ? <IconWave /> : <IconFilm />}
+                          </span>
                           <span class="item-text">
                             <span class="take-name">{r.name.replace(/\.(mp4|wmv|m4a|mp3|wav|flac|wma|png)$/i, "")}</span>
                             <small>
-                              {r.kind === "screenshot" ? "Screenshot · " : r.kind === "audio" ? "Audio · " : ""}
                               {r.duration_ms != null ? `${formatTimecode(r.duration_ms).main} · ` : ""}
                               {formatBytes(r.size_bytes)} · {formatDate(r.modified)}
                             </small>
                           </span>
                         </button>
-                        <Show when={!selecting()}>
-                          <Show when={needsEditedCopy(r)}>
-                            <button type="button" class="icon-btn" title="Make the edited copy (Settings → Tools → After recording)" onClick={() => void makeEditedCopy(r.path)}>
-                              <IconFilm />
-                            </button>
+                        <div class="item-foot">
+                          <span class="item-tag">{r.kind === "screenshot" ? "Screenshot" : r.kind === "audio" ? "Audio" : r.made ? "Edited video" : "Video"}</span>
+                          <Show when={!selecting()}>
+                            <span class="item-actions">
+                              <Show when={needsEditedCopy(r)}>
+                                <button type="button" class="icon-btn" title="Make the edited copy (Settings → Tools → After recording)" onClick={() => void makeEditedCopy(r.path)}>
+                                  <IconFilm />
+                                </button>
+                              </Show>
+                              <button type="button" class="icon-btn" title={r.kind === "screenshot" ? "Open" : "Play"} onClick={() => api.openPath(r.path).catch((e) => setError(e.message))}>
+                                <IconPlay />
+                              </button>
+                              <button type="button" class="icon-btn" title="Show in folder" onClick={() => api.revealPath(r.path).catch((e) => setError(e.message))}>
+                                <IconFolder />
+                              </button>
+                              <button type="button" class="icon-btn danger" title="Delete" onClick={() => void deleteItem(r)}>
+                                <IconTrash />
+                              </button>
+                            </span>
                           </Show>
-                          <button type="button" class="icon-btn" title={r.kind === "screenshot" ? "Open" : "Play"} onClick={() => api.openPath(r.path).catch((e) => setError(e.message))}>
-                            <IconPlay />
-                          </button>
-                          <button type="button" class="icon-btn" title="Show in folder" onClick={() => api.revealPath(r.path).catch((e) => setError(e.message))}>
-                            <IconFolder />
-                          </button>
-                          <button type="button" class="icon-btn danger" title="Delete" onClick={() => void deleteItem(r)}>
-                            <IconTrash />
-                          </button>
-                        </Show>
+                        </div>
                       </li>
                     );
                   }}
@@ -3178,12 +3283,21 @@ export default function App() {
               </Line>
             </Card>
             <Card>
-              <Line icon={<IconDownload />} label="Updates" status={updateStatus()} stack>
+              <div class="upd">
+                <span class="line-ic">
+                  <IconDownload />
+                </span>
+                <span class="upd-text">
+                  <span class="upd-name">Rekko {info()?.version ?? ""}</span>
+                  <small classList={{ fresh: !!newVersion() && !updateProgress() }} aria-live="polite">
+                    {updateStatus()}
+                  </small>
+                </span>
                 <Show
                   when={newVersion()}
                   fallback={
                     <button type="button" class="btn" disabled={checkingUpdate()} onClick={() => void checkUpdate(true)}>
-                      Check now
+                      {checkingUpdate() ? "Checking…" : "Check now"}
                     </button>
                   }
                 >
@@ -3191,37 +3305,7 @@ export default function App() {
                     Install {newTag()}
                   </button>
                 </Show>
-              </Line>
-              <Line icon={<IconUndo />} label="Other versions" hint="Go back to an earlier version of Rekko, or to any published one." stack>
-                <Show
-                  when={releases()}
-                  fallback={
-                    <button type="button" class="btn" disabled={loadingReleases() || !!updateProgress()} onClick={() => void loadReleases()}>
-                      {loadingReleases() ? "Looking…" : "Show versions"}
-                    </button>
-                  }
-                >
-                  {(list) => (
-                    <Show when={list().length} fallback={<small class="note">No other version to install.</small>}>
-                      <label class="select">
-                        <select aria-label="Version to install" value={pickedVersion()} onChange={(e) => setPickedVersion(e.currentTarget.value)}>
-                          <For each={list()}>
-                            {(r) => (
-                              <option value={r.tag}>
-                                {versionOf(r.tag)}
-                                {r.date ? ` · ${r.date.slice(0, 10)}` : ""}
-                              </option>
-                            )}
-                          </For>
-                        </select>
-                      </label>
-                      <button type="button" class="btn" disabled={!pickedVersion() || !!updateProgress()} onClick={() => void installVersion(pickedVersion())}>
-                        Install {versionOf(pickedVersion())}
-                      </button>
-                    </Show>
-                  )}
-                </Show>
-              </Line>
+              </div>
               <ToggleRow
                 icon={<IconRefresh />}
                 label="Install automatically"
@@ -3229,6 +3313,67 @@ export default function App() {
                 checked={prefs.autoUpdate}
                 onChange={(v) => save("autoUpdate", v)}
               />
+              <div class="upd-other">
+                <button
+                  type="button"
+                  class="upd-toggle"
+                  aria-expanded={otherOpen()}
+                  disabled={loadingReleases()}
+                  onClick={() => {
+                    const open = !otherOpen();
+                    setOtherOpen(open);
+                    if (open && !releases()) void loadReleases();
+                  }}
+                >
+                  <span class="line-ic">
+                    <IconUndo />
+                  </span>
+                  <span class="upd-toggle-name">Other versions</span>
+                  <small>{loadingReleases() ? "Looking…" : otherOpen() ? "" : "Go back or pick any version"}</small>
+                  <svg class="chev" classList={{ up: otherOpen() }} viewBox="0 0 20 20" width="14" height="14" aria-hidden="true">
+                    <path d="M6 8l4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
+                  </svg>
+                </button>
+                <Show when={otherOpen() && releases()}>
+                  {(list) => (
+                    <Show when={list().length} fallback={<small class="note upd-none">No other version to install.</small>}>
+                      <div class="upd-pick">
+                        <label class="select">
+                          <select aria-label="Version to install" value={pickedVersion()} onChange={(e) => setPickedVersion(e.currentTarget.value)}>
+                            <For each={list()}>
+                              {(r) => (
+                                <option value={r.tag}>
+                                  {versionOf(r.tag)}
+                                  {r.date ? ` · ${r.date.slice(0, 10)}` : ""}
+                                  {isNewer(r.tag, info()?.version ?? "") ? " · newer" : " · older"}
+                                </option>
+                              )}
+                            </For>
+                          </select>
+                        </label>
+                        <button
+                          type="button"
+                          class="btn"
+                          classList={{ warn: pickedIsOlder() }}
+                          disabled={!pickedVersion() || !!updateProgress()}
+                          onClick={() => void installVersion(pickedVersion())}
+                        >
+                          {pickedIsOlder() ? `Go back to ${versionOf(pickedVersion())}` : `Install ${versionOf(pickedVersion())}`}
+                        </button>
+                      </div>
+                      <Show when={downgrade().length}>
+                        <div class="warn-box" role="note">
+                          <IconInfo />
+                          <span>
+                            <b>{versionOf(pickedVersion())} is older than the version you have.</b>
+                            <For each={downgrade()}>{(w) => <span class="warn-line">{w}</span>}</For>
+                          </span>
+                        </div>
+                      </Show>
+                    </Show>
+                  )}
+                </Show>
+              </div>
             </Card>
           </Section>
           <Show when={error()}>
