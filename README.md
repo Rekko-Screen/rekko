@@ -118,7 +118,7 @@ what the system allows; Settings shows which ones are off and why.
 | Smooth cursor | Yes | Yes | No² | No |
 | Hide Rekko in recordings | Yes | No | No | Yes |
 | Camera bubble | Yes | Yes | In the video only⁴ | Yes |
-| Draw on the screen while recording | Yes | No | No | No |
+| Draw on the screen while recording | Yes | Yes | No⁵ | Yes |
 | Global shortcuts | Yes | Yes | Not always³ | Yes |
 
 1. Wayland asks you which screen to share when a recording starts.
@@ -127,6 +127,7 @@ what the system allows; Settings shows which ones are off and why.
 3. Wayland desktops may not pass global shortcuts to apps; the buttons always work.
 4. Wayland doesn't let apps place their windows, so the bubble isn't shown on the screen; it is in
    the recording, in its corner or where you last dragged it.
+5. Wayland doesn't let apps put a window over the screen to draw on.
 
 ## How it works
 
@@ -178,7 +179,6 @@ Merging a new version into `master` builds, tests and publishes every file autom
 
 ## Roadmap and known limitations
 
-- Drawing on the screen while recording is Windows only for now.
 - Linux encodes on the processor; a graphics card encoder (VA-API) is planned.
 - The smooth cursor isn't on macOS yet.
 - The builds aren't code-signed yet, so SmartScreen (Windows) and Gatekeeper (macOS) warn the first

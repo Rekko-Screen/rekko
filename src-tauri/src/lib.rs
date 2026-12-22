@@ -1,5 +1,5 @@
 // Shared by every system. Some of the modules marked `allow(dead_code)` off
-// Windows hold the live drawing and the layouts, which only Windows has yet
+// Windows hold the layouts and the live effects, which only Windows has yet
 // (see `platform/mod.rs`).
 mod audio;
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -322,7 +322,19 @@ fn on_hotkey(app: &AppHandle, action: Action) {
             }
         }
         #[cfg(not(windows))]
-        _ => {}
+        Action::Draw => {
+            let state = app.state::<AppState>();
+            let session = state.session.lock();
+            let Some(s) = session.as_ref() else { return };
+            if let Some(source) = s.drawing_source() {
+                drop(session);
+                let app = app.clone();
+                std::thread::spawn(move || {
+                    let on = platform::posix::draw::toggle(source.as_ref());
+                    let _ = app.emit("drawing", on);
+                });
+            }
+        }
     }
 }
 
@@ -1221,6 +1233,8 @@ pub fn run() {
             camera_bubble::init(app.handle().clone());
             #[cfg(not(windows))]
             platform::posix::camera_bubble::init(app.handle().clone());
+            #[cfg(not(windows))]
+            platform::posix::draw::init(app.handle().clone());
             // Shortcuts are registered by the UI (set_shortcuts) once it has
             // loaded the user's settings.
             // Check the GPU encoder in the background (takes ~1 s) so a broken
@@ -1296,6 +1310,9 @@ pub fn run() {
         set_camera_background,
         platform::posix::camera_bubble::set_camera_bubble,
         platform::posix::camera_bubble::camera_bubble_drag,
+        platform::posix::draw::draw_set,
+        platform::posix::draw::draw_key,
+        platform::posix::draw::draw_line_width,
         screenshot::snip_done,
         take_screenshot,
         screenshot::take_screenshot_area,

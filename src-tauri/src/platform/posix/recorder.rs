@@ -5,8 +5,9 @@
 //! PipeWire through the desktop portal on Wayland. Frames become NV12 like on
 //! Windows and go to `mf_writer` (FFmpeg) with the sound from `audio`.
 //! The mouse, the keyboard and what changes on the screen are logged for the
-//! edited copy, as on Windows. The camera bubble (`camera` + `overlay`) is
-//! drawn into each frame, as on Windows.
+//! edited copy, as on Windows. The camera bubble (`camera` + `overlay`) and
+//! what is drawn on the screen (`ink`, from `draw.rs`) are drawn into each
+//! frame, as on Windows.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -18,6 +19,7 @@ use parking_lot::Mutex;
 
 use crate::audio::{AudioPump, Levels};
 use crate::camera::{self, Camera};
+use crate::ink::{self, InkMask};
 use crate::overlay::{self, BubbleSize, Corner, Tile};
 use crate::effects::Effects;
 use crate::events::EventLog;
@@ -311,6 +313,8 @@ pub struct Shared {
     camera: Mutex<Option<Arc<Camera>>>,
     /// The bubble for the newest camera picture: (picture seq, diameter, tile).
     tile: Mutex<Option<(u64, usize, Arc<Tile>)>>,
+    /// The drawing as masks for one frame size: (ink version, w, h, masks).
+    ink: Mutex<Option<(u64, u32, u32, Arc<Vec<InkMask>>)>>,
 }
 
 impl Shared {
@@ -413,11 +417,68 @@ impl Shared {
         Some((tile, place))
     }
 
-    /// `base` with the camera bubble drawn in (`base` itself without one).
+    /// Frames get something drawn into them (the camera or the drawing), so
+    /// a still screen is drawn again at the frame rate.
+    fn draws_live(&self) -> bool {
+        self.plan.camera.is_some() || self.effects.drawing
+    }
+
+    /// What is drawn on the screen, as masks in a `w × h` frame; made again
+    /// only when the drawing changes.
+    fn ink_masks(&self, w: u32, h: u32) -> Option<Arc<Vec<InkMask>>> {
+        if !self.effects.drawing {
+            return None;
+        }
+        let (version, strokes) = {
+            let ink = ink::INK.lock();
+            if ink.strokes.is_empty() {
+                return None;
+            }
+            (ink.version, ink.strokes.clone())
+        };
+        if let Some((v, cw, ch, masks)) = self.ink.lock().as_ref() {
+            if *v == version && *cw == w && *ch == h {
+                return Some(masks.clone());
+            }
+        }
+        let (place, framing, pw, ph) = *self.place.lock().as_ref()?;
+        let r = framing.region;
+        // Screen units to picture pixels, then to the frame (cut and scaled).
+        let (kx, ky) = (pw as f64 / place.w, ph as f64 / place.h);
+        let (fx, fy) = (w as f64 / r.width.max(1) as f64, h as f64 / r.height.max(1) as f64);
+        let map = |x: f32, y: f32| {
+            let px = (x as f64 - place.x) * kx - r.x as f64;
+            let py = (y as f64 - place.y) * ky - r.y as f64;
+            ((px * fx) as f32, (py * fy) as f32)
+        };
+        let masks = Arc::new(ink::masks(&strokes, map, (kx * fx) as f32, w as usize, h as usize));
+        *self.ink.lock() = Some((version, w, h, masks.clone()));
+        Some(masks)
+    }
+
+    /// `base` with the drawing and the camera bubble drawn in (`base`
+    /// itself when there is nothing to draw).
     fn decorate(&self, base: &VideoFrame, w: u32, h: u32) -> VideoFrame {
-        let Some((tile, p)) = self.camera_tile(w, h) else { return base.clone() };
-        base.edited(w, h, |d| overlay::composite(d, w as usize, h as usize, &tile, p.x, p.y)).unwrap_or_else(|e| {
-            log::warn!("camera bubble skipped: {e}");
+        let tile = self.camera_tile(w, h);
+        let ink = self.ink_masks(w, h);
+        if tile.is_none() && ink.is_none() {
+            return base.clone();
+        }
+        base.edited(w, h, |d| {
+            if let Some(masks) = &ink {
+                if let Some(mut canvas) = crate::paint::Canvas::new(d, w as usize, h as usize) {
+                    let red = crate::paint::Yuv::rgb(Matrix::for_height(h), ink::COLOR.0, ink::COLOR.1, ink::COLOR.2);
+                    for k in masks.iter() {
+                        canvas.mask(k.x, k.y, &k.data, k.w, k.h, red, 1.0);
+                    }
+                }
+            }
+            if let Some((tile, p)) = &tile {
+                overlay::composite(d, w as usize, h as usize, tile, p.x, p.y);
+            }
+        })
+        .unwrap_or_else(|e| {
+            log::warn!("live drawing skipped: {e}");
             base.clone()
         })
     }
@@ -555,7 +616,7 @@ fn capture(shared: Arc<Shared>, mut grabber: Box<dyn FrameSource>, place: Place,
     let mut pointer = if cursor && os::capture::DRAWS_POINTER { os::cursor::Cursor::open() } else { None };
     let interval = Duration::from_micros(1_000_000 / shared.plan.fps.max(1) as u64);
     // With the camera, a still screen is drawn again at the frame rate.
-    let wait = if shared.plan.camera.is_some() { interval } else { interval.max(Duration::from_millis(50)) };
+    let wait = if shared.draws_live() { interval } else { interval.max(Duration::from_millis(50)) };
     while !shared.stopping.load(Ordering::SeqCst) {
         let picture = match grabber.next(wait) {
             Ok(p) => p,
@@ -602,7 +663,7 @@ fn capture(shared: Arc<Shared>, mut grabber: Box<dyn FrameSource>, place: Place,
         }
         let base = converter.convert(&picture, &f);
         shared.watch_screen(&base, f.width, f.height);
-        let frame = if shared.plan.camera.is_some() { shared.decorate(&base, f.width, f.height) } else { base.clone() };
+        let frame = if shared.draws_live() { shared.decorate(&base, f.width, f.height) } else { base.clone() };
         let mut slot = shared.slot.lock();
         if shared.stopping.load(Ordering::SeqCst) {
             break;
@@ -651,7 +712,7 @@ fn repeat_if_still(shared: &Shared) {
     if shared.paused.load(Ordering::SeqCst) || shared.armed.load(Ordering::SeqCst) {
         return;
     }
-    let camera = shared.plan.camera.is_some();
+    let camera = shared.draws_live();
     let repeat_after = if camera { Duration::from_micros(1_000_000 / shared.plan.fps.max(1) as u64) } else { REPEAT_AFTER };
     let (due, base) = {
         let slot = shared.slot.lock();
@@ -685,6 +746,8 @@ pub struct Session {
     audio: Option<AudioPump>,
     input: Option<Watcher>,
     shared: Arc<Shared>,
+    /// What is recorded (the drawing goes over its screen).
+    source: Option<SourceSel>,
     done: bool,
 }
 
@@ -752,7 +815,10 @@ impl Session {
             screen_sent: AtomicU64::new(u64::MAX),
             camera: Mutex::new(None),
             tile: Mutex::new(None),
+            ink: Mutex::new(None),
         });
+        // A drawing left from before isn't part of this recording.
+        ink::INK.lock().clear();
         if video && opts.watch_screen {
             shared.start_screen_watch();
         }
@@ -806,7 +872,7 @@ impl Session {
         );
         crate::recovery::recording_started(&path.to_string_lossy(), video);
         let info = StartInfo { path: path.to_string_lossy().into_owned(), devices, camera: camera_name, encoder: encoder_label(hardware) };
-        Ok((Session { capture, audio, input, shared, done: false }, info))
+        Ok((Session { capture, audio, input, shared, source, done: false }, info))
     }
 
     pub fn status(&self) -> Status {
@@ -840,6 +906,12 @@ impl Session {
             paused: s.paused.load(Ordering::SeqCst),
             ready: s.ready.load(Ordering::SeqCst),
         }
+    }
+
+    /// What to draw over, when drawing on the screen is on (Settings) and
+    /// this is a video recording; `None` otherwise.
+    pub fn drawing_source(&self) -> Option<Option<SourceSel>> {
+        (self.shared.effects.drawing && self.shared.plan.video).then(|| self.source.clone())
     }
 
     /// Starts writing an armed recording, now (the countdown reached zero).
@@ -915,6 +987,7 @@ impl Session {
         self.done = true;
         let shared = self.shared.clone();
         drop(self.input.take());
+        crate::platform::posix::draw::close();
         if shared.paused.load(Ordering::SeqCst) {
             self.resume();
         }

@@ -9,6 +9,7 @@ import Notes from "./Notes";
 import Snip from "./Snip";
 import Countdown from "./Countdown";
 import Bubble from "./Bubble";
+import Draw from "./Draw";
 
 // Block the browser context menu / reload shortcuts so it feels like a native app.
 window.addEventListener("contextmenu", (e) => {
@@ -27,11 +28,12 @@ window.addEventListener("keydown", (e) => {
 window.addEventListener("pointerdown", () => delete document.documentElement.dataset.keyboard, true);
 
 // Other windows load the same page with ?view=…: the notes, and on Linux and
-// macOS the area picker (snip), the countdown and the camera bubble.
+// macOS the area picker (snip), the countdown, the camera bubble and the
+// drawing on the screen.
 const view =
   new URLSearchParams(window.location.search).get("view") ?? (window as { __REKKO_VIEW?: string }).__REKKO_VIEW ?? "";
 document.documentElement.dataset.view = view || "main";
 render(
-  () => (view === "notes" ? <Notes /> : view === "snip" ? <Snip /> : view === "countdown" ? <Countdown /> : view === "bubble" ? <Bubble /> : <App />),
+  () => (view === "notes" ? <Notes /> : view === "snip" ? <Snip /> : view === "countdown" ? <Countdown /> : view === "bubble" ? <Bubble /> : view === "draw" ? <Draw /> : <App />),
   document.getElementById("root")!,
 );

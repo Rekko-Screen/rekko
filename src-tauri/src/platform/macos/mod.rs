@@ -35,7 +35,7 @@ pub fn notes() -> crate::rec_types::PlatformNotes {
         input_watched: true,
         hide_own: true,
         camera: true,
-        drawing: false,
+        drawing: true,
         gpu_encoder: true,
     }
 }

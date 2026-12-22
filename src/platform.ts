@@ -55,7 +55,10 @@ export function words(p: Platform, wayland = false) {
         ? "On Wayland the system decides whether the pointer is in the picture."
         : "Hiding the pointer needs Windows 10 version 2004 or newer.",
     hideOwnMissing: p === "linux" ? "Linux can't leave one window out of a recording." : null,
-    onlyWindows: (what: string) => `${what} works on Windows only for now.`,
+    onlyWindows: (what: string) =>
+      p === "linux" && wayland
+        ? `${what} doesn't work on Wayland, which doesn't let apps put a window over the screen.`
+        : `${what} works on Windows only for now.`,
     /** The theme that follows the system. */
     sameAsSystem: `Same as ${system}`,
     /** Where the microphone is allowed. */

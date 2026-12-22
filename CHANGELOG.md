@@ -13,6 +13,11 @@ All notable changes to Rekko are listed here. The format follows
   (Video4Linux on Linux, AVFoundation on macOS), so nothing else needs installing. macOS asks for
   the camera permission the first time. On Wayland, which doesn't let apps place their windows,
   the bubble is in the video only.
+- **Drawing on the screen on Linux (X11) and macOS:** turn on Draw in Settings → Tools, then press
+  the Draw shortcut (Alt+D) while recording to draw pen lines, circles and arrows over the
+  recorded screen, as on Windows: 1 pen, 2 circle, 3 arrow, Ctrl+Z undo, Delete wipes, Esc leaves.
+  The same strokes are drawn into the video. Not on Wayland, which doesn't let apps put a window
+  over the screen.
 
 ## [0.29.1] - 2026-12-22
 

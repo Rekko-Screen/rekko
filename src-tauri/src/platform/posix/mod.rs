@@ -9,6 +9,7 @@ pub mod camera;
 pub mod camera_bubble;
 pub mod capture;
 pub mod countdown;
+pub mod draw;
 pub mod ffmpeg;
 pub mod input;
 pub mod mf_reader;

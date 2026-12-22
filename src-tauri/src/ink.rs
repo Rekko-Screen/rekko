@@ -11,7 +11,7 @@ use parking_lot::Mutex;
 use serde::Serialize;
 
 /// What a drag draws.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Default)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, serde::Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum Tool {
     #[default]
@@ -257,6 +257,15 @@ impl Ink {
     pub fn clear(&mut self) {
         if !self.strokes.is_empty() {
             self.strokes.clear();
+            self.changed();
+        }
+    }
+
+    /// The whole drawing at once (the drawing window on Linux and macOS
+    /// sends it as it stands, so nothing depends on the order of messages).
+    pub fn replace(&mut self, strokes: Vec<Stroke>) {
+        if self.strokes != strokes {
+            self.strokes = strokes;
             self.changed();
         }
     }
