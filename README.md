@@ -30,7 +30,7 @@ system and processor, all built from the same code:
 | --- | --- | --- |
 | Windows 10 1903+ or 11 | 64-bit (x64) | `Rekko_<version>_x64_Setup.exe`, `Rekko_<version>_x64.msi`, `Rekko_<version>_x64_portable.zip` |
 | | 32-bit (x86) | `Rekko_<version>_x86_Setup.exe`, `Rekko_<version>_x86.msi`, `Rekko_<version>_x86_portable.zip` |
-| | ARM64 | `Rekko_<version>_arm64_Setup.exe`, `Rekko_<version>_arm64.msi`, `Rekko_<version>_arm64_portable.zip` |
+| | ARM64 | `Rekko_Windows_<version>_arm64_Setup.exe`, `Rekko_Windows_<version>_arm64.msi`, `Rekko_Windows_<version>_arm64_portable.zip` |
 | Linux | x64 or ARM64 | `Rekko_<version>_linux_<x64 or arm64>.deb`, `.rpm`, `.AppImage` or `_portable.tar.gz` |
 | macOS 12.3+ | Apple silicon and Intel (one app) | `Rekko_<version>_macos_universal.dmg` |
 

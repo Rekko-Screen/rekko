@@ -137,11 +137,15 @@ jobs:
           $setup = @(Get-ChildItem "$env:OUT/bundle/nsis/*-setup.exe")
           $msi = @(Get-ChildItem "$env:OUT/bundle/msi/*.msi")
           if ($setup.Count -ne 1 -or $msi.Count -ne 1) { throw "Expected one installer and one MSI, found $($setup.Count) and $($msi.Count)." }
-          Copy-Item $setup[0].FullName "release/Rekko_${env:VERSION}_${arch}_Setup.exe"
-          Copy-Item $msi[0].FullName "release/Rekko_${env:VERSION}_${arch}.msi"
+          # Rekko 0.28 and older update to the first .exe and _portable.zip of a
+          # release, which GitHub lists by name: the ARM64 files start with
+          # "Rekko_Windows_" so they come after the 64-bit ones.
+          $name = if ($arch -eq "arm64") { "Rekko_Windows_${env:VERSION}_${arch}" } else { "Rekko_${env:VERSION}_${arch}" }
+          Copy-Item $setup[0].FullName "release/${name}_Setup.exe"
+          Copy-Item $msi[0].FullName "release/${name}.msi"
           Copy-Item "$env:OUT/rekko.exe" portable/Rekko.exe
           Copy-Item LICENSE portable/LICENSE.txt
-          Compress-Archive -Path portable/* -DestinationPath "release/Rekko_${env:VERSION}_${arch}_portable.zip" -Force
+          Compress-Archive -Path portable/* -DestinationPath "release/${name}_portable.zip" -Force
           Get-ChildItem release | Format-Table Name, Length
 
       # Installs each package silently, as an update does, starts the
@@ -561,8 +565,9 @@ jobs:
           [ -s notes.md ] || { echo "::error::CHANGELOG.md has no section for $VERSION."; exit 1; }
 
           # Rekko 0.28 and older take the first .exe and the first
-          # _portable.zip of a release, so the 64-bit Windows files go up
-          # first, one at a time, and everything else after them.
+          # _portable.zip of a release. GitHub lists files by name, so the
+          # names put the 64-bit Windows ones first (see "Name the files");
+          # they also go up first, one at a time.
           setup="release/Rekko_${VERSION}_x64_Setup.exe"
           zip="release/Rekko_${VERSION}_x64_portable.zip"
           title="Rekko Screen Recorder $VERSION"

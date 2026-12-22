@@ -12,7 +12,7 @@ Rekko now runs on Windows, Linux and macOS, from the same code. Pick the file fo
 | --- | --- |
 | Windows 10 1903+ / 11, 64-bit (x64) | `Rekko_0.29.0_x64_Setup.exe`, `Rekko_0.29.0_x64.msi`, `Rekko_0.29.0_x64_portable.zip` |
 | Windows 10 1903+ / 11, 32-bit (x86) | `Rekko_0.29.0_x86_Setup.exe`, `Rekko_0.29.0_x86.msi`, `Rekko_0.29.0_x86_portable.zip` |
-| Windows 11 on ARM (ARM64) | `Rekko_0.29.0_arm64_Setup.exe`, `Rekko_0.29.0_arm64.msi`, `Rekko_0.29.0_arm64_portable.zip` |
+| Windows 11 on ARM (ARM64) | `Rekko_Windows_0.29.0_arm64_Setup.exe`, `Rekko_Windows_0.29.0_arm64.msi`, `Rekko_Windows_0.29.0_arm64_portable.zip` |
 | Linux x64 / ARM64 (Ubuntu 22.04+, Debian 12+, Fedora 38+ and others) | `Rekko_0.29.0_linux_x64.deb` / `.rpm` / `.AppImage` / `_portable.tar.gz`, same names with `arm64` |
 | macOS 12.3+ (Apple silicon and Intel, one app) | `Rekko_0.29.0_macos_universal.dmg` |
 
