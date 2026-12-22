@@ -1,0 +1,97 @@
+---
+// A screenshot or a video, or the space reserved for it until the file is in
+// public/media/. On staging the reserved space names the file to add.
+import { INDEXABLE } from "../lib/site.ts";
+import { IMAGE_EXTS, VIDEO_EXTS, mediaFile } from "../lib/media.ts";
+
+interface Props {
+  /** Base file name in public/media/, without extension. */
+  name: string;
+  /** What the picture shows, for screen readers, and for the reserved space. */
+  alt: string;
+  /** Intended size in pixels (the reserved space keeps this shape). */
+  width: number;
+  height: number;
+  video?: boolean;
+  /** Load at once (the first picture on a page). */
+  eager?: boolean;
+  class?: string;
+}
+
+const { name, alt, width, height, video = false, eager = false, class: cls } = Astro.props;
+const src = mediaFile(name, video ? VIDEO_EXTS : IMAGE_EXTS);
+const poster = video ? mediaFile(`${name}-poster`, IMAGE_EXTS) : null;
+const want = video ? `${name}.mp4` : `${name}.png (or .webp)`;
+---
+
+<figure class:list={["media", cls]} style={`aspect-ratio: ${width} / ${height}`}>
+  {
+    src && video ? (
+      <video src={src} poster={poster ?? undefined} width={width} height={height} controls preload="metadata" playsinline>
+        <track kind="captions" />
+      </video>
+    ) : src ? (
+      <img src={src} alt={alt} width={width} height={height} loading={eager ? "eager" : "lazy"} decoding="async" />
+    ) : (
+      <div class="slot" role="img" aria-label={`${video ? "Video" : "Picture"} to come: ${alt}`}>
+        <span class="slot-kind">{video ? "Video" : "Screenshot"}</span>
+        <span class="slot-what">{alt}</span>
+        {!INDEXABLE && (
+          <span class="slot-file">
+            public/media/{want} · {width} × {height}
+          </span>
+        )}
+      </div>
+    )
+  }
+</figure>
+
+<style>
+  .media {
+    margin: 0;
+    width: 100%;
+    border-radius: 10px;
+    overflow: hidden;
+    background: var(--surface);
+    border: 1px solid var(--line);
+  }
+  img,
+  video {
+    display: block;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+  }
+  .slot {
+    height: 100%;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 0.5rem;
+    padding: 1.5rem;
+    text-align: center;
+    background-image: repeating-linear-gradient(
+      -45deg,
+      transparent 0 14px,
+      var(--tint) 14px 15px
+    );
+  }
+  .slot-kind {
+    font-family: var(--mono);
+    font-size: 0.6875rem;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--ink-3);
+  }
+  .slot-what {
+    max-width: 34ch;
+    color: var(--ink-2);
+    font-size: 0.9375rem;
+  }
+  .slot-file {
+    font-family: var(--mono);
+    font-size: 0.6875rem;
+    color: var(--ink-3);
+  }
+</style>

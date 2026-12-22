@@ -15,7 +15,10 @@ on:
   push:
     branches: [master]
     tags: ["v*"]
+    # The website (website/) builds and deploys on its own server.
+    paths-ignore: ["website/**"]
   pull_request:
+    paths-ignore: ["website/**"]
   workflow_dispatch:
 
 permissions:

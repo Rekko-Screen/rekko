@@ -1,0 +1,54 @@
+---
+// The app's CHANGELOG.md, as it is in the repository.
+import Base from "../layouts/Base.astro";
+import { Content } from "../../../CHANGELOG.md";
+import { links } from "../lib/site.ts";
+---
+
+<Base
+  title="Changelog"
+  description="Every version of Rekko, the free and open source screen recorder, and what changed in it."
+>
+  <section class="page-head">
+    <div class="narrow">
+      <h1>Changelog</h1>
+      <p class="lead">
+        What changed in each version of Rekko. The files for every version are on
+        <a href={links.releases}>GitHub releases</a>.
+      </p>
+    </div>
+  </section>
+  <article class="narrow prose changelog">
+    <Content />
+  </article>
+</Base>
+
+<style>
+  /* The file's own title and introduction repeat the page head. */
+  .changelog :global(> h1:first-child),
+  .changelog :global(> h1:first-child + p) {
+    display: none;
+  }
+  .changelog :global(h2) {
+    border-top: 1px solid var(--line);
+    padding-top: 2.5rem;
+    margin-top: 2.5rem;
+    font-size: 1.5rem;
+  }
+  .changelog :global(h2:first-of-type) {
+    border-top: 0;
+    padding-top: 0;
+    margin-top: 0;
+  }
+  .changelog :global(h3) {
+    font-size: 0.8125rem;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: var(--ink-2);
+    margin-top: 1.75rem;
+  }
+  .changelog {
+    font-size: 1rem;
+  }
+</style>

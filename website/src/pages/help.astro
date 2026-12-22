@@ -1,0 +1,134 @@
+---
+import Base from "../layouts/Base.astro";
+import { links } from "../lib/site.ts";
+---
+
+<Base
+  title="Help"
+  description="Answers to common questions about Rekko, and fixes for recording problems on Windows, Linux and macOS."
+>
+  <section class="page-head">
+    <div class="narrow">
+      <h1>Help</h1>
+      <p class="lead">
+        Common questions, and what to do when something doesn't record the way it should. Still
+        stuck? <a href={links.issues}>Open an issue</a> and attach your log file.
+      </p>
+    </div>
+  </section>
+
+  <article class="narrow prose">
+    <h2 id="questions">Questions</h2>
+
+    <h3>Is Rekko really free?</h3>
+    <p>
+      Yes. Rekko is free software under the GNU AGPL v3.0 or later. There's no paid version, no
+      trial, no account and no watermark on your videos. The code is on
+      <a href={links.github}>GitHub</a>.
+    </p>
+
+    <h3>Does Rekko send my recordings anywhere?</h3>
+    <p>
+      No. Recordings, screenshots and notes stay on your computer. The only connection Rekko makes
+      is to GitHub, to see whether a new version is out and to download it when you ask.
+    </p>
+
+    <h3>Where are my recordings?</h3>
+    <p>
+      In a <code>Rekko</code> folder inside your Videos folder (sound-only recordings go to Music,
+      screenshots to Pictures). You can choose other folders in Settings. The recordings list in
+      Rekko also opens a file or shows it in its folder.
+    </p>
+
+    <h3>What are the keyboard shortcuts?</h3>
+    <p>
+      <kbd>Alt</kbd> + <kbd>R</kbd> starts and stops a recording and <kbd>Alt</kbd> + <kbd>P</kbd>
+      takes a screenshot. On a Mac, use <kbd>Option</kbd> instead of <kbd>Alt</kbd>. You can change
+      them all in Settings.
+    </p>
+
+    <h3>What is the “- Edited” file next to my recording?</h3>
+    <p>
+      The edited copy: Rekko's smart zoom, click ripples, cut pauses, 60 fps and smooth cursor,
+      each with its own switch in Settings. Your original recording is never changed, and you can
+      make an edited copy later from the recordings list.
+    </p>
+
+    <h3>How do updates work?</h3>
+    <p>
+      Rekko tells you when a new version is out and installs it in one click. It downloads the
+      file for your system, your processor and the way you installed it. Automatic updates are
+      off until you turn them on in Settings.
+    </p>
+
+    <h3>Why does Windows ask for permission each time Rekko starts?</h3>
+    <p>
+      Rekko runs as administrator on Windows, so Windows asks (UAC) at each launch.
+    </p>
+
+    <h3>Why does Windows or macOS warn me about the file?</h3>
+    <p>
+      The builds aren't code-signed yet. On Windows, choose <strong>More info → Run anyway</strong>
+      when SmartScreen warns. On a Mac, right-click Rekko and choose <strong>Open</strong> the first
+      time. Signed builds are planned.
+    </p>
+
+    <h2 id="troubleshooting">Troubleshooting</h2>
+
+    <h3>Windows</h3>
+    <ul>
+      <li>
+        <strong>Recording fails on a Windows “N” edition:</strong> install the Media Feature Pack.
+      </li>
+      <li>
+        <strong>The graphics card encoder fails:</strong> set <strong>Encoder</strong> to
+        <strong>CPU</strong> in Settings. Rekko also switches by itself.
+      </li>
+    </ul>
+
+    <h3>macOS</h3>
+    <ul>
+      <li>
+        <strong>The recording is black, or Rekko can't record:</strong> turn Rekko on in System
+        Settings → Privacy & Security → Screen Recording, then open Rekko again.
+      </li>
+      <li>
+        <strong>No system sound:</strong> recording the system sound needs macOS 14.2 or newer.
+      </li>
+    </ul>
+
+    <h3>Linux</h3>
+    <ul>
+      <li>
+        <strong>No system sound:</strong> check that PipeWire (with pipewire-pulse) or PulseAudio is
+        running. Rekko records what plays on the default output.
+      </li>
+      <li>
+        <strong>Nothing is recorded on Wayland:</strong> install your desktop's xdg-desktop-portal
+        (GNOME, KDE, wlroots…) and pick a screen when asked.
+      </li>
+      <li>
+        <strong>A window can't be picked, or shortcuts don't work, on Wayland:</strong> Wayland
+        doesn't let apps choose single windows, and some desktops don't pass global shortcuts to
+        apps. Record the screen or an area, and use the buttons. An X11 session has every feature.
+      </li>
+    </ul>
+
+    <h2 id="report">Reporting a problem</h2>
+    <p>
+      Open an <a href={links.newIssue}>issue on GitHub</a> with your system and its version, your
+      processor, the Rekko version and how you installed it, and what you recorded. Attach
+      <code>rekko.log</code>: in Rekko, go to <strong>Settings → About</strong> and open the log
+      file. It is in:
+    </p>
+    <ul>
+      <li>Windows: <code>%LOCALAPPDATA%\Rekko</code></li>
+      <li>Linux: <code>~/.local/share/Rekko</code></li>
+      <li>macOS: <code>~/Library/Application Support/Rekko</code></li>
+    </ul>
+    <p>
+      Security problems should not go in public issues. Report them privately as
+      <a href={links.securityPolicy}>the security policy</a> explains.
+    </p>
+  </article>
+</Base>

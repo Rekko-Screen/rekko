@@ -1,0 +1,87 @@
+---
+import "@fontsource-variable/archivo";
+import "@fontsource/martian-mono/400.css";
+import "@fontsource/martian-mono/500.css";
+import "../styles/global.css";
+import Header from "../components/Header.astro";
+import Footer from "../components/Footer.astro";
+import { INDEXABLE } from "../lib/site.ts";
+import { getRelease } from "../lib/release.ts";
+import { mediaFile } from "../lib/media.ts";
+
+interface Props {
+  title: string;
+  description: string;
+  /** Leave out the site name after the title (the home page). */
+  bare?: boolean;
+}
+
+const { title, description, bare = false } = Astro.props;
+const fullTitle = bare ? title : `${title} · Rekko`;
+// Pages are built as /name.html and served as /name.
+const path = Astro.url.pathname.replace(/\.html$/, "").replace(/\/index$/, "/");
+const canonical = new URL(path, Astro.site).href;
+const release = await getRelease();
+const ogImage = mediaFile("social-card", ["png", "jpg"]);
+
+// Structured data for search engines, only when the site may be indexed.
+const jsonLd = INDEXABLE
+  ? JSON.stringify({
+      "@context": "https://schema.org",
+      "@type": "SoftwareApplication",
+      name: "Rekko Screen Recorder",
+      alternateName: "Rekko",
+      applicationCategory: "MultimediaApplication",
+      operatingSystem: "Windows 10, Windows 11, Linux, macOS 12.3+",
+      softwareVersion: release.version,
+      license: "https://www.gnu.org/licenses/agpl-3.0.html",
+      isAccessibleForFree: true,
+      offers: { "@type": "Offer", price: "0", priceCurrency: "USD" },
+      downloadUrl: new URL("/download", Astro.site).href,
+      codeRepository: "https://github.com/toscani-tenekeu/rekko",
+      url: Astro.site?.href,
+      description,
+    })
+  : null;
+---
+
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>{fullTitle}</title>
+    <meta name="description" content={description} />
+    <meta name="color-scheme" content="dark light" />
+    <meta name="theme-color" content="#161618" media="(prefers-color-scheme: dark)" />
+    <meta name="theme-color" content="#f4f4f6" media="(prefers-color-scheme: light)" />
+    <link rel="icon" type="image/png" href="/favicon.png" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    {
+      INDEXABLE ? (
+        <>
+          <link rel="canonical" href={canonical} />
+          <link rel="sitemap" href="/sitemap-index.xml" />
+          <meta property="og:type" content="website" />
+          <meta property="og:site_name" content="Rekko" />
+          <meta property="og:title" content={fullTitle} />
+          <meta property="og:description" content={description} />
+          <meta property="og:url" content={canonical} />
+          {ogImage && <meta property="og:image" content={new URL(ogImage, Astro.site).href} />}
+          <meta name="twitter:card" content={ogImage ? "summary_large_image" : "summary"} />
+          <script type="application/ld+json" set:html={jsonLd} />
+        </>
+      ) : (
+        <meta name="robots" content="noindex, nofollow, noarchive, nosnippet, noimageindex" />
+      )
+    }
+  </head>
+  <body>
+    <a class="skip" href="#main">Skip to content</a>
+    <Header />
+    <main id="main">
+      <slot />
+    </main>
+    <Footer version={release.version} />
+  </body>
+</html>

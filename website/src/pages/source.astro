@@ -1,0 +1,126 @@
+---
+import Base from "../layouts/Base.astro";
+import { links } from "../lib/site.ts";
+---
+
+<Base
+  title="Source code"
+  description="How Rekko is built: a Rust core and a SolidJS interface made with Tauri, using each system's own screen and sound capture. Build it from source on Windows, Linux or macOS."
+>
+  <section class="page-head">
+    <div class="narrow">
+      <p class="eyebrow">AGPL-3.0-or-later</p>
+      <h1>Source code</h1>
+      <p class="lead">
+        Rekko is open source. Read it, build it, change it, and send your changes back if you'd like
+        to. The code is at <a href={links.github}>github.com/toscani-tenekeu/rekko</a>.
+      </p>
+    </div>
+  </section>
+
+  <article class="narrow prose">
+    <h2 id="how-it-works">How it works</h2>
+    <p>
+      Rekko is a <a href="https://tauri.app/">Tauri</a> app: a Rust core and a SolidJS interface,
+      the same on every system. Only the parts that talk to the system differ, each in its own
+      folder under <code>src-tauri/src/platform/</code>.
+    </p>
+    <table>
+      <thead>
+        <tr><th></th><th>Windows</th><th>Linux</th><th>macOS</th></tr>
+      </thead>
+      <tbody>
+        <tr><th scope="row">Screen</th><td>Windows Graphics Capture</td><td>X11, or PipeWire through the screen-sharing portal</td><td>ScreenCaptureKit</td></tr>
+        <tr><th scope="row">Sound</th><td>WASAPI</td><td>PulseAudio / PipeWire</td><td>Core Audio (a process tap for system sound)</td></tr>
+        <tr><th scope="row">Encoding</th><td>Media Foundation (graphics card or processor)</td><td>FFmpeg with x264, x265 and LAME</td><td>FFmpeg with VideoToolbox, AudioToolbox and LAME</td></tr>
+        <tr><th scope="row">Pointer and keys</th><td>Windows hooks</td><td>X11</td><td>Core Graphics</td></tr>
+      </tbody>
+    </table>
+    <p>
+      The code layout, folder by folder, is in
+      <a href={links.codeLayout}>CONTRIBUTING.md</a>.
+    </p>
+
+    <h2 id="build">Build from source</h2>
+    <p>
+      You need <a href="https://rustup.rs/">Rust</a> 1.88 or newer and
+      <a href="https://nodejs.org/">Node.js</a> 20.19+ or 22.12+, plus, for your system:
+    </p>
+    <ul>
+      <li>
+        <strong>Windows:</strong> the
+        <a href="https://visualstudio.microsoft.com/visual-cpp-build-tools/">Microsoft C++ Build Tools</a>
+        (“Desktop development with C++”).
+      </li>
+      <li>
+        <strong>Linux (Debian, Ubuntu):</strong>
+        <pre><code>sudo apt install libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev \
+  librsvg2-dev libpipewire-0.3-dev libasound2-dev libxdo-dev libssl-dev \
+  clang nasm cmake pkg-config zlib1g-dev</code></pre>
+        With PipeWire older than 1.0 (Ubuntu 22.04), first run
+        <code>tools/pipewire-headers.sh ~/pw</code> and
+        <code>export PKG_CONFIG_PATH=~/pw/pkgconfig</code>.
+      </li>
+      <li><strong>macOS:</strong> the Xcode command line tools (<code>xcode-select --install</code>).</li>
+    </ul>
+    <p>On Linux and macOS, build Rekko's FFmpeg once (it takes a few minutes) before the app:</p>
+    <pre><code>host=$(rustc -vV | sed -n 's/host: //p')
+tools/build-ffmpeg.sh "$host" "src-tauri/binaries/rekko-ffmpeg-$host"</code></pre>
+    <p>Then, on every system:</p>
+    <pre><code>git clone https://github.com/toscani-tenekeu/rekko.git
+cd rekko
+npm install
+npm run tauri dev                  # run with hot reload
+npm run tauri build -- --no-bundle # build the app (src-tauri/target/release)
+npm test                           # UI tests (Rust: cargo test in src-tauri)</code></pre>
+    <p>
+      Merging a new version into <code>master</code> builds, tests and publishes every file
+      automatically.
+    </p>
+
+    <h2 id="contribute">Contribute</h2>
+    <p>
+      Bug reports, ideas, documentation fixes and code are all welcome.
+      <a href={links.contributing}>CONTRIBUTING.md</a> explains how to set up, how to send a change
+      and what a good bug report has in it. For anything bigger than a small fix, open an issue
+      first so the approach can be agreed before you spend time on it. Everyone taking part follows
+      the <a href={links.codeOfConduct}>Code of Conduct</a>.
+    </p>
+
+    <h2 id="roadmap">Roadmap and known limitations</h2>
+    <ul>
+      <li>The camera bubble and drawing on the screen are Windows only for now.</li>
+      <li>Linux encodes on the processor. A graphics card encoder (VA-API) is planned.</li>
+      <li>The smooth cursor isn't on macOS yet.</li>
+      <li>
+        The builds aren't code-signed yet, so SmartScreen (Windows) and Gatekeeper (macOS) warn the
+        first time. Signed builds are planned.
+      </li>
+      <li>On Windows, a permission prompt (UAC) appears at each launch, since Rekko runs as administrator.</li>
+      <li>Linux: no 32-bit or ARMv7 build.</li>
+    </ul>
+
+    <h2 id="license">License</h2>
+    <p>
+      Rekko is licensed under the <a href={links.license}>GNU Affero General Public License v3.0
+      or later</a>. Parts that come from elsewhere keep their own licenses:
+    </p>
+    <ul>
+      <li>
+        The vendored <a href={links.windowsCapture}>windows-capture</a> library keeps its MIT
+        license.
+      </li>
+      <li>
+        On Linux and macOS, Rekko ships <code>rekko-ffmpeg</code>, a separate program built from an
+        unchanged <a href="https://ffmpeg.org/">FFmpeg</a> release by
+        <a href={links.buildFfmpeg}>tools/build-ffmpeg.sh</a>: under the GPL on Linux (it includes
+        x264 and x265) and the LGPL on macOS. Each release has those sources, unchanged, in
+        <code>Rekko_&lt;version&gt;_ffmpeg_sources.tar.gz</code>.
+      </li>
+      <li>
+        The camera background blur uses Google MediaPipe's Selfie Segmentation model, under the
+        Apache License 2.0 (<a href={links.modelNotice}>notice</a>).
+      </li>
+    </ul>
+  </article>
+</Base>

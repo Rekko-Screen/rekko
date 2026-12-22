@@ -1,0 +1,265 @@
+---
+import Base from "../layouts/Base.astro";
+import DownloadButton from "../components/DownloadButton.astro";
+import FileTable from "../components/FileTable.astro";
+import { links } from "../lib/site.ts";
+import { formatDate, formatSize, getRelease } from "../lib/release.ts";
+
+const release = await getRelease();
+const v = release.version;
+const src = (ext: string) => `${links.github}/archive/refs/tags/${release.tag}.${ext}`;
+---
+
+<Base
+  title={`Download Rekko ${v}`}
+  description={`Download Rekko ${v}, the free and open source screen recorder: installers, MSI and portable files for Windows (x64, x86, ARM64), .deb, .rpm and AppImage for Linux, and a universal app for macOS.`}
+>
+  <section class="page-head">
+    <div class="wrap">
+      <p class="eyebrow"><span class="dot"></span>Version {v}{release.date && <> · {formatDate(release.date)}</>}</p>
+      <h1>Download Rekko</h1>
+      <p class="lead">
+        Free, for Windows, Linux and macOS. Every file is built from the same code by the project's
+        public CI. <a href={release.notesUrl}>Release notes for {v}</a>.
+      </p>
+      <div class="top-dl">
+        <DownloadButton />
+      </div>
+      <nav class="jump" aria-label="Systems">
+        <a href="#windows">Windows</a>
+        <a href="#linux">Linux</a>
+        <a href="#macos">macOS</a>
+        <a href="#source">Source code</a>
+      </nav>
+    </div>
+  </section>
+
+  <section class="sys" id="windows">
+    <div class="wrap">
+      <h2>Windows</h2>
+      <p class="req">Windows 10 version 1903 or newer, or Windows 11.</p>
+      <FileTable arches={release.windows} />
+
+      <div class="cols">
+        <div>
+          <h3>Which file?</h3>
+          <p>
+            Most people want the <strong>installer</strong> for <strong>64-bit (x64)</strong>. Not
+            sure? Open Settings → System → About: “System type” says x64, x86 or ARM.
+          </p>
+          <ul>
+            <li><strong>Installer</strong> (<code>_Setup.exe</code>): installs Rekko for your account, with Start menu and desktop shortcuts. Remove it from Settings → Apps.</li>
+            <li><strong>MSI</strong> (<code>.msi</code>): installs Rekko for every user of the PC, in Program Files. Works with company deployment tools: <code>msiexec /i Rekko_{v}_x64.msi /qn</code></li>
+            <li><strong>Portable</strong> (<code>_portable.zip</code>): unzip anywhere and run <code>Rekko.exe</code>.</li>
+          </ul>
+        </div>
+        <div>
+          <h3>Before you start</h3>
+          <ul>
+            <li>Rekko needs the Microsoft Edge WebView2 runtime. Current Windows already has it, and the installer and the MSI add it when it's missing.</li>
+            <li>On Windows “N” editions, install the Media Feature Pack first.</li>
+            <li>Rekko runs as administrator, so Windows asks for permission each time it starts.</li>
+          </ul>
+          <div class="note">
+            <p>
+              The files aren't code-signed yet. If SmartScreen warns you, choose
+              <strong>More info → Run anyway</strong>. Signed builds are planned.
+            </p>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="sys" id="linux">
+    <div class="wrap">
+      <h2>Linux</h2>
+      <p class="req">
+        x64 or ARM64, glibc 2.35 or newer: Ubuntu 22.04, Debian 12, Fedora 38 and later.
+      </p>
+      <FileTable arches={release.linux} />
+
+      <div class="cols">
+        <div>
+          <h3>Install</h3>
+          <dl class="install">
+            <dt>Debian, Ubuntu, Mint, Pop!_OS</dt>
+            <dd><code>sudo apt install ./Rekko_{v}_linux_x64.deb</code></dd>
+            <dt>Fedora</dt>
+            <dd><code>sudo dnf install ./Rekko_{v}_linux_x64.rpm</code></dd>
+            <dt>openSUSE</dt>
+            <dd><code>sudo zypper install ./Rekko_{v}_linux_x64.rpm</code></dd>
+            <dt>Any distribution</dt>
+            <dd>
+              Make the AppImage executable (<code>chmod +x</code>) and run it, or unpack the
+              portable <code>.tar.gz</code> and run <code>Rekko/rekko</code>.
+            </dd>
+          </dl>
+          <p class="muted small">On an ARM64 computer, take the files with <code>arm64</code> instead of <code>x64</code>.</p>
+        </div>
+        <div>
+          <h3>What it needs</h3>
+          <ul>
+            <li>WebKitGTK 4.1.</li>
+            <li>PipeWire or PulseAudio for sound (every current desktop has one).</li>
+            <li>On Wayland, your desktop's screen-sharing portal (xdg-desktop-portal). Wayland asks which screen to share when a recording starts.</li>
+          </ul>
+          <p class="muted small">
+            Rekko brings its own small FFmpeg (<code>rekko-ffmpeg</code>) to encode, so nothing else
+            is needed.
+          </p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="sys" id="macos">
+    <div class="wrap">
+      <h2>macOS</h2>
+      <p class="req">macOS 12.3 or newer. One app for Apple silicon and Intel Macs.</p>
+      <FileTable arches={release.macos} />
+
+      <div class="cols">
+        <div>
+          <h3>Install</h3>
+          <ol>
+            <li>Open the <code>.dmg</code> and drag Rekko to Applications.</li>
+            <li>
+              The first time, macOS refuses to open it because the app isn't signed by Apple yet.
+              Right-click Rekko and choose <strong>Open</strong>, or open it once and then go to
+              System Settings → Privacy & Security → <strong>Open Anyway</strong>.
+            </li>
+            <li>Allow <strong>Screen Recording</strong> when macOS asks, and the microphone if you turn it on.</li>
+          </ol>
+        </div>
+        <div>
+          <h3>Good to know</h3>
+          <ul>
+            <li>System sound needs macOS 14.2 or newer.</li>
+            <li>After an update, macOS may ask for the Screen Recording permission again.</li>
+            <li>Encoding uses the Mac's own video encoder (VideoToolbox).</li>
+          </ul>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="sys" id="source">
+    <div class="wrap">
+      <h2>Source code</h2>
+      <p class="req">
+        Rekko is licensed under the <a href={links.license}>GNU AGPL v3.0 or later</a>.
+        <a href="/source">How to build it</a>.
+      </p>
+      <div class="table-scroll">
+        <table>
+          <thead>
+            <tr><th scope="col">File</th><th scope="col">What it is</th><th scope="col">Size</th></tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><a class="mono" href={src("tar.gz")}>rekko-{v}.tar.gz</a> · <a class="mono" href={src("zip")}>.zip</a></td>
+              <td>The source code of Rekko {v}.</td>
+              <td></td>
+            </tr>
+            {
+              release.sources.map((f) => (
+                <tr>
+                  <td><a class="mono" href={f.url}>{f.name}</a></td>
+                  <td>{f.hint}</td>
+                  <td class="size">{formatSize(f.size)}</td>
+                </tr>
+              ))
+            }
+          </tbody>
+        </table>
+      </div>
+      <p class="muted small after">
+        Older versions are on <a href={links.releases}>GitHub releases</a>. Rekko tells you when a
+        new version is out and can update itself.
+      </p>
+    </div>
+  </section>
+</Base>
+
+<style>
+  .top-dl {
+    margin-top: 2rem;
+  }
+  .jump {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+    margin-top: 2.5rem;
+  }
+  .jump a {
+    padding: 0.375rem 0.875rem;
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    text-decoration: none;
+    font-size: 0.9375rem;
+    color: var(--ink-2);
+  }
+  .jump a:hover {
+    color: var(--ink);
+    background: var(--tint);
+  }
+  .sys {
+    padding-block: 3.5rem;
+    border-top: 1px solid var(--line);
+  }
+  .sys h2 {
+    margin-bottom: 0.25rem;
+  }
+  .req {
+    color: var(--ink-2);
+    margin-bottom: 1.75rem;
+  }
+  .cols {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 3rem;
+    margin-top: 2.5rem;
+    font-size: 0.9688rem;
+  }
+  .cols h3 {
+    font-size: 1.0625rem;
+  }
+  .cols ul,
+  .cols ol {
+    padding-left: 1.25rem;
+    margin: 0 0 1rem;
+  }
+  .cols li {
+    margin-bottom: 0.5rem;
+  }
+  .cols li::marker {
+    color: var(--ink-3);
+  }
+  .install {
+    margin: 0 0 1rem;
+  }
+  .install dt {
+    font-weight: 600;
+    margin-top: 0.875rem;
+  }
+  .install dd {
+    margin: 0.25rem 0 0;
+  }
+  .small {
+    font-size: 0.875rem;
+  }
+  .after {
+    margin-top: 1rem;
+  }
+  .size {
+    white-space: nowrap;
+    color: var(--ink-2);
+  }
+  @media (max-width: 860px) {
+    .cols {
+      grid-template-columns: 1fr;
+      gap: 1.5rem;
+    }
+  }
+</style>

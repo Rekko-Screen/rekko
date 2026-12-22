@@ -1,0 +1,426 @@
+---
+import Base from "../layouts/Base.astro";
+import Media from "../components/Media.astro";
+import DownloadButton from "../components/DownloadButton.astro";
+import SystemsTable from "../components/SystemsTable.astro";
+import { links } from "../lib/site.ts";
+import { formatDate, getRelease } from "../lib/release.ts";
+
+const release = await getRelease();
+---
+
+<Base
+  bare
+  title="Rekko: free, open source screen recorder for Windows, Linux and macOS"
+  description="Record the whole screen, a window or an area, with your microphone and the system sound. Rekko is a free, open source screen recorder for Windows, Linux and macOS, with no account and no watermark."
+>
+  <section class="hero">
+    <div class="wrap hero-grid">
+      <div class="hero-text">
+        <p class="eyebrow"><span class="dot"></span>Free and open source · Windows, Linux, macOS</p>
+        <h1>The screen recorder that stays out of your way.</h1>
+        <p class="lead">
+          Record the whole screen, one window or an area you drag, with your voice and the sound of
+          your computer. When you stop, Rekko can make an edited copy that zooms in on what you were
+          doing and cuts the waiting.
+        </p>
+        <div class="hero-actions">
+          <DownloadButton />
+        </div>
+        <ul class="facts" aria-label="In short">
+          <li>No account</li>
+          <li>No watermark</li>
+          <li>No ads</li>
+          <li>Recordings stay on your computer</li>
+        </ul>
+      </div>
+    </div>
+    <div class="wrap">
+      <Media
+        name="hero"
+        alt="The Rekko window, ready to record, with the screen, window and area choices and the sound levels"
+        width={2048}
+        height={1152}
+        eager
+        class="hero-shot"
+      />
+    </div>
+  </section>
+
+  <section class="section" id="features">
+    <div class="wrap">
+      <header class="sec-head">
+        <p class="eyebrow">Features</p>
+        <h2>What Rekko does</h2>
+      </header>
+
+      <div class="feature">
+        <div class="feature-text">
+          <h3>Pick exactly what to record</h3>
+          <p>
+            The whole screen, a single window, or an area: the screen dims and you drag over the part
+            you want. A red outline shows the area while you record, and it never shows up in the
+            video.
+          </p>
+          <p>
+            A countdown gives you a moment before it starts. Pause, resume or start over whenever you
+            need to.
+          </p>
+        </div>
+        <Media
+          name="area-selection"
+          alt="Choosing an area: the screen dims and a rectangle is dragged over one part of it"
+          width={1600}
+          height={1000}
+        />
+      </div>
+
+      <div class="feature flip">
+        <div class="feature-text">
+          <h3>Sound you won't have to fix later</h3>
+          <p>
+            Your microphone, your computer's sound, or both, with live level traces so you can see
+            it's working before you start. On laptops, the built-in microphones are mixed so your
+            voice never cancels itself out.
+          </p>
+          <p>
+            Turn on noise removal and a steady voice volume, or leave the video out and record sound
+            only.
+          </p>
+        </div>
+        <Media
+          name="sound"
+          alt="The sound settings: microphone and system sound, each with its live level trace"
+          width={1600}
+          height={1000}
+        />
+      </div>
+
+      <div class="feature">
+        <div class="feature-text">
+          <h3>An edited copy, made for tutorials</h3>
+          <p>
+            When you stop, Rekko can make a second file next to the first. Its smart zoom watches
+            where the screen changes (the line you're typing, the output of a command, what the pointer
+            shows while you talk) and moves in on it.
+          </p>
+          <p>
+            Click ripples show where you clicked. Silent pauses are cut and long waits sped up. The
+            video is smoothed to 60 fps and the cursor glides instead of jumping. Each of these has
+            its own switch, and your original recording is never changed.
+          </p>
+        </div>
+        <Media
+          name="edited-copy"
+          alt="A recording and its edited copy, side by side: the copy zooms in on the code being typed"
+          width={1920}
+          height={1080}
+          video
+        />
+      </div>
+
+      <div class="feature flip">
+        <div class="feature-text">
+          <h3>Shortcuts, screenshots and your recordings</h3>
+          <p>
+            <kbd>Alt</kbd> + <kbd>R</kbd> starts and stops a recording, <kbd>Alt</kbd> + <kbd>P</kbd>
+            takes a screenshot (<kbd>Option</kbd> on a Mac). Screenshots of the screen, a window or an
+            area are saved as PNG and copied to the clipboard. Every shortcut can be changed.
+          </p>
+          <p>
+            The recordings list opens a file, shows it in its folder, makes an edited copy later, or
+            moves several to the trash at once.
+          </p>
+        </div>
+        <Media
+          name="recordings"
+          alt="The recordings list with recent videos, sound recordings and screenshots"
+          width={1600}
+          height={1000}
+        />
+      </div>
+
+      <div class="also">
+        <h3>Also in Rekko</h3>
+        <dl>
+          <div>
+            <dt>Formats</dt>
+            <dd>
+              MP4 (H.264 or HEVC) and WMV for video. M4A, MP3, WAV, FLAC and WMA for sound. Formats
+              your computer can't write are greyed out.
+            </dd>
+          </div>
+          <div>
+            <dt>Quality</dt>
+            <dd>
+              Original size, 4K, 2K, Full HD and down to 144p, at 15, 30 or 60 fps, with the
+              bitrates you choose. Rekko never enlarges.
+            </dd>
+          </div>
+          <div>
+            <dt>Crash-safe</dt>
+            <dd>A recording stays playable even if the app or the encoder stops halfway.</dd>
+          </div>
+          <div>
+            <dt>Updates</dt>
+            <dd>
+              A notice when a new version is out and a one-click install. Automatic updates are
+              there too, off until you turn them on.
+            </dd>
+          </div>
+          <div>
+            <dt>Camera bubble</dt>
+            <dd>
+              Your camera in a corner of the video, with its background blurred or removed, worked
+              out on your computer. Windows for now.
+            </dd>
+          </div>
+          <div>
+            <dt>Draw on the screen</dt>
+            <dd>Pen lines, ellipses and arrows while you record, drawn into the video. Windows for now.</dd>
+          </div>
+          <div>
+            <dt>Notes</dt>
+            <dd>
+              A window for what you want to say, left out of the recording on Windows and macOS.
+              Your notes stay on your computer.
+            </dd>
+          </div>
+          <div>
+            <dt>Your folders</dt>
+            <dd>
+              Files go to a Rekko folder in your Videos, Music and Pictures folders, or wherever you
+              choose. Light, dark, or the same theme as your system.
+            </dd>
+          </div>
+        </dl>
+      </div>
+    </div>
+  </section>
+
+  <section class="section" id="systems">
+    <div class="wrap">
+      <header class="sec-head">
+        <p class="eyebrow">Windows, Linux, macOS</p>
+        <h2>One app, built for each system</h2>
+        <p class="lead">
+          Rekko uses each system's own way of capturing the screen and the sound. A few features
+          depend on what the system allows, and Rekko's settings tell you which ones are off and why.
+        </p>
+      </header>
+      <SystemsTable />
+    </div>
+  </section>
+
+  <section class="section" id="open-source">
+    <div class="wrap os-grid">
+      <div>
+        <p class="eyebrow">Open source</p>
+        <h2>Free, and yours to read</h2>
+        <p>
+          Rekko is free software under the GNU Affero General Public License. There's no trial, no
+          paid version and no sign-up. You can read every line of the code, build it yourself and
+          change it.
+        </p>
+        <p>
+          Your recordings never leave your computer. The only connection Rekko makes is to GitHub,
+          to see whether a new version is out.
+        </p>
+        <p>
+          Every release is built, tested and published by the project's public CI, from the code on
+          GitHub. Rekko is a Rust core with a SolidJS interface, made with Tauri.
+        </p>
+      </div>
+      <ul class="os-links">
+        <li>
+          <a href={links.github}>
+            <strong>Read the code</strong>
+            <span>The whole app on GitHub, under AGPL-3.0</span>
+          </a>
+        </li>
+        <li>
+          <a href="/source">
+            <strong>Build it yourself</strong>
+            <span>What you need on each system, and how the parts fit</span>
+          </a>
+        </li>
+        <li>
+          <a href={links.issues}>
+            <strong>Report a bug or ask for a feature</strong>
+            <span>Issues are open to everyone</span>
+          </a>
+        </li>
+        <li>
+          <a href={links.contributing}>
+            <strong>Contribute</strong>
+            <span>Code, docs and bug reports are all welcome</span>
+          </a>
+        </li>
+      </ul>
+    </div>
+  </section>
+
+  <section class="section cta">
+    <div class="wrap cta-inner">
+      <div>
+        <h2>Get Rekko {release.version}</h2>
+        <p class="muted">
+          {release.date && <>Released {formatDate(release.date)}. </>}
+          <a href="/changelog">See what's new</a>.
+        </p>
+      </div>
+      <DownloadButton />
+    </div>
+  </section>
+</Base>
+
+<style>
+  .hero {
+    padding-block: 5rem 0;
+  }
+  .hero-text {
+    max-width: 46rem;
+  }
+  .hero-actions {
+    margin-top: 2rem;
+  }
+  .facts {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem 1.5rem;
+    list-style: none;
+    padding: 0;
+    margin: 2rem 0 0;
+    font-size: 0.9375rem;
+    color: var(--ink-2);
+  }
+  .facts li {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+  }
+  .facts li::before {
+    content: "";
+    width: 0.875rem;
+    height: 0.875rem;
+    flex: none;
+    background: var(--green);
+    mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M3 8.5l3.2 3L13 4.8' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / contain no-repeat;
+  }
+  .hero :global(.hero-shot) {
+    margin-top: 3.5rem;
+    border-radius: 12px;
+  }
+
+  .sec-head {
+    margin-bottom: 3.5rem;
+    max-width: 44rem;
+  }
+
+  .feature {
+    display: grid;
+    grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
+    gap: 3.5rem;
+    align-items: center;
+    padding-block: 2.5rem;
+  }
+  .feature.flip {
+    grid-template-columns: minmax(0, 7fr) minmax(0, 5fr);
+  }
+  .feature.flip .feature-text {
+    order: 2;
+  }
+  .feature-text p {
+    color: var(--ink-2);
+  }
+  .feature-text h3 {
+    font-size: 1.5rem;
+    margin-bottom: 1rem;
+  }
+
+  .also {
+    margin-top: 4rem;
+    padding-top: 3rem;
+    border-top: 1px solid var(--line);
+  }
+  .also h3 {
+    font-size: 1.25rem;
+    margin-bottom: 2rem;
+  }
+  .also dl {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(15rem, 1fr));
+    gap: 2rem 2.5rem;
+    margin: 0;
+  }
+  .also dt {
+    font-weight: 600;
+    margin-bottom: 0.375rem;
+  }
+  .also dd {
+    margin: 0;
+    color: var(--ink-2);
+    font-size: 0.9375rem;
+  }
+
+  .os-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: 4rem;
+    align-items: start;
+  }
+  .os-grid p {
+    color: var(--ink-2);
+  }
+  .os-links {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+  }
+  .os-links li + li {
+    border-top: 1px solid var(--line);
+  }
+  .os-links a {
+    display: grid;
+    gap: 0.125rem;
+    padding: 1.125rem 1.25rem;
+    text-decoration: none;
+  }
+  .os-links a:hover {
+    background: var(--tint);
+  }
+  .os-links span {
+    color: var(--ink-2);
+    font-size: 0.9375rem;
+  }
+
+  .cta-inner {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 2rem;
+    flex-wrap: wrap;
+  }
+  .cta h2 {
+    margin-bottom: 0.5rem;
+  }
+  .cta p {
+    margin: 0;
+  }
+
+  @media (max-width: 860px) {
+    .hero {
+      padding-top: 3rem;
+    }
+    .feature,
+    .os-grid {
+      grid-template-columns: 1fr;
+      gap: 1.75rem;
+    }
+    .feature.flip .feature-text {
+      order: 0;
+    }
+  }
+</style>

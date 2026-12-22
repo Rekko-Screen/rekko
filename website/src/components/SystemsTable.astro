@@ -1,0 +1,104 @@
+---
+// What works on which system, as in the app's README ("What differs between
+// systems"). Keep the two in step.
+
+type Cell = "yes" | "no" | { text: string; ok: boolean };
+const rows: [string, Cell, Cell, Cell, Cell][] = [
+  ["Screen, area, sound only, screenshots", "yes", "yes", { text: "Yes¹", ok: true }, "yes"],
+  ["Pick one window to record", "yes", "yes", "no", "yes"],
+  ["System sound", "yes", "yes", "yes", { text: "macOS 14.2+", ok: true }],
+  ["Encoding on the graphics card", "yes", { text: "No, processor", ok: false }, { text: "No, processor", ok: false }, { text: "Yes, VideoToolbox", ok: true }],
+  ["Hide the pointer", "yes", "yes", "no", "yes"],
+  ["Smart zoom on typing and clicks", "yes", "yes", { text: "No²", ok: false }, "yes"],
+  ["Smooth cursor", "yes", "yes", { text: "No²", ok: false }, "no"],
+  ["Hide Rekko in recordings", "yes", "no", "no", "yes"],
+  ["Camera bubble", "yes", "no", "no", "no"],
+  ["Draw on the screen while recording", "yes", "no", "no", "no"],
+  ["Global shortcuts", "yes", "yes", { text: "Not always³", ok: false }, "yes"],
+];
+const cell = (c: Cell) =>
+  c === "yes" ? { text: "Yes", ok: true } : c === "no" ? { text: "No", ok: false } : c;
+---
+
+<div class="table-scroll">
+  <table>
+    <thead>
+      <tr>
+        <th scope="col"><span class="sr">Feature</span></th>
+        <th scope="col">Windows</th>
+        <th scope="col">Linux (X11)</th>
+        <th scope="col">Linux (Wayland)</th>
+        <th scope="col">macOS</th>
+      </tr>
+    </thead>
+    <tbody>
+      {
+        rows.map(([name, ...cells]) => (
+          <tr>
+            <th scope="row">{name}</th>
+            {cells.map((c) => {
+              const { text, ok } = cell(c);
+              return (
+                <td class:list={["state", ok ? "ok" : "off"]}>
+                  <span class="mark" aria-hidden="true" />
+                  {text}
+                </td>
+              );
+            })}
+          </tr>
+        ))
+      }
+    </tbody>
+  </table>
+</div>
+<ol class="footnotes">
+  <li>Wayland asks you which screen to share when a recording starts.</li>
+  <li>
+    Wayland doesn't let apps follow the pointer or the keyboard. The smart zoom rules that read the
+    screen (the line that changes, command output) still work.
+  </li>
+  <li>Wayland desktops may not pass global shortcuts to apps. The buttons always work.</li>
+</ol>
+
+<style>
+  tbody th {
+    font-weight: 500;
+  }
+  .state {
+    white-space: nowrap;
+  }
+  .mark {
+    display: inline-block;
+    width: 0.5rem;
+    height: 0.5rem;
+    border-radius: 50%;
+    margin-right: 0.5rem;
+    vertical-align: 0.1em;
+  }
+  .ok .mark {
+    background: var(--green);
+  }
+  .off {
+    color: var(--ink-3);
+  }
+  .off .mark {
+    background: transparent;
+    box-shadow: inset 0 0 0 1.5px var(--ink-3);
+  }
+  .sr {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  .footnotes {
+    margin: 1rem 0 0;
+    padding-left: 1.25rem;
+    font-size: 0.875rem;
+    color: var(--ink-2);
+  }
+  .footnotes li {
+    margin-bottom: 0.25rem;
+  }
+</style>

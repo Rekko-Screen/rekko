@@ -1,0 +1,105 @@
+---
+// The main download button. Without JavaScript it opens the download page;
+// with it, it offers the file for the visitor's system and processor.
+import { formatSize, getRelease, type ReleaseFile } from "../lib/release.ts";
+
+const release = await getRelease();
+const pick = (arch: { files: ReleaseFile[] } | undefined, kind: string) =>
+  arch?.files.find((f) => f.kind === kind);
+const choice = (label: string, f?: ReleaseFile) =>
+  f ? { label, url: f.url, name: f.name, size: formatSize(f.size) } : null;
+
+const choices = {
+  "win-x64": choice("Download for Windows", pick(release.windows.find((a) => a.id === "x64"), "setup")),
+  "win-x86": choice("Download for Windows (32-bit)", pick(release.windows.find((a) => a.id === "x86"), "setup")),
+  "win-arm64": choice("Download for Windows on ARM", pick(release.windows.find((a) => a.id === "arm64"), "setup")),
+  mac: choice("Download for macOS", pick(release.macos[0], "dmg")),
+};
+---
+
+<div class="dl" data-dl data-choices={JSON.stringify(choices)}>
+  <a class="btn btn-primary" href="/download" data-dl-link>
+    <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11"></path><path d="m7 10 5 5 5-5"></path><path d="M5 20h14"></path></svg>
+    <span data-dl-label>Download Rekko</span>
+  </a>
+  <p class="dl-meta" data-dl-meta>
+    Version {release.version} for Windows, Linux and macOS
+  </p>
+</div>
+
+<script>
+  type Choice = { label: string; url: string; name: string; size: string } | null;
+
+  async function detect(): Promise<string> {
+    const ua = navigator.userAgent;
+    const data = (navigator as Navigator & { userAgentData?: any }).userAgentData;
+    if (/Android|iPhone|iPad|iPod/i.test(ua) || data?.mobile) return "mobile";
+    if (/Mac OS X|Macintosh/.test(ua)) return navigator.maxTouchPoints > 1 ? "mobile" : "mac";
+    if (/Linux|X11|CrOS/.test(ua) && !/Windows/.test(ua)) return /CrOS/.test(ua) ? "other" : "linux";
+    if (/Windows/.test(ua)) {
+      if (/ARM64|aarch64/i.test(ua)) return "win-arm64";
+      // Chromium browsers always say "Win64; x64"; their hints tell the truth.
+      try {
+        const hints = await data?.getHighEntropyValues?.(["architecture", "bitness"]);
+        if (hints?.architecture === "arm") return "win-arm64";
+        if (hints?.bitness === "32") return "win-x86";
+        if (hints?.architecture) return "win-x64";
+      } catch {
+        /* fall back on the user agent */
+      }
+      return /WOW64|Win64|x64|amd64/i.test(ua) ? "win-x64" : "win-x86";
+    }
+    return "other";
+  }
+
+  for (const el of document.querySelectorAll<HTMLElement>("[data-dl]")) {
+    const choices = JSON.parse(el.dataset.choices ?? "{}") as Record<string, Choice>;
+    const link = el.querySelector<HTMLAnchorElement>("[data-dl-link]")!;
+    const label = el.querySelector<HTMLElement>("[data-dl-label]")!;
+    const meta = el.querySelector<HTMLElement>("[data-dl-meta]")!;
+    detect().then((os) => {
+      const c = choices[os];
+      if (c) {
+        link.href = c.url;
+        label.textContent = c.label;
+        meta.innerHTML = "";
+        const name = document.createElement("span");
+        name.className = "mono";
+        name.textContent = c.name;
+        meta.append(name, c.size ? ` · ${c.size} · ` : " · ");
+        const other = document.createElement("a");
+        other.href = "/download";
+        other.textContent = "Other systems and files";
+        meta.append(other);
+      } else if (os === "linux") {
+        link.href = "/download#linux";
+        label.textContent = "Download for Linux";
+        meta.textContent = ".deb, .rpm, AppImage or portable, for x64 and ARM64";
+      } else if (os === "mobile") {
+        label.textContent = "See downloads";
+        meta.textContent = "Rekko runs on Windows, Linux and macOS computers.";
+      }
+    });
+  }
+</script>
+
+<style>
+  .dl {
+    display: grid;
+    justify-items: start;
+    gap: 0.625rem;
+  }
+  .btn {
+    min-height: 3.25rem;
+    padding-inline: 1.375rem;
+    font-size: 1.0625rem;
+  }
+  .dl-meta {
+    margin: 0;
+    font-size: 0.875rem;
+    color: var(--ink-2);
+  }
+  .dl-meta :global(.mono) {
+    font-size: 0.75rem;
+  }
+</style>

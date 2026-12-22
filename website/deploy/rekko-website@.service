@@ -1,0 +1,15 @@
+[Unit]
+Description=Rekko website (%i): build and publish when it changed
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=rekkoweb
+Group=rekkoweb
+Environment=HOME=/var/lib/rekko-website
+ExecStart=/usr/local/sbin/rekko-website-deploy %i
+Nice=10
+NoNewPrivileges=true
+ProtectSystem=full
+PrivateTmp=true

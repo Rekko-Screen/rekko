@@ -1,0 +1,48 @@
+#!/bin/sh
+# Builds and publishes one copy of the website, when something it shows has
+# changed: the website/ folder, the changelog, the latest release or its .env.
+#
+#   rekko-website-deploy <name>        (FORCE=1 to rebuild anyway)
+#
+# /etc/rekko-website/<name>.env holds SITE_URL, SITE_INDEXABLE (see
+# ../.env.example), BRANCH (git branch to publish) and WEBROOT (folder nginx
+# serves). Runs as the rekkoweb user from rekko-website@<name>.timer.
+set -eu
+
+name=${1:?usage: rekko-website-deploy <name>}
+conf=/etc/rekko-website/$name.env
+set -a
+. "$conf"
+set +a
+: "${SITE_URL:?}" "${BRANCH:?}" "${WEBROOT:?}"
+SITE_INDEXABLE=${SITE_INDEXABLE:-false}
+
+repo=/opt/rekko-website/$name
+stamp_file=/var/lib/rekko-website/$name.stamp
+
+if [ ! -d "$repo/.git" ]; then
+  git clone -q --filter=blob:none --no-checkout --branch "$BRANCH" \
+    https://github.com/toscani-tenekeu/rekko.git "$repo"
+  git -C "$repo" sparse-checkout set --no-cone /website/ /CHANGELOG.md /package.json
+fi
+cd "$repo"
+git fetch -q origin "$BRANCH"
+git checkout -q -B "$BRANCH" "origin/$BRANCH"
+git reset -q --hard "origin/$BRANCH"
+
+tag=$(curl -fsS --max-time 20 -H "Accept: application/vnd.github+json" \
+  https://api.github.com/repos/toscani-tenekeu/rekko/releases/latest |
+  sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p' | head -1) || tag=unknown
+stamp="$(git rev-parse HEAD:website) $(git rev-parse HEAD:CHANGELOG.md) $tag $(sha256sum "$conf" | cut -c1-16)"
+
+if [ "${FORCE:-}" != 1 ] && [ "$(cat "$stamp_file" 2>/dev/null)" = "$stamp" ]; then
+  exit 0
+fi
+
+cd website
+npm ci --no-audit --no-fund --loglevel=error
+rm -rf dist
+npx astro build
+rsync -a --delete dist/ "$WEBROOT/"
+echo "$stamp" > "$stamp_file"
+echo "published $(git rev-parse --short HEAD) with release $tag to $WEBROOT"
