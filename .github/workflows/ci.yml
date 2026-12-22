@@ -383,7 +383,9 @@ jobs:
   macos:
     name: macOS (universal)
     needs: check
-    runs-on: macos-latest
+    # Built on an Intel Mac: GitHub's Apple silicon Macs were often not free
+    # (jobs cancelled after waiting). The app is still universal.
+    runs-on: macos-15-intel
     env:
       VERSION: ${{ needs.check.outputs.version }}
       APP: src-tauri/target/universal-apple-darwin/release/bundle/macos/Rekko.app
@@ -428,7 +430,7 @@ jobs:
       - name: Rust tests
         working-directory: src-tauri
         env:
-          REKKO_FFMPEG: ${{ github.workspace }}/src-tauri/binaries/rekko-ffmpeg-aarch64-apple-darwin
+          REKKO_FFMPEG: ${{ github.workspace }}/src-tauri/binaries/rekko-ffmpeg-x86_64-apple-darwin
         run: cargo test --locked
 
       # Not signed with an Apple identity (ad-hoc only): macOS warns the first
@@ -436,7 +438,7 @@ jobs:
       - name: Build the app and the disk image
         run: npx tauri build --target universal-apple-darwin --bundles app,dmg
 
-      - name: Editing smoke test (Apple silicon, then Intel through Rosetta)
+      - name: Editing smoke test (this Mac's processor, then Intel)
         run: |
           bin="$APP/Contents/MacOS/$(/usr/libexec/PlistBuddy -c 'Print CFBundleExecutable' "$APP/Contents/Info.plist")"
           lipo -info "$bin"
