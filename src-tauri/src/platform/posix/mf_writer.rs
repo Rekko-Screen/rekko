@@ -307,7 +307,12 @@ impl Mp4Writer {
         let mut cmd = ffmpeg::command()?;
         let rate = AUDIO_RATE.to_string();
         let channels = AUDIO_CHANNELS.to_string();
+        // Raw inputs need no probing. Without these, FFmpeg 7 first reads
+        // about 5 seconds of the sound (it arrives live) before it takes any
+        // video, and the frames waiting meanwhile were dropped.
+        const NO_PROBE: [&str; 4] = ["-probesize", "32", "-analyzeduration", "0"];
         let audio_in = |cmd: &mut std::process::Command, input: &std::ffi::OsStr| {
+            cmd.args(NO_PROBE);
             cmd.args(["-thread_queue_size", "1024", "-f", "s16le", "-ar", &rate, "-ac", &channels, "-i"]).arg(input);
         };
         let mut fifo = None;
@@ -315,6 +320,7 @@ impl Mp4Writer {
         let sound_file = (cfg.video && cfg.audio && !live).then(|| sound_path(path));
         let live_sound = cfg.audio && sound_file.is_none();
         if cfg.video {
+            cmd.args(NO_PROBE);
             cmd.args(["-thread_queue_size", "64", "-f", "rawvideo", "-pix_fmt", "nv12"]);
             cmd.args(["-s", &format!("{}x{}", cfg.width, cfg.height), "-framerate", &cfg.fps.max(1).to_string()]);
             cmd.args(["-i", "pipe:0"]);

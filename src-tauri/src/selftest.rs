@@ -56,6 +56,11 @@ fn record_in(dir: &Path, secs: u64, audio: bool) -> Result<String, String> {
     if audio && !probe.audio {
         return Err("no sound in the file".into());
     }
+    // Frames the encoder couldn't take in time are lost from the video.
+    let total = status.frames + status.dropped;
+    if status.dropped * 10 > total {
+        return Err(format!("{} of {total} frames dropped (the encoder fell behind)", status.dropped));
+    }
     Ok(format!(
         "recorded {} ({} ms, {}x{}, {} bytes, {} frames captured, {} dropped, encoder {}, sound {})",
         info.path, probe.duration_ms, probe.width, probe.height, finished.size_bytes, status.frames, status.dropped, finished.encoder, probe.audio

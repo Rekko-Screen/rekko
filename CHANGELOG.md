@@ -4,6 +4,14 @@ All notable changes to Rekko are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [0.29.1] - 2026-12-22
+
+### Fixed
+- **Linux and macOS: frames lost when recording with sound.** Rekko's encoder (FFmpeg 7) first
+  read about 5 seconds of the sound before it took any video, so about half of the frames of a
+  recording with the microphone or system sound were dropped. Recordings with sound now keep
+  every frame. The recording self-test now fails when more than 1 frame in 10 is dropped.
+
 ## [0.29.0] - 2026-12-21
 
 Rekko now runs on Windows, Linux and macOS, from the same code. Pick the file for your system:
