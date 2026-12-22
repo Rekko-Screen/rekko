@@ -1536,20 +1536,12 @@ html[data-keyboard] .source:has(select:focus) {
     font-weight: 500;
   }
 
-  /* Recordings: cards that fill the width. */
+  /* Recordings: centred, see the cards below. */
   .library > * {
     width: 100%;
     max-width: 1100px;
     margin-left: auto;
     margin-right: auto;
-  }
-  .rec-list {
-    display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
-    gap: 8px;
-  }
-  .item {
-    min-height: 56px;
   }
 }
 
@@ -1781,18 +1773,6 @@ html[data-keyboard] .source:has(select:focus) {
 
 /* Empty: pick a recording. */
 
-/* The recordings, on the left. */
-
-/* The recording open in Studio: a straight red bar, square corners. */
-
-.rec-list {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
 
 /* The bar: name, export and Make the video. */
 
@@ -1999,4 +1979,360 @@ html[data-view="countdown"] body {
   place-items: center;
   color: #fff;
   font: 600 120px/1 system-ui, sans-serif;
+}
+
+/* ---------- Home groups (0.31): Screen, Sound and Camera ---------- */
+
+.home-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.group-label {
+  padding: 0 4px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--ink-3);
+}
+.home-side {
+  gap: 14px;
+}
+
+/* The camera's details, under its switch: one line each, joined by a thin line. */
+.row.cam-details {
+  display: block;
+  min-height: 0;
+  padding: 2px 12px 8px;
+}
+.sub-list {
+  list-style: none;
+  margin: 0 0 0 15px;
+  padding: 0 0 0 0;
+  display: flex;
+  flex-direction: column;
+}
+.sub {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 38px;
+  padding-left: 29px;
+}
+/* The thin line from the camera icon down to each detail. */
+.sub::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  border-left: 1.5px solid var(--line);
+}
+.sub:last-child::before {
+  bottom: 50%;
+}
+.sub::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 50%;
+  width: 18px;
+  border-top: 1.5px solid var(--line);
+}
+.sub-name {
+  flex: 1 1 auto;
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--ink-2);
+  white-space: nowrap;
+}
+.sub-name small {
+  font-size: 11px;
+  color: var(--ink-3);
+}
+.sub .choice {
+  flex: none;
+  padding: 2px;
+  background: var(--surface-2);
+  border-radius: 8px;
+}
+.sub .choice button {
+  flex: none;
+  min-width: 28px;
+  height: 26px;
+  padding: 0 7px;
+  border-radius: 6px;
+  font-size: 12px;
+}
+.sub .choice button.on {
+  background: var(--hover);
+}
+.sub-select {
+  flex: 0 1 190px;
+  min-width: 0;
+  background: var(--surface-2);
+  border-radius: 8px;
+}
+.sub-select select {
+  height: 30px;
+  font-size: 12.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Recordings, bottom left: an icon and its name. */
+.foot-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 32px;
+  padding: 0 12px 0 8px;
+  border-radius: 8px;
+  color: var(--ink-2);
+  font-weight: 500;
+  font-size: 12.5px;
+}
+.foot-btn svg {
+  width: 18px;
+  height: 18px;
+}
+.foot-btn:hover:not(:disabled) {
+  background: var(--surface-2);
+  color: var(--ink);
+}
+.foot-btn:disabled {
+  opacity: 0.4;
+}
+
+/* ---------- Settings → Updates (0.31): the version, one button, the rest folded ---------- */
+
+.upd {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 56px;
+  padding: 10px 0;
+}
+.upd-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.upd-name {
+  font-weight: 600;
+}
+.upd-text small {
+  font-size: 11.5px;
+  color: var(--ink-3);
+}
+.upd-text small.fresh {
+  color: var(--green);
+}
+.upd + .line,
+.line + .upd-other {
+  border-top: 1px solid var(--line);
+}
+.upd-other {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-bottom: 4px;
+}
+.upd-toggle {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 46px;
+  margin: 0 -12px;
+  padding: 8px 12px;
+  border-radius: 0 0 12px 12px;
+  text-align: left;
+}
+.upd-toggle:hover:not(:disabled) .upd-toggle-name {
+  color: var(--ink-hover);
+}
+.upd-toggle-name {
+  font-weight: 500;
+}
+.upd-toggle small {
+  flex: 1;
+  min-width: 0;
+  font-size: 11.5px;
+  color: var(--ink-3);
+  text-align: right;
+}
+.upd-toggle .chev {
+  flex: none;
+  color: var(--ink-3);
+  transition: transform 0.15s;
+}
+.upd-toggle .chev.up {
+  transform: rotate(180deg);
+}
+.upd-pick {
+  display: flex;
+  gap: 8px;
+}
+.upd-pick .select {
+  flex: 1;
+  min-width: 0;
+  background: var(--surface-2);
+}
+.upd-pick .btn {
+  flex: none;
+}
+.btn.warn {
+  background: var(--beta-bg);
+  color: var(--amber);
+}
+.btn.warn:hover:not(:disabled) {
+  background: var(--beta-bg);
+  box-shadow: 0 0 0 1px var(--amber) inset;
+}
+.upd-none {
+  padding: 0 0 8px;
+}
+.warn-box {
+  display: flex;
+  gap: 10px;
+  margin-bottom: 8px;
+  padding: 10px 12px;
+  border-radius: 9px;
+  background: var(--beta-bg);
+  color: var(--ink-2);
+  font-size: 12px;
+  line-height: 1.45;
+}
+.warn-box > svg {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin-top: 1px;
+  color: var(--amber);
+}
+.warn-box > span {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.warn-box b {
+  color: var(--ink);
+  font-weight: 600;
+}
+
+/* ---------- Recordings (0.31): a row each in a narrow window, cards in a grid when wider ---------- */
+
+.item-kind {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  background: var(--surface-2);
+  color: var(--ink-2);
+}
+.item-kind svg {
+  width: 16px;
+  height: 16px;
+}
+.item-foot {
+  display: contents;
+}
+.item-tag {
+  display: none;
+}
+.item-actions {
+  flex: none;
+  display: flex;
+  align-items: center;
+}
+
+@media (min-width: 640px) {
+  .rec-list {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+    gap: 12px;
+  }
+  .item {
+    flex-direction: column;
+    align-items: stretch;
+    padding: 0;
+    border-radius: 12px;
+    border: 1px solid transparent;
+    transition: border-color 0.12s;
+  }
+  .item:hover {
+    border-color: var(--line);
+  }
+  .item-main {
+    align-items: flex-start;
+    gap: 12px;
+    padding: 14px 14px 12px;
+    border-radius: 12px 12px 0 0;
+  }
+  .selecting .item-main {
+    min-height: 0;
+  }
+  .item-kind {
+    width: 36px;
+    height: 36px;
+    border-radius: 9px;
+  }
+  .item-main .take-name {
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+    white-space: normal;
+    word-break: break-word;
+    line-height: 1.35;
+  }
+  .item-text {
+    gap: 4px;
+  }
+  .item-foot {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-height: 40px;
+    padding: 4px 6px 4px 14px;
+    border-top: 1px solid var(--line);
+  }
+  .item-tag {
+    display: inline;
+    flex: 1;
+    min-width: 0;
+    font-size: 11px;
+    font-weight: 500;
+    color: var(--ink-3);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+}
+
+/* The details read as part of the camera line above them. */
+.group .row.cam-details {
+  margin-top: -2px;
+}
+.sub {
+  flex-wrap: wrap;
+  row-gap: 4px;
+  padding-top: 3px;
+  padding-bottom: 3px;
+}
+.sub:first-child::before {
+  top: -8px;
+}
+.upd-pick .btn {
+  height: 36px;
 }

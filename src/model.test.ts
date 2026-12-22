@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   isNewer,
+  downgradeWarnings,
   activeShortcuts,
   editsAfterRecording,
   effectsOf,
@@ -779,4 +780,17 @@ test("off Windows, the camera says it works on Windows only, and capture problem
   const blocked = { ...env, captureSupported: false, captureBlocked: "Allow it in Screen Recording." };
   assert.equal(availability(prefs(), blocked).record.why, "Allow it in Screen Recording.");
   assert.equal(availability(prefs(), blocked).screenshot.why, "Allow it in Screen Recording.");
+});
+
+test("downgradeWarnings warns only when going back", () => {
+  const tags = ["v0.31.0", "v0.30.0", "v0.29.1", "v0.29.0", "v0.28.0"];
+  assert.deepEqual(downgradeWarnings("v0.31.0", "0.30.0", tags), []);
+  assert.deepEqual(downgradeWarnings("", "0.30.0", tags), []);
+  assert.deepEqual(downgradeWarnings("v0.30.0", "0.30.0", tags), []);
+  const one = downgradeWarnings("v0.29.1", "0.30.0", tags);
+  assert.equal(one.length, 3);
+  assert.equal(one[0], "Everything added since 0.29.1 goes away.");
+  assert.match(one[2], /Install automatically is turned off/);
+  const far = downgradeWarnings("v0.28.0", "0.30.0", tags);
+  assert.equal(far[0], "You go back 3 versions. Everything added since 0.28.0 goes away.");
 });

@@ -4,6 +4,26 @@ All notable changes to Rekko are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [0.31.0] - 2026-12-22
+
+### Changed
+- **Home in three groups:** Screen, Sound (microphone and system sound) and Camera, each with its
+  name above it.
+- **Camera details on Home:** once the camera is on, its device, corner, size and background are
+  listed under it, joined to it by a thin line, and can be changed there (Settings → Camera still
+  has them too). The corner shows "moved" when the bubble was dragged.
+- **Recordings button:** the button bottom left now says Recordings next to its icon.
+- **Settings → Updates, simpler:** the version you have and one button (Check now, or Install),
+  Install automatically, and Other versions folded under one line that lists the versions when
+  opened, each marked newer or older.
+- **Warning before going back to an older version:** picking an older version under Other
+  versions shows what changes (everything added since then goes away, how many versions back,
+  settings it doesn't have reset there, Install automatically turned off), the button reads
+  "Go back to …", and the confirmation says it again.
+- **Recordings page:** in a wider window recordings are cards in a grid (icon, name on up to two
+  lines, length, size and date, kind and buttons at the bottom) instead of rows across the whole
+  width. A narrow window keeps one row each.
+
 ## [0.30.0] - 2026-12-22
 
 ### Added
