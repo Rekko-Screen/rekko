@@ -37,29 +37,23 @@ import { links } from "../lib/site.ts";
       </tbody>
     </table>
     <p>
-      The code layout, folder by folder, is in
-      <a href={links.codeLayout}>CONTRIBUTING.md</a>.
+      The code layout, folder by folder, is in <a href={links.codeLayout}>CONTRIBUTING.md</a>.
     </p>
 
     <h2 id="build">Build from source</h2>
     <p>
-      You need <a href="https://rustup.rs/">Rust</a> 1.88 or newer and
-      <a href="https://nodejs.org/">Node.js</a> 20.19+ or 22.12+, plus, for your system:
+      You need <a href="https://rustup.rs/">Rust</a> 1.88 or newer and <a href="https://nodejs.org/">Node.js</a> 20.19+ or 22.12+, plus, for your system:
     </p>
     <ul>
       <li>
-        <strong>Windows:</strong> the
-        <a href="https://visualstudio.microsoft.com/visual-cpp-build-tools/">Microsoft C++ Build Tools</a>
-        (“Desktop development with C++”).
+        <strong>Windows:</strong> the <a href="https://visualstudio.microsoft.com/visual-cpp-build-tools/">Microsoft C++ Build Tools</a> (“Desktop development with C++”).
       </li>
       <li>
         <strong>Linux (Debian, Ubuntu):</strong>
         <pre><code>sudo apt install libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev \
   librsvg2-dev libpipewire-0.3-dev libasound2-dev libxdo-dev libssl-dev \
   clang nasm cmake pkg-config zlib1g-dev</code></pre>
-        With PipeWire older than 1.0 (Ubuntu 22.04), first run
-        <code>tools/pipewire-headers.sh ~/pw</code> and
-        <code>export PKG_CONFIG_PATH=~/pw/pkgconfig</code>.
+        With PipeWire older than 1.0 (Ubuntu 22.04), first run <code>tools/pipewire-headers.sh ~/pw</code> and <code>export PKG_CONFIG_PATH=~/pw/pkgconfig</code>.
       </li>
       <li><strong>macOS:</strong> the Xcode command line tools (<code>xcode-select --install</code>).</li>
     </ul>
@@ -80,8 +74,7 @@ npm test                           # UI tests (Rust: cargo test in src-tauri)</c
 
     <h2 id="contribute">Contribute</h2>
     <p>
-      Bug reports, ideas, documentation fixes and code are all welcome.
-      <a href={links.contributing}>CONTRIBUTING.md</a> explains how to set up, how to send a change
+      Bug reports, ideas, documentation fixes and code are all welcome. <a href={links.contributing}>CONTRIBUTING.md</a> explains how to set up, how to send a change
       and what a good bug report has in it. For anything bigger than a small fix, open an issue
       first so the approach can be agreed before you spend time on it. Everyone taking part follows
       the <a href={links.codeOfConduct}>Code of Conduct</a>.
@@ -112,10 +105,8 @@ npm test                           # UI tests (Rust: cargo test in src-tauri)</c
       </li>
       <li>
         On Linux and macOS, Rekko ships <code>rekko-ffmpeg</code>, a separate program built from an
-        unchanged <a href="https://ffmpeg.org/">FFmpeg</a> release by
-        <a href={links.buildFfmpeg}>tools/build-ffmpeg.sh</a>: under the GPL on Linux (it includes
-        x264 and x265) and the LGPL on macOS. Each release has those sources, unchanged, in
-        <code>Rekko_&lt;version&gt;_ffmpeg_sources.tar.gz</code>.
+        unchanged <a href="https://ffmpeg.org/">FFmpeg</a> release by <a href={links.buildFfmpeg}>tools/build-ffmpeg.sh</a>: under the GPL on Linux (it includes
+        x264 and x265) and the LGPL on macOS. Each release has those sources, unchanged, in <code>Rekko_&lt;version&gt;_ffmpeg_sources.tar.gz</code>.
       </li>
       <li>
         The camera background blur uses Google MediaPipe's Selfie Segmentation model, under the
