@@ -5,7 +5,8 @@
 //! PipeWire through the desktop portal on Wayland. Frames become NV12 like on
 //! Windows and go to `mf_writer` (FFmpeg) with the sound from `audio`.
 //! The mouse, the keyboard and what changes on the screen are logged for the
-//! edited copy, as on Windows.
+//! edited copy, as on Windows. The camera bubble (`camera` + `overlay`) is
+//! drawn into each frame, as on Windows.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -16,6 +17,8 @@ use std::time::{Duration, Instant};
 use parking_lot::Mutex;
 
 use crate::audio::{AudioPump, Levels};
+use crate::camera::{self, Camera};
+use crate::overlay::{self, BubbleSize, Corner, Tile};
 use crate::effects::Effects;
 use crate::events::EventLog;
 use crate::formats::{Encoding, Quality};
@@ -250,6 +253,9 @@ pub struct Slot {
     /// Bumped when the timeline starts (again), so the audio pump starts over.
     pub generation: u64,
     last_frame: Option<VideoFrame>,
+    /// The last screen picture without the camera bubble (drawn again while
+    /// the screen is still, so the camera keeps moving).
+    last_base: Option<VideoFrame>,
     last_write: Option<Instant>,
 }
 
@@ -264,6 +270,8 @@ struct Plan {
     quality: Quality,
     screen_tuned: bool,
     hardware: bool,
+    /// The camera bubble's corner and size, when the camera is on.
+    camera: Option<(Corner, BubbleSize)>,
 }
 
 /// State shared by the capture thread, the audio pump, the input watcher and the UI.
@@ -298,6 +306,11 @@ pub struct Shared {
     screen_tx: Mutex<Option<mpsc::SyncSender<(u64, VideoFrame, u32, u32, Option<(f32, f32)>)>>>,
     screen_thread: Mutex<Option<JoinHandle<Vec<crate::screen_watch::Change>>>>,
     screen_sent: AtomicU64,
+    /// The camera, shared with the on-screen bubble (`camera::shared`):
+    /// dropping it stops the camera only if the bubble isn't using it.
+    camera: Mutex<Option<Arc<Camera>>>,
+    /// The bubble for the newest camera picture: (picture seq, diameter, tile).
+    tile: Mutex<Option<(u64, usize, Arc<Tile>)>>,
 }
 
 impl Shared {
@@ -371,6 +384,42 @@ impl Shared {
             self.first_frame_at.lock().get_or_insert_with(Instant::now);
         }
         Ok(())
+    }
+
+    /// The camera bubble for the newest camera picture and where it goes in a
+    /// `w × h` frame. Rebuilt only when the camera delivers a new picture.
+    fn camera_tile(&self, w: u32, h: u32) -> Option<(Arc<Tile>, overlay::Placement)> {
+        let (corner, size) = self.plan.camera?;
+        // Follows the bubble live when the user drags it during a recording.
+        let place = overlay::placement_at(w as usize, h as usize, corner, size, overlay::spot())?;
+        let picture = self.camera.lock().as_ref()?.latest()?;
+        let mut cache = self.tile.lock();
+        if let Some((seq, d, tile)) = cache.as_ref() {
+            if *seq == picture.seq && *d == place.d {
+                return Some((tile.clone(), place));
+            }
+        }
+        let tile = Arc::new(overlay::build_tile_with(
+            &picture.bgra,
+            picture.width * 4,
+            picture.width,
+            picture.height,
+            place.d,
+            Matrix::for_height(h),
+            true,
+            picture.cutout,
+        )?);
+        *cache = Some((picture.seq, place.d, tile.clone()));
+        Some((tile, place))
+    }
+
+    /// `base` with the camera bubble drawn in (`base` itself without one).
+    fn decorate(&self, base: &VideoFrame, w: u32, h: u32) -> VideoFrame {
+        let Some((tile, p)) = self.camera_tile(w, h) else { return base.clone() };
+        base.edited(w, h, |d| overlay::composite(d, w as usize, h as usize, &tile, p.x, p.y)).unwrap_or_else(|e| {
+            log::warn!("camera bubble skipped: {e}");
+            base.clone()
+        })
     }
 
     /// Writes a frame shown from now.
@@ -505,8 +554,10 @@ fn capture(shared: Arc<Shared>, mut grabber: Box<dyn FrameSource>, place: Place,
     // Pictures that leave the pointer out (X11): Rekko draws it in.
     let mut pointer = if cursor && os::capture::DRAWS_POINTER { os::cursor::Cursor::open() } else { None };
     let interval = Duration::from_micros(1_000_000 / shared.plan.fps.max(1) as u64);
+    // With the camera, a still screen is drawn again at the frame rate.
+    let wait = if shared.plan.camera.is_some() { interval } else { interval.max(Duration::from_millis(50)) };
     while !shared.stopping.load(Ordering::SeqCst) {
-        let picture = match grabber.next(interval.max(Duration::from_millis(50))) {
+        let picture = match grabber.next(wait) {
             Ok(p) => p,
             Err(e) => {
                 *shared.error.lock() = Some(e);
@@ -549,8 +600,9 @@ fn capture(shared: Arc<Shared>, mut grabber: Box<dyn FrameSource>, place: Place,
                 }
             }
         }
-        let frame = converter.convert(&picture, &f);
-        shared.watch_screen(&frame, f.width, f.height);
+        let base = converter.convert(&picture, &f);
+        shared.watch_screen(&base, f.width, f.height);
+        let frame = if shared.plan.camera.is_some() { shared.decorate(&base, f.width, f.height) } else { base.clone() };
         let mut slot = shared.slot.lock();
         if shared.stopping.load(Ordering::SeqCst) {
             break;
@@ -581,6 +633,7 @@ fn capture(shared: Arc<Shared>, mut grabber: Box<dyn FrameSource>, place: Place,
         }
         match shared.write(&mut slot, &frame) {
             Ok(()) => {
+                slot.last_base = Some(base);
                 shared.frames.fetch_add(1, Ordering::Relaxed);
             }
             Err(e) => {
@@ -598,10 +651,27 @@ fn repeat_if_still(shared: &Shared) {
     if shared.paused.load(Ordering::SeqCst) || shared.armed.load(Ordering::SeqCst) {
         return;
     }
+    let camera = shared.plan.camera.is_some();
+    let repeat_after = if camera { Duration::from_micros(1_000_000 / shared.plan.fps.max(1) as u64) } else { REPEAT_AFTER };
+    let (due, base) = {
+        let slot = shared.slot.lock();
+        (slot.last_write.is_some_and(|t| t.elapsed() >= repeat_after), if camera { slot.last_base.clone() } else { None })
+    };
+    if !due {
+        return;
+    }
+    // The camera moves while the screen is still: the bubble is drawn on the
+    // last screen picture again, outside the lock.
+    let redrawn = base.map(|b| {
+        let (w, h) = *shared.size.lock();
+        shared.decorate(&b, w, h)
+    });
     let mut guard = shared.slot.lock();
     let slot = &mut *guard;
-    let due = slot.last_write.is_some_and(|t| t.elapsed() >= REPEAT_AFTER);
-    if let (true, Some(frame)) = (due, slot.last_frame.clone()) {
+    if slot.last_write.is_none() || shared.paused.load(Ordering::SeqCst) {
+        return;
+    }
+    if let Some(frame) = redrawn.or_else(|| slot.last_frame.clone()) {
         let _ = shared.write(slot, &frame);
     }
 }
@@ -635,6 +705,7 @@ impl Session {
         let encoding = Encoding::for_recording(video, opts.video_format, opts.audio_format);
         let path = unique_path(&dir, encoding.ext);
         let hardware = cfg!(target_os = "macos") && video && hardware;
+        let camera_opts = opts.camera.clone().filter(|_| video && os::notes().camera);
         let plan = Plan {
             base: path.clone(),
             fps: opts.fps.clamp(1, 120),
@@ -646,12 +717,13 @@ impl Session {
             quality: opts.quality,
             screen_tuned: opts.screen_tuned,
             hardware,
+            camera: camera_opts.as_ref().map(crate::recorder::CameraOptions::bubble),
         };
         // The smooth cursor: the pointer is left out of the picture and drawn
         // back by the editing (X11 only, where Rekko draws the pointer itself).
         let smooth_pointer = video && opts.cursor && opts.smooth_cursor && os::notes().smooth_cursor;
         let shared = Arc::new(Shared {
-            slot: Mutex::new(Slot { writer: None, epoch: None, generation: 0, last_frame: None, last_write: None }),
+            slot: Mutex::new(Slot { writer: None, epoch: None, generation: 0, last_frame: None, last_base: None, last_write: None }),
             plan,
             config: Mutex::new(None),
             frames: AtomicU64::new(0),
@@ -678,10 +750,24 @@ impl Session {
             screen_tx: Mutex::new(None),
             screen_thread: Mutex::new(None),
             screen_sent: AtomicU64::new(u64::MAX),
+            camera: Mutex::new(None),
+            tile: Mutex::new(None),
         });
         if video && opts.watch_screen {
             shared.start_screen_watch();
         }
+        // Open the camera and the sound first so their errors come before
+        // anything starts. A camera already open for the bubble is reused.
+        let camera_name = match &camera_opts {
+            Some(c) => {
+                overlay::set_spot(c.position);
+                let cam = camera::shared(c.device.clone())?;
+                let name = cam.name.clone();
+                *shared.camera.lock() = Some(cam);
+                Some(name)
+            }
+            None => None,
+        };
         let audio = if opts.audio.any() { Some(AudioPump::start(opts.audio, shared.clone())?) } else { None };
         let devices = audio.as_ref().map(|a| a.devices.clone()).unwrap_or_default();
         let capture = match &source {
@@ -715,11 +801,11 @@ impl Session {
             None
         };
         log::info!(
-            "recording started: mode={:?} {:?} format={:?} fps={} resolution={:?} mic={} system={} hardware={hardware}",
-            opts.mode, source, encoding, opts.fps, opts.resolution, opts.audio.mic, opts.audio.system
+            "recording started: mode={:?} {:?} format={:?} fps={} resolution={:?} mic={} system={} camera={:?} hardware={hardware}",
+            opts.mode, source, encoding, opts.fps, opts.resolution, opts.audio.mic, opts.audio.system, camera_name
         );
         crate::recovery::recording_started(&path.to_string_lossy(), video);
-        let info = StartInfo { path: path.to_string_lossy().into_owned(), devices, camera: None, encoder: encoder_label(hardware) };
+        let info = StartInfo { path: path.to_string_lossy().into_owned(), devices, camera: camera_name, encoder: encoder_label(hardware) };
         Ok((Session { capture, audio, input, shared, done: false }, info))
     }
 
@@ -745,7 +831,9 @@ impl Session {
             height,
             path: Some(s.plan.base.to_string_lossy().into_owned()),
             error: s.error.lock().clone(),
-            notice: None,
+            notice: s.camera.lock().as_ref().and_then(|c| c.error()).map(|err| {
+                format!("The camera stopped, so the rest of the video has no camera bubble ({err}).")
+            }),
             encoder: encoder_label(s.plan.hardware),
             mic_level: Levels::get(&s.levels.mic),
             system_level: Levels::get(&s.levels.system),
@@ -837,6 +925,7 @@ impl Session {
         if let Some(a) = self.audio.take() {
             a.stop();
         }
+        drop(shared.camera.lock().take());
         let duration_ms = shared.elapsed().as_millis() as u64;
         let (writer, epoch) = {
             let mut slot = shared.slot.lock();

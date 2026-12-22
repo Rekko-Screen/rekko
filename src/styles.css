@@ -1932,6 +1932,24 @@ html[data-view="snip"] body {
   transform: translateX(-50%);
 }
 
+/* The camera bubble window on Linux and macOS (Bubble.tsx): see-through
+   around the round picture. */
+html[data-view="bubble"],
+html[data-view="bubble"] body,
+html[data-view="bubble"] #root {
+  margin: 0;
+  overflow: hidden;
+  background: transparent;
+}
+.camera-bubble {
+  position: fixed;
+  inset: 0;
+  width: 100vw;
+  height: 100vh;
+  cursor: move;
+  touch-action: none;
+}
+
 /* The countdown window on Linux and macOS (Countdown.tsx). */
 html[data-view="countdown"],
 html[data-view="countdown"] body {

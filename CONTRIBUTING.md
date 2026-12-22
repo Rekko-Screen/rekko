@@ -47,7 +47,7 @@ recovery, updates, the recordings list. Everything that talks to the system live
 | --- | --- |
 | `platform/mod.rs` | The interface every system provides, and which folder is used where |
 | `platform/windows/` | Windows: Windows Graphics Capture, Media Foundation, WASAPI, the camera, Win32 overlays |
-| `platform/posix/` | What Linux and macOS share: the recorder, the FFmpeg writer and reader, screenshots, area picking, the countdown, input polling |
+| `platform/posix/` | What Linux and macOS share: the recorder, the FFmpeg writer and reader, the camera (read by FFmpeg) and its bubble, screenshots, area picking, the countdown, input polling |
 | `platform/linux/` | Linux only: X11 and PipeWire capture, the X11 pointer and keyboard, PulseAudio / PipeWire sound |
 | `platform/macos/` | macOS only: ScreenCaptureKit capture, Core Graphics input, Core Audio sound |
 | `rec_types.rs` | The types the recorder of every system takes and returns |

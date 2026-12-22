@@ -1,6 +1,6 @@
 // Shared by every system. Some of the modules marked `allow(dead_code)` off
-// Windows hold the camera bubble and the live drawing, which only Windows has
-// yet (see `platform/mod.rs`).
+// Windows hold the live drawing and the layouts, which only Windows has yet
+// (see `platform/mod.rs`).
 mod audio;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod blur;
@@ -1219,6 +1219,8 @@ pub fn run() {
             // The camera bubble tells the UI where the user dragged it.
             #[cfg(windows)]
             camera_bubble::init(app.handle().clone());
+            #[cfg(not(windows))]
+            platform::posix::camera_bubble::init(app.handle().clone());
             // Shortcuts are registered by the UI (set_shortcuts) once it has
             // loaded the user's settings.
             // Check the GPU encoder in the background (takes ~1 s) so a broken
@@ -1272,6 +1274,11 @@ pub fn run() {
         open_log_folder,
         set_exclude_from_capture,
     ]);
+    // The camera bubble's pictures (see `camera_bubble::protocol`).
+    #[cfg(not(windows))]
+    let builder = builder.register_uri_scheme_protocol("rekko-bubble", |_ctx, request| {
+        platform::posix::camera_bubble::protocol(request)
+    });
     #[cfg(not(windows))]
     let builder = builder.invoke_handler(tauri::generate_handler![
         app_info,
@@ -1287,7 +1294,8 @@ pub fn run() {
         forget_edit,
         recover_recordings,
         set_camera_background,
-        camera::set_camera_bubble,
+        platform::posix::camera_bubble::set_camera_bubble,
+        platform::posix::camera_bubble::camera_bubble_drag,
         screenshot::snip_done,
         take_screenshot,
         screenshot::take_screenshot_area,
@@ -1349,6 +1357,8 @@ pub fn run() {
                 }
                 #[cfg(windows)]
                 camera_bubble::shutdown();
+                #[cfg(not(windows))]
+                platform::posix::camera_bubble::shutdown();
             }
         });
 }

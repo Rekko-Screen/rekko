@@ -4,6 +4,16 @@ All notable changes to Rekko are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [0.30.0] - 2026-12-22
+
+### Added
+- **Camera bubble on Linux and macOS:** turn on the camera to show it in a round bubble on the
+  screen and in the video, as on Windows: pick the camera, its corner and size, drag the bubble
+  where you want it, and use background blur or the silhouette. Rekko's own FFmpeg reads the camera
+  (Video4Linux on Linux, AVFoundation on macOS), so nothing else needs installing. macOS asks for
+  the camera permission the first time. On Wayland, which doesn't let apps place their windows,
+  the bubble is in the video only.
+
 ## [0.29.1] - 2026-12-22
 
 ### Fixed

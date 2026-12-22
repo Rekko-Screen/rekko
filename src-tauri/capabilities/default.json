@@ -1,12 +1,13 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Permissions for Rekko's windows: the main window, the notes, and on Linux and macOS the area picker and the countdown",
+  "description": "Permissions for Rekko's windows: the main window, the notes, and on Linux and macOS the area picker, the countdown and the camera bubble",
   "windows": [
     "main",
     "notes",
     "snip-*",
-    "countdown"
+    "countdown",
+    "camera-bubble"
   ],
   "permissions": [
     "core:default",

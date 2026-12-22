@@ -313,6 +313,8 @@ jobs:
           app=src-tauri/target/release/rekko
           test -x src-tauri/target/release/rekko-ffmpeg
           $app --record-selftest "$RUNNER_TEMP/rec" 5 audio
+          # The camera bubble, with FFmpeg's moving test pictures as the camera.
+          REKKO_TEST_CAMERA=1 $app --record-selftest "$RUNNER_TEMP/cam" 4 audio camera
           $app --edit-selftest "$RUNNER_TEMP/edit"
 
       - name: Name the files
@@ -453,6 +455,7 @@ jobs:
         run: |
           bin="$APP/Contents/MacOS/$(/usr/libexec/PlistBuddy -c 'Print CFBundleExecutable' "$APP/Contents/Info.plist")"
           "$bin" --record-selftest "$RUNNER_TEMP/rec" 4
+          REKKO_TEST_CAMERA=1 "$bin" --record-selftest "$RUNNER_TEMP/cam" 4 camera
 
       - name: Name the files
         run: |

@@ -117,7 +117,7 @@ what the system allows; Settings shows which ones are off and why.
 | Smart zoom on typing and clicks | Yes | Yes | No² | Yes |
 | Smooth cursor | Yes | Yes | No² | No |
 | Hide Rekko in recordings | Yes | No | No | Yes |
-| Camera bubble | Yes | No | No | No |
+| Camera bubble | Yes | Yes | In the video only⁴ | Yes |
 | Draw on the screen while recording | Yes | No | No | No |
 | Global shortcuts | Yes | Yes | Not always³ | Yes |
 
@@ -125,6 +125,8 @@ what the system allows; Settings shows which ones are off and why.
 2. Wayland doesn't let apps follow the pointer or the keyboard. The smart zoom rules that read the
    screen (the line that changes, command output) still work.
 3. Wayland desktops may not pass global shortcuts to apps; the buttons always work.
+4. Wayland doesn't let apps place their windows, so the bubble isn't shown on the screen; it is in
+   the recording, in its corner or where you last dragged it.
 
 ## How it works
 
@@ -176,7 +178,7 @@ Merging a new version into `master` builds, tests and publishes every file autom
 
 ## Roadmap and known limitations
 
-- The camera bubble and drawing on the screen are Windows only for now.
+- Drawing on the screen while recording is Windows only for now.
 - Linux encodes on the processor; a graphics card encoder (VA-API) is planned.
 - The smooth cursor isn't on macOS yet.
 - The builds aren't code-signed yet, so SmartScreen (Windows) and Gatekeeper (macOS) warn the first

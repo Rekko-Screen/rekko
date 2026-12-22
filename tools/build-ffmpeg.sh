@@ -8,9 +8,10 @@
 #   tools/build-ffmpeg.sh --sources <folder>   (only download the sources used)
 #
 # Linux: H.264 with x264 and HEVC with x265 (both GPL, so this FFmpeg is GPL),
-#        MP3 with LAME.
+#        MP3 with LAME, the camera with Video4Linux.
 # macOS: H.264 and HEVC with VideoToolbox (the Mac's own encoder, on its media
-#        engine), AAC with AudioToolbox, MP3 with LAME. No GPL parts: LGPL.
+#        engine), AAC with AudioToolbox, MP3 with LAME, the camera with
+#        AVFoundation. No GPL parts: LGPL.
 #
 # REKKO_SOURCES may name a folder that already holds the source archives
 # (ffmpeg.tar.xz, x264.tar.gz, x265.tar.gz, lame.tar.gz); the others are
@@ -74,10 +75,11 @@ common=(
   --enable-demuxer=rawvideo,pcm_s16le,pcm_f32le,mov,matroska,wav,mp3,aac,flac,asf,ogg
   --enable-muxer=mp4,ipod,mov,matroska,webm,wav,mp3,flac,asf,adts,null,rawvideo,pcm_s16le
   --enable-encoder=aac,pcm_s16le,flac,wmv2,wmav2,rawvideo,libmp3lame
-  --enable-decoder=h264,hevc,aac,mp3,mp3float,flac,pcm_s16le,pcm_f32le,wmv1,wmv2,wmv3,vc1,wmav1,wmav2,rawvideo,vp8,vp9,mpeg4,opus,vorbis,alac
+  --enable-decoder=h264,hevc,aac,mp3,mp3float,flac,pcm_s16le,pcm_f32le,wmv1,wmv2,wmv3,vc1,wmav1,wmav2,rawvideo,vp8,vp9,mpeg4,opus,vorbis,alac,mjpeg
   --enable-parser=h264,hevc,aac,mpegaudio,flac,vp8,vp9,mpeg4video,opus,vorbis
   --enable-bsf=h264_mp4toannexb,hevc_mp4toannexb,aac_adtstoasc,extract_extradata
-  --enable-filter=scale,format,aresample,aformat,anull,null,copy,volume,pad,fps,amix,apad,atrim,trim,setpts,asetpts
+  --enable-filter=scale,format,aresample,aformat,anull,null,copy,volume,pad,fps,amix,apad,atrim,trim,setpts,asetpts,testsrc2
+  --enable-indev=lavfi
   --enable-libmp3lame
 )
 
@@ -112,7 +114,8 @@ case "$TARGET" in
     build_x265 || build_x265 -DENABLE_SVE2=OFF || build_x265 -DENABLE_ASSEMBLY=OFF
 
     lame
-    extra=(--enable-gpl --enable-libx264 --enable-libx265 --enable-encoder=libx264,libx265
+    # The camera (Video4Linux), for the camera bubble.
+    extra=(--enable-gpl --enable-libx264 --enable-libx265 --enable-encoder=libx264,libx265 --enable-indev=v4l2
       --pkg-config-flags=--static --extra-cflags="-I$PREFIX/include" --extra-ldflags="-L$PREFIX/lib -static-libgcc"
       --extra-libs="-lpthread -lm -ldl -lstdc++")
     ;;
@@ -123,7 +126,9 @@ case "$TARGET" in
     export MACOSX_DEPLOYMENT_TARGET=11.0
     CC="clang -arch $clang_arch" CFLAGS="-O2 -mmacosx-version-min=11.0" \
       lame --host="$arch-apple-darwin" --build="$(uname -m | sed s/arm64/aarch64/)-apple-darwin"
+    # The camera (AVFoundation), for the camera bubble.
     extra=(--enable-videotoolbox --enable-audiotoolbox
+      --enable-avfoundation --enable-coremedia --enable-corevideo --enable-corefoundation --enable-indev=avfoundation
       --enable-encoder=h264_videotoolbox,hevc_videotoolbox,aac_at
       --enable-cross-compile --arch="$clang_arch" --target-os=darwin --cc="clang -arch $clang_arch"
       --extra-cflags="-mmacosx-version-min=11.0 -I$PREFIX/include"
@@ -143,4 +148,6 @@ mkdir -p "$(dirname "$OUT")"
 cp ffmpeg "$OUT"
 strip "$OUT" 2>/dev/null || true
 "$OUT" -hide_banner -encoders | grep -E 'libx26|videotoolbox|mp3|aac' || true
+# The camera input must be there (the camera bubble needs it).
+"$OUT" -hide_banner -devices | grep -E 'v4l2|avfoundation'
 ls -l "$OUT"

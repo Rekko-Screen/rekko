@@ -28,7 +28,7 @@ pub fn notes() -> crate::rec_types::PlatformNotes {
         smooth_cursor: !is_wayland(),
         input_watched: !is_wayland(),
         hide_own: false,
-        camera: false,
+        camera: true,
         drawing: false,
         gpu_encoder: false,
     }
